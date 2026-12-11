@@ -1,13 +1,16 @@
 from .stream import BytesStream, StringStream
 from ..pyRitoFile.structs import Vector
-from enum import Enum
+from enum import IntFlag
 
-class SOFlag(Enum):
-    HasVcp = 1
-    HasLocalOriginLocatorAndPivot = 2
+class SOFlag(IntFlag):
+    # SCB flags are a bitfield. These bits can be combined, so do not use
+    # Enum (which only accepts exact declared values).
+    HasVcp = 0x1
+    HasLocalOriginLocatorAndPivot = 0x2
+    HasLocalOriginLocatorAndPivotAlt = 0x4
 
     def __json__(self):
-        return self.name
+        return self.name if self.name is not None else int(self)
 
 
 class SO:

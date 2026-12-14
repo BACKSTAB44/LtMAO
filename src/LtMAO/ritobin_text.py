@@ -1,13 +1,13 @@
-"""Metadata-driven hash-string compatibility for LtMAO's ritobin-tools path.
+"""Compatibility preprocessing for LtMAO's ritobin-tools path.
 
 The BIN format stores a Hash value's bytes, not the algorithm used to create
 those bytes. LeagueToolkit's lol-meta-classes database records the hasher for
 individual scalar Hash properties and keeps historical revisions.
 
 Before calling ritobin-tools, this module prepares a temporary copy of the
-user's text and adds the algorithm annotation required by ritobin-tools when a
-known Hash property contains a quoted string. The original source file is
-never modified.
+user's text. It translates Moonshadow-style commas between object fields to
+semicolons accepted by ltk_ritobin, and adds metadata-defined hash annotations
+when needed. The original source file is never modified.
 
 The official ritobin-tools converter remains responsible for calculating the
 hash. Unknown or unsupported hashers are never guessed.
@@ -78,6 +78,11 @@ _HASH_STRING_FIELD_RE = re.compile(
     re.IGNORECASE,
 )
 _HASH_TYPE_RE = re.compile(r"^hash(?:\s*\[\s*(u32|u64)\s*\])?$", re.IGNORECASE)
+_FIELD_AFTER_COMMA_RE = re.compile(
+    rf"[ \t\r\n]*{_IDENTIFIER}[ \t]*:[ \t]*"
+    r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\r\n]*\])?[ \t]*="
+)
+
 
 
 class MetadataError(RuntimeError):
@@ -535,6 +540,82 @@ def _rule_from_revision(
     }
 
 
+def normalize_comma_field_separators(text: str) -> tuple[str, int]:
+    """Translate Moonshadow's comma-separated object fields for ltk_ritobin.
+
+    Commas stay untouched unless they occur inside braces and the next token
+    starts a typed field assignment. This keeps list, map, vector and string
+    commas intact.
+    """
+    output: list[str] = []
+    brace_depth = 0
+    in_string = False
+    escaped = False
+    in_comment = False
+    replacements = 0
+    index = 0
+
+    while index < len(text):
+        char = text[index]
+
+        if in_comment:
+            output.append(char)
+            if char in "\r\n":
+                in_comment = False
+            index += 1
+            continue
+
+        if in_string:
+            output.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            index += 1
+            continue
+
+        if char == '"':
+            in_string = True
+            output.append(char)
+            index += 1
+            continue
+
+        if char == "#":
+            in_comment = True
+            output.append(char)
+            index += 1
+            continue
+
+        if char == "{":
+            brace_depth += 1
+            output.append(char)
+            index += 1
+            continue
+
+        if char == "}":
+            brace_depth = max(0, brace_depth - 1)
+            output.append(char)
+            index += 1
+            continue
+
+        if char == "," and brace_depth:
+            following = index + 1
+            while following < len(text) and text[following] in " \t\r\n":
+                following += 1
+            if _FIELD_AFTER_COMMA_RE.match(text, following):
+                output.append(";")
+                replacements += 1
+                index += 1
+                continue
+
+        output.append(char)
+        index += 1
+
+    return "".join(output), replacements
+
+
 def _brace_delta(line: str) -> int:
     """Count structural braces, ignoring quoted strings and # comments."""
     depth = 0
@@ -687,39 +768,47 @@ def add_metadata_hash_algorithms(
 
 
 def make_temporary_conversion_input(input_path: str) -> tuple[str, str | None, int]:
-    """Return (effective_input, temporary_path, replacement_count).
+    """Return (effective_input, temporary_path, rewrite_count).
 
-    The source file is never modified. If a known string-valued Hash field
-    needs an algorithm annotation, a temporary `.py`/Ritobin file is created;
-    the caller must delete it after the converter finishes.
+    The source file is never modified. A temporary copy is created when
+    Moonshadow-style comma field separators need normalization or a known
+    string-valued Hash field needs an algorithm annotation.
     """
     with open(input_path, "r", encoding="utf-8", newline="") as stream:
         source = stream.read()
 
+    source, comma_replacements = normalize_comma_field_separators(source)
+
     # Metadata is needed only for explicitly sized scalar Hash properties
     # whose value is a quoted string and whose algorithm is not already stated.
-    # Numeric hashes need no algorithm, bare `hash` keeps Ritobin's default,
-    # and `hash[u64,xxh3]` is already self-describing. This inexpensive local
+    # Numeric hashes need no algorithm, bare hash keeps Ritobin's default,
+    # and hash[u64,xxh3] is already self-describing. This inexpensive local
     # scan must happen BEFORE any cache/index lookup or network check.
     has_metadata_candidate = any(
         (match := _HASH_STRING_FIELD_RE.match(line)) is not None
         and _type_width(match.group("type")) is not None
         for line in source.splitlines()
     )
-    if not has_metadata_candidate:
+
+    if has_metadata_candidate:
+        database, source_description = load_metadata_database()
+        build = _target_build(database) if database is not None else None
+        rewritten, hash_replacements = add_metadata_hash_algorithms(source, database, build)
+    else:
+        rewritten = source
+        hash_replacements = 0
+        source_description = None
+        build = None
+
+    if comma_replacements == 0 and hash_replacements == 0:
         return input_path, None, 0
 
-    database, source_description = load_metadata_database()
-    build = _target_build(database) if database is not None else None
-    rewritten, replacements = add_metadata_hash_algorithms(source, database, build)
+    if hash_replacements:
+        _log(
+            f"Prepared {hash_replacements} metadata-defined hash string field(s) for build "
+            f"{build} ({source_description})."
+        )
 
-    if replacements == 0:
-        return input_path, None, 0
-
-    _log(
-        f"Prepared {replacements} metadata-defined hash string field(s) for build "
-        f"{build} ({source_description})."
-    )
     suffix = os.path.splitext(input_path)[1] or ".py"
     fd, temporary_path = tempfile.mkstemp(prefix="ltmao_ritobin_", suffix=suffix)
     try:
@@ -736,4 +825,4 @@ def make_temporary_conversion_input(input_path: str) -> tuple[str, str | None, i
             pass
         raise
 
-    return temporary_path, temporary_path, replacements
+    return temporary_path, temporary_path, comma_replacements + hash_replacements

@@ -403,10 +403,11 @@ class RITOBIN:
                 except Exception as exc:
                     failures.append((input_file, output_file, exc))
 
-        # Prepare temporary text copies for metadata-defined scalar Hash strings.
-        # The original .py files are never modified. If ritobin-tools reports a
-        # likely Hash/string type mismatch, silently refresh metadata outside the
-        # 12-hour cooldown and retry the affected command once.
+        # Prepare temporary text copies for Ritobin compatibility: normalize
+        # Moonshadow-style comma field separators and annotate metadata-defined
+        # scalar Hash strings. The original .py files are never modified. If
+        # ritobin-tools reports a likely Hash/string type mismatch, silently
+        # refresh metadata outside the 12-hour cooldown and retry once.
         if text_to_bin_pairs:
             prepared_pairs = []
             temporary_inputs = []

@@ -232,6 +232,16 @@ jobs:
           ]
           assert context_checkboxes
           assert all(
+              checkbox.focusPolicy() == control.Qt.FocusPolicy.NoFocus
+              for checkbox in context_checkboxes
+          )
+          context_tree = winlt_page.findChild(control.QTreeWidget)
+          assert context_tree is not None
+          assert (
+              context_tree.selectionMode()
+              == control.QTreeWidget.SelectionMode.NoSelection
+          )
+          assert all(
               checkbox.height() == 30
               and checkbox.sizePolicy().horizontalPolicy()
                   == control.QSizePolicy.Policy.Expanding

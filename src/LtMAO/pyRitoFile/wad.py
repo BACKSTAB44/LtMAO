@@ -1,6 +1,7 @@
 from .stream import BytesStream
 from enum import Enum
 import gzip
+import zlib
 
 # not safe because external modules
 try: 
@@ -162,6 +163,90 @@ class WADChunk:
 
     def free_data(self):
         self.data = None
+
+    def read_prefix(self, bs, size=8, read_size=65536):
+        """Read only a small decompressed prefix for extension sniffing.
+
+        Unknown WAD entries only need their file signature checked to decide
+        whether they are BIN, SKN, or SKL assets. Streaming a bounded prefix
+        avoids allocating and decompressing the entire payload for unrelated
+        entries.
+        """
+        if size <= 0 or self.compressed_size <= 0:
+            return b''
+
+        bs.seek(self.offset)
+
+        if self.compression_type == WADCompressionType.Raw:
+            return bs.read(min(size, self.compressed_size))
+
+        if self.compression_type == WADCompressionType.Satellite:
+            return b''
+
+        remaining = self.compressed_size
+        initial_input = b''
+
+        if self.compression_type == WADCompressionType.ZstdChunked:
+            magic = bs.read(4)
+            remaining -= len(magic)
+            if magic != b'\x28\xb5\x2f\xfd':
+                return magic + bs.read(min(size - len(magic), remaining))
+            initial_input = magic
+        elif self.compression_type not in (
+            WADCompressionType.Gzip,
+            WADCompressionType.Zstd,
+        ):
+            return b''
+
+        output = bytearray()
+
+        if self.compression_type == WADCompressionType.Gzip:
+            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            pending_input = initial_input
+            while len(output) < size:
+                if pending_input:
+                    compressed = pending_input
+                    pending_input = b''
+                elif remaining > 0:
+                    compressed = bs.read(min(read_size, remaining))
+                    if not compressed:
+                        break
+                    remaining -= len(compressed)
+                else:
+                    break
+
+                output.extend(
+                    decompressor.decompress(compressed, size - len(output))
+                )
+                pending_input = decompressor.unconsumed_tail
+                if decompressor.eof:
+                    break
+            return bytes(output)
+
+        decompressor = pyzstd.ZstdDecompressor()
+        pending_input = initial_input
+        while len(output) < size:
+            if decompressor.needs_input:
+                if pending_input:
+                    compressed = pending_input
+                    pending_input = b''
+                elif remaining > 0:
+                    compressed = bs.read(min(read_size, remaining))
+                    if not compressed:
+                        break
+                    remaining -= len(compressed)
+                else:
+                    break
+            else:
+                compressed = b''
+
+            output.extend(
+                decompressor.decompress(compressed, max_length=size - len(output))
+            )
+            if decompressor.eof:
+                break
+
+        return bytes(output)
 
     def read_data(self, bs):
         # Read the chunk payload. Satellite entries are file redirects rather

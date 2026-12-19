@@ -1,0 +1,15 @@
+[package]
+name = "ltmao-ritoshark-bin2py"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ritoshark = { git = "https://github.com/RitoShark/RitoShark-Crates", rev = "6b43a0d1bd45f64826212bf90a7ef17c1961536e", default-features = false, features = ["bin"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true

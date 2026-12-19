@@ -120,6 +120,7 @@ class RITOBIN:
     # v0.2.4 supports 8-byte BIN Hash values, the legacy .py text extension,
     # and null-pointer text from Moonshadow and Ritoshark converters.
     local_file = './res/tools/ritobin-tools.exe'
+    native_bin_to_text_file = './res/tools/ritoshark-bin2py.exe'
 
     @staticmethod
     def _is_text_input(input_file, output_file):
@@ -277,6 +278,86 @@ class RITOBIN:
             close()
 
     @staticmethod
+    def _run_native_bin_to_text(file_pairs, dir_hashes, hash_helper):
+        """Convert BIN files through the batched native RitoShark reader/writer.
+
+        The helper loads BIN-name tables once, resolves only FILE hashes used by
+        this batch, and keeps all parsing/printing in compiled Rust. Files the
+        native reader cannot safely parse are returned for the legacy Python
+        writer instead of aborting the whole folder conversion.
+        """
+        import json
+        import tempfile
+
+        executable = lepath.abs(RITOBIN.native_bin_to_text_file)
+        if not os.path.isfile(executable):
+            return set(), {}
+
+        command = [executable]
+        with tempfile.TemporaryDirectory(prefix='ltmao-bin2py-') as temp_dir:
+            manifest_path = os.path.join(temp_dir, 'manifest.json')
+            with open(manifest_path, 'w', encoding='utf-8', newline='\\n') as manifest:
+                json.dump(
+                    [
+                        [file_pairs[index], file_pairs[index + 1]]
+                        for index in range(0, len(file_pairs), 2)
+                    ],
+                    manifest,
+                    ensure_ascii=False,
+                    separators=(',', ':'),
+                )
+            command.extend(('--manifest', manifest_path))
+
+            if dir_hashes:
+                # Resolve configured locations before passing them to the sidecar.
+                hash_helper.init()
+                hash_directories = (
+                    ('--cdtb-dir', hash_helper.CDTBHashes.local_dir),
+                    ('--extracted-dir', hash_helper.ExtractedHashes.local_dir),
+                    ('--custom-dir', dir_hashes),
+                )
+                for option, directory in hash_directories:
+                    if directory:
+                        command.extend((option, lepath.abs(directory)))
+
+            process = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            )
+
+        completed = set()
+        errors = {}
+        for line in process.stdout.splitlines():
+            if line.startswith('OK\\t'):
+                try:
+                    completed.add(int(line[3:]))
+                except ValueError:
+                    pass
+            elif line.startswith('ERR\\t'):
+                parts = line.split('\\t', 2)
+                if len(parts) >= 2:
+                    try:
+                        errors[int(parts[1])] = parts[2] if len(parts) > 2 else 'native conversion failed'
+                    except ValueError:
+                        pass
+
+        if process.returncode != 0 and not completed:
+            detail = process.stderr.strip() or process.stdout.strip()
+            if detail:
+                detail = detail[-1600:]
+            raise RuntimeError(
+                f'native BIN-to-PY helper exited with code {process.returncode}'
+                + (f': {detail}' if detail else '')
+            )
+
+        return completed, errors
+
+    @staticmethod
     def run(file_pairs, dir_hashes=None):
         """Use LtMAO's original typed Writer for BIN-to-text; use ritobin-tools for text-to-BIN.
 
@@ -306,26 +387,54 @@ class RITOBIN:
 
         failures = []
 
-        # Keep BIN-to-text on LtMAO's own Python implementation. This is the
-        # formatting path used before v3, now backed by the v2 64-bit Hash reader.
+        # Prefer the native RitoShark converter for speed. The original Python
+        # reader/writer remains the compatibility fallback for legacy or
+        # otherwise unsupported BINs, and is used automatically if the sidecar
+        # has not been built yet.
         if bin_to_text_pairs:
             from LtMAO import hash_helper, ritobin
-            hash_tables = None
-            if dir_hashes:
-                # Preserve legacy custom-hash lookup for LtMAO's Python BIN-to-text writer.
-                hash_helper.CustomHashes.read_all_hashes()
-                hash_tables = hash_helper.Storage.hashtables
+            native_completed = set()
+            native_errors = {}
+            try:
+                native_completed, native_errors = RITOBIN._run_native_bin_to_text(
+                    bin_to_text_pairs, dir_hashes, hash_helper
+                )
+            except Exception as exc:
+                print(f'ritobin: Native BIN-to-PY helper unavailable: {exc}')
 
-            for index in range(0, len(bin_to_text_pairs), 2):
-                input_file = bin_to_text_pairs[index]
-                output_file = bin_to_text_pairs[index + 1]
-                try:
-                    output_dir = os.path.dirname(os.path.abspath(output_file))
-                    if output_dir:
-                        os.makedirs(output_dir, exist_ok=True)
-                    ritobin.bin_to_text(input_file, output_file, hash_tables)
-                except Exception as exc:
-                    failures.append((input_file, output_file, exc))
+            for pair_index, error in native_errors.items():
+                if 0 <= pair_index < len(bin_to_text_pairs) // 2:
+                    print(
+                        'ritobin: Native fallback: '
+                        f'{bin_to_text_pairs[pair_index * 2]}: {error}'
+                    )
+
+            fallback_pairs = []
+            for pair_index in range(0, len(bin_to_text_pairs), 2):
+                if pair_index // 2 not in native_completed:
+                    fallback_pairs.extend((
+                        bin_to_text_pairs[pair_index],
+                        bin_to_text_pairs[pair_index + 1],
+                    ))
+
+            if fallback_pairs:
+                hash_tables = None
+                if dir_hashes:
+                    # Load merged CDTB + extracted + custom mappings only when
+                    # the compatibility writer actually needs to run.
+                    hash_helper.CustomHashes.read_all_hashes()
+                    hash_tables = hash_helper.Storage.hashtables
+
+                for index in range(0, len(fallback_pairs), 2):
+                    input_file = fallback_pairs[index]
+                    output_file = fallback_pairs[index + 1]
+                    try:
+                        output_dir = os.path.dirname(os.path.abspath(output_file))
+                        if output_dir:
+                            os.makedirs(output_dir, exist_ok=True)
+                        ritobin.bin_to_text(input_file, output_file, hash_tables)
+                    except Exception as exc:
+                        failures.append((input_file, output_file, exc))
 
         # Prepare temporary text copies for Ritobin compatibility: normalize
         # Moonshadow-style comma field separators and annotate metadata-defined

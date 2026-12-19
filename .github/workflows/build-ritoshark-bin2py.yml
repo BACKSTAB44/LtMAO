@@ -1,0 +1,37 @@
+name: Build native BIN-to-PY converter
+
+on:
+  push:
+    branches:
+      - bintopy
+    paths:
+      - ".github/workflows/build-ritoshark-bin2py.yml"
+      - "res/tools/ritoshark-bin2py/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build optimized Windows executable
+        run: cargo build --release --manifest-path res/tools/ritoshark-bin2py/Cargo.toml
+
+      - name: Copy executable into LtMAO
+        shell: pwsh
+        run: |
+          Copy-Item "res/tools/ritoshark-bin2py/target/release/ltmao-ritoshark-bin2py.exe" "res/tools/ritoshark-bin2py.exe" -Force
+
+      - name: Commit executable and dependency lockfile
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Build native RitoShark BIN-to-PY helper"
+          file_pattern: "res/tools/ritoshark-bin2py.exe res/tools/ritoshark-bin2py/Cargo.lock"

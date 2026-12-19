@@ -1,6 +1,6 @@
 from . import lepath, tools, pyRitoFile, hash_helper
 
-import os, os.path, time, io, json
+import os, os.path, time, io, json, gzip
 from natsort import os_sorted
 from shutil import rmtree
 import pyaudio, wave, audioop
@@ -681,16 +681,26 @@ def generate_events_bnk_json(events_bnks_dir, events_bnks_file):
                     bnk_path = lepath.join(root, file)
                     events_bnks[lang][file] = list_wem_inside_bank(pyRitoFile.bnk.BNK().read(bnk_path))
         print(f'Finish: {lang_path}')
-    # save to file
-    with open(events_bnks_file, 'w+') as f:
+    # Save as gzip when the selected output path ends in .gz.
+    with _open_event_bnk_index(events_bnks_file, 'wt') as f:
         json.dump(events_bnks, f)
 
-events_bnk_file = './res/bnk_tool/events_bnks.json'
+def _open_event_bnk_index(path, mode):
+    if os.fspath(path).lower().endswith('.gz'):
+        return gzip.open(path, mode, encoding='utf-8')
+    return open(path, mode, encoding='utf-8')
+
+events_bnk_file = './res/bnk_tool/events_bnks.json.gz'
 def guess_events_bnk(bank_file):
     # list bnk wems
     wems = list_wem_inside_bank(bank_file, is_bnk=bank_file.endswith('.bnk'))
-    # open generated events bnks
-    with open(events_bnk_file, 'r') as f:
+    # Prefer the compact bundled index; support a plain JSON developer copy.
+    database_file = events_bnk_file
+    if not os.path.isfile(database_file):
+        legacy_file = database_file[:-3] if database_file.lower().endswith('.gz') else ''
+        if legacy_file and os.path.isfile(legacy_file):
+            database_file = legacy_file
+    with _open_event_bnk_index(database_file, 'rt') as f:
         events_bnks = json.load(f)
     # find all result 
     res = {}

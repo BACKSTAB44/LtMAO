@@ -27,6 +27,8 @@ on:
       - "tests/test_tex_thumbnail_provider.py"
       - "tests/test_mipmap_stripper.py"
       - "src/LtMAO/mipmap_stripper.py"
+      - "res/bnk_tool/events_bnks.json"
+      - "res/bnk_tool/events_bnks.json.gz"
       - "src/LtMAO/sco2scb.py"
       - "tests/test_sco2scb.py"
       - "src/LtMAO/winLT.py"
@@ -59,6 +61,7 @@ jobs:
             src/LtMAO/sco2scb.py \
             src/LtMAO/modpkg.py \
             src/LtMAO/mipmap_stripper.py \
+            src/LtMAO/bnk_tool.py \
             src/LtMAO/winLT.py \
             src/cli.py
 
@@ -80,7 +83,35 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONPATH = (Resolve-Path "src").Path
-          & ".\cpy\python.exe" -c "from PySide6.QtCore import Qt; from PySide6.QtGui import QPixmap; from PySide6.QtSvg import QSvgRenderer; from PySide6.QtWidgets import QApplication, QWidget; import qdarktheme; app = QApplication([]); qdarktheme.setup_theme('dark', corner_shape='sharp'); QWidget(); print('Trimmed PySide6 runtime OK.')"
+          & ".\cpy\python.exe" -c "from PySide6.QtCore import Qt; from PySide6.QtGui import QPixmap; from PySide6.QtSvg import QSvgRenderer; from PySide6.QtWidgets import QApplication, QWidget; import qdarktheme; app = QApplication([]); qdarktheme.setup_theme('dark', corner_shape='sharp'); assert not QPixmap('res/themes/raora/splash.png').isNull(); assert not QPixmap('res/themes/raora/appicon.ico').isNull(); QWidget(); print('Trimmed PySide6 runtime OK.')"
+
+      - name: Compress BNK event-name database
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import gzip
+          import json
+          import shutil
+
+          source = Path("res/bnk_tool/events_bnks.json")
+          target = Path("res/bnk_tool/events_bnks.json.gz")
+          original_size = source.stat().st_size if source.is_file() else None
+
+          if source.is_file():
+              with source.open("rb") as input_file, target.open("wb") as raw_output:
+                  with gzip.GzipFile(filename="", fileobj=raw_output, mode="wb", compresslevel=9, mtime=0) as compressed:
+                      shutil.copyfileobj(input_file, compressed)
+              source.unlink()
+          elif not target.is_file():
+              raise SystemExit("BNK event-name database is missing.")
+
+          with gzip.open(target, "rt", encoding="utf-8") as database:
+              index = json.load(database)
+
+          print(f"BNK event index: {original_size} -> {target.stat().st_size} bytes; {len(index)} language groups.")
+          '@ | & ".\cpy\python.exe" -
+          if ($LASTEXITCODE -ne 0) { throw "BNK event database compression/validation failed." }
 
       - name: Generate lockfile and build official modpkg helper
         shell: pwsh
@@ -95,7 +126,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- native/modpkg-helper/Cargo.lock src/LtMAO/native/modpkg_helper.exe
+          git add -A -- native/modpkg-helper/Cargo.lock src/LtMAO/native/modpkg_helper.exe res/bnk_tool/events_bnks.json res/bnk_tool/events_bnks.json.gz
           git diff --cached --quiet
           if ($LASTEXITCODE -ne 0) {
             git commit -m "Build bundled modpkg helper"

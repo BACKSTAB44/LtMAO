@@ -29,6 +29,3 @@ def init():
         with open(SETTINGS.local_file, 'w+', encoding='utf-8') as f:
             f.write('{}')
     load()
-    # Discard settings from the removed animated-background feature.
-    SETTINGS.__settings__.pop('qtGUI.animated_background', None)
-    SETTINGS.__settings__.pop('qtGUI.accent_rgb', None)

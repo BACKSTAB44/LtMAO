@@ -69,11 +69,13 @@ def set_font():
 def init_theme():
     # LtMAO ships one fixed theme: raora.
     theme_dir = './res/themes/raora'
+    app_icon = f'{theme_dir}/appicon.ico'
     theme_paths = {
-        'splash': f'{theme_dir}/splash.png',
+        # One multi-purpose icon is used for both the splash and Windows icons.
+        'splash': app_icon,
         'background': f'{theme_dir}/background.webp',
         'titlebaricon': f'{theme_dir}/titlebaricon.png',
-        'appicon': f'{theme_dir}/appicon.ico'
+        'appicon': app_icon
     }
 
     # Fixed accent color; no wallpaper or palette-extraction package is required.

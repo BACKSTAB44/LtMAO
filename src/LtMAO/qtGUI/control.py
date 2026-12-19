@@ -1715,6 +1715,12 @@ def build_winLT(widget: QWidget):
             command_item = QTreeWidgetItem(shell_item)
             command_item.setText(0, '')
             checkbox = QCheckBox(f'🔧 {winLT.Context.commands[command_id]["desc"]}')
+            checkbox.setObjectName('winLTContextCheckBox')
+            checkbox.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Fixed,
+            )
+            checkbox.setFixedHeight(30)
             checkbox_value = setting.get(f'winLT.{shell_id}.{command_id}', True)
             checkbox.setChecked(checkbox_value)
             winLT.Context.submenus[shell_id][command_id] = checkbox_value

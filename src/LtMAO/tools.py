@@ -296,7 +296,7 @@ class RITOBIN:
         command = [executable]
         with tempfile.TemporaryDirectory(prefix='ltmao-bin2py-') as temp_dir:
             manifest_path = os.path.join(temp_dir, 'manifest.json')
-            with open(manifest_path, 'w', encoding='utf-8', newline='\\n') as manifest:
+            with open(manifest_path, 'w', encoding='utf-8', newline='') as manifest:
                 json.dump(
                     [
                         [file_pairs[index], file_pairs[index + 1]]
@@ -333,13 +333,13 @@ class RITOBIN:
         completed = set()
         errors = {}
         for line in process.stdout.splitlines():
-            if line.startswith('OK\\t'):
+            if line.startswith('OK\t'):
                 try:
                     completed.add(int(line[3:]))
                 except ValueError:
                     pass
-            elif line.startswith('ERR\\t'):
-                parts = line.split('\\t', 2)
+            elif line.startswith('ERR\t'):
+                parts = line.split('\t', 2)
                 if len(parts) >= 2:
                     try:
                         errors[int(parts[1])] = parts[2] if len(parts) > 2 else 'native conversion failed'
@@ -359,10 +359,10 @@ class RITOBIN:
 
     @staticmethod
     def run(file_pairs, dir_hashes=None):
-        """Use LtMAO's original typed Writer for BIN-to-text; use ritobin-tools for text-to-BIN.
+        """Use native RitoShark for BIN-to-text with LtMAO Python fallback; ritobin-tools for text-to-BIN.
 
-        The original Writer formats each BIN value type separately. In particular,
-        LIST values are vertical while VEC2/VEC3/VEC4/RGBA values remain inline.
+        Native conversions are batched so the Rust process and hash mappings are
+        initialized once for an entire file/folder operation.
         """
         if not file_pairs:
             return

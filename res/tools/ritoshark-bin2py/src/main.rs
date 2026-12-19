@@ -213,7 +213,7 @@ fn run(options: Options) -> Result<(), String> {
     // are needed. This avoids loading the multi-million-row WAD table into RAM:
     // only paths referenced by the current conversion are inserted into HashMapper.
     let mut file_hashes = HashSet::new();
-    let mut eligible = vec![None; pairs.len()];
+    let mut preflight_errors = vec![None; pairs.len()];
     for (index, pair) in pairs.iter().enumerate() {
         match read_bin(Path::new(&pair[0])) {
             Ok(tree) => {
@@ -225,9 +225,8 @@ fn run(options: Options) -> Result<(), String> {
                 for patch in &tree.patches {
                     collect_file_hashes(&patch.value, &mut file_hashes);
                 }
-                eligible[index] = Some(());
             }
-            Err(error) => eligible[index] = None,
+            Err(error) => preflight_errors[index] = Some(error),
         }
     }
 
@@ -240,9 +239,9 @@ fn run(options: Options) -> Result<(), String> {
     let mut successes = 0usize;
     let mut failures = 0usize;
     for (index, pair) in pairs.iter().enumerate() {
-        if eligible[index].is_none() {
+        if let Some(error) = &preflight_errors[index] {
             // The Python reader is more permissive with legacy BIN type tags.
-            println!("ERR\t{index}\tlegacy or unsupported BIN layout");
+            println!("ERR\t{index}\t{}", error.replace('\r', " ").replace('\n', " ").replace('\t', " "));
             failures += 1;
             continue;
         }

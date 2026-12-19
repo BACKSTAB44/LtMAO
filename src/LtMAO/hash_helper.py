@@ -5,6 +5,9 @@ except:
 import os, os.path, json, traceback, threading
 from . import lepath, pyRitoFile, setting
 
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
+
 def get_hash_separator(filename):
     # space separator in hashes txt
     # use this to skip using split()
@@ -38,6 +41,7 @@ ALL_HASHES = BIN_HASHES + WAD_HASHES
 
 class Storage:
     hashtables = {key: {} for key in ALL_HASHES}
+    _loaded_signatures = {}
     bin_hashes = Bin_Hashes()
 
     def read_all_hashes(): CustomHashes.read_all_hashes()
@@ -50,7 +54,7 @@ class Storage:
 
 class CDTBHashes:
     # for syncing CDTB hashes
-    local_dir = './pref/hashes/cdtb_hashes'
+    local_dir = os.path.join(HASH_ROOT, 'cdtb_hashes')
 
     def local_file(filename):
         return f'{CDTBHashes.local_dir}/{filename}'
@@ -76,20 +80,21 @@ class CDTBHashes:
                 local_file = CDTBHashes.local_file(filename)
                 remote_file = CDTBHashes.remote_file(filename)
                 # GET request
-                get = requests.get(remote_file, stream=True)
+                get = requests.get(remote_file, stream=True, timeout=(10, 60))
                 get.raise_for_status()
                 # get etag and compare, new etag = sync
                 etag_local = CDTBHashes.ETAG.get(filename, None)
                 etag_remote = get.headers['ETag']
                 if etag_local == None or etag_local != etag_remote or not os.path.exists(local_file):
-                    # set etag
-                    CDTBHashes.ETAG[filename] = etag_remote
+                    # Download atomically; preserve the previous table on failure.
+                    os.makedirs(os.path.dirname(local_file), exist_ok=True)
+                    temp_file = local_file + '.download.tmp'
                     # download file
                     bytes_downloaded = 0
                     chunk_size = 1024**2
                     bytes_downloaded_log = 0
                     bytes_downloaded_log_limit = 1024**2
-                    with open(local_file, 'wb') as f:
+                    with open(temp_file, 'wb') as f:
                         for chunk in get.iter_content(chunk_size):
                             chunk_length = len(chunk)
                             bytes_downloaded += chunk_length
@@ -98,11 +103,13 @@ class CDTBHashes:
                             if bytes_downloaded_log > bytes_downloaded_log_limit:
                                 print(f'hash_helper: Downloading: {remote_file}: {to_human(bytes_downloaded)}')
                                 bytes_downloaded_log = 0
+                    os.replace(temp_file, local_file)
+                    CDTBHashes.ETAG[filename] = etag_remote
+                get.close()
                 print(f'hash_helper: Finish: Sync hash: {local_file}')
             except Exception as e:
                 print(f'hash_helper: Error: Sync hash: {filename}: {e}')
                 print(traceback.format_exc())
-            CustomHashes.combine_custom_hashes(filename)
             
         threads = [
             threading.Thread(
@@ -132,7 +139,7 @@ class CDTBHashes:
 
 class ExtractedHashes:
     # extracted hash
-    local_dir = './pref/hashes/extracted_hashes'
+    local_dir = os.path.join(HASH_ROOT, 'extracted_hashes')
 
     def local_file(filename): 
         return f'{ExtractedHashes.local_dir}/{filename}'
@@ -318,13 +325,12 @@ class ExtractedHashes:
                     )
                 )
             print(f'hash_helper: Finish: Extract: {local_file}')
-            CustomHashes.combine_custom_hashes(filename)
+            Storage._loaded_signatures.pop(filename, None)
 
 
 class CustomHashes:
-    # combine with CDTB and extracted hashes
-    # use for all functions in this app
-    local_dir = './pref/hashes/custom_hashes'
+    # User-maintained mappings only; runtime lookup layers all three stores.
+    local_dir = os.path.join(HASH_ROOT, 'custom_hashes')
 
     def local_file(filename): 
         return f'{CustomHashes.local_dir}/{filename}'
@@ -337,29 +343,53 @@ class CustomHashes:
         return to_human(total_size)
 
     @staticmethod
+    def _read_table(path, filename):
+        table = {}
+        if not os.path.isfile(path):
+            return table
+        sep = get_hash_separator(filename)
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                line = line.rstrip('\r\n')
+                if len(line) <= sep:
+                    continue
+                key, value = line[:sep], line[sep + 1:]
+                if key and value:
+                    table[key] = value
+        return table
+
+    @staticmethod
     def read_hashes(*filenames):
+        # Layered lookup order: CDTB < extracted < custom. Never rewrite sources.
+        sources = (CDTBHashes.local_dir, ExtractedHashes.local_dir, CustomHashes.local_dir)
         for filename in filenames:
-            local_file = CustomHashes.local_file(filename)
-            # safe check
-            if os.path.exists(local_file):
-                # read hashes
-                with open(local_file, 'r', encoding='utf-8') as f:
-                    sep = get_hash_separator(filename)
-                    for line in f:
-                        Storage.hashtables[filename][line[:sep]] = line[sep+1:-1]
+            paths = [lepath.join(directory, filename) for directory in sources]
+            signature = tuple(
+                (os.path.getmtime(path), os.path.getsize(path)) if os.path.isfile(path) else None
+                for path in paths
+            )
+            if Storage._loaded_signatures.get(filename) == signature:
+                continue
+            merged = {}
+            for path in paths:
+                merged.update(CustomHashes._read_table(path, filename))
+            Storage.hashtables[filename] = merged
+            Storage._loaded_signatures[filename] = signature
 
     @staticmethod
     def write_hashes(*filenames):
+        # Persist only the user-maintained custom layer.
+        os.makedirs(CustomHashes.local_dir, exist_ok=True)
         for filename in filenames:
             local_file = CustomHashes.local_file(filename)
-            # write combined hashes
-            with open(local_file, 'w+', encoding='utf-8') as f:
+            with open(local_file, 'w', encoding='utf-8', newline='\n') as f:
                 f.writelines(
                     f'{key} {value}\n'
                     for key, value in sorted(
                         Storage.hashtables[filename].items(), key=lambda item: item[1]
                     )
                 )
+            Storage._loaded_signatures.pop(filename, None)
 
     @staticmethod
     def read_bin_hashes():
@@ -377,6 +407,7 @@ class CustomHashes:
     def free_hashes(*filenames):
         for filename in filenames:
             Storage.hashtables[filename] = {}
+            Storage._loaded_signatures.pop(filename, None)
 
     @staticmethod
     def free_bin_hashes(*filenames):
@@ -392,54 +423,29 @@ class CustomHashes:
 
     @staticmethod
     def combine_custom_hashes(*filenames):
-        for filename in filenames:
-            hashtable = {}
-            cdtb_file = CDTBHashes.local_file(filename)
-            ex_file = ExtractedHashes.local_file(filename)
-            ch_file = CustomHashes.local_file(filename)
-            sep = get_hash_separator(filename)
-            # read cdtb hashes
-            if os.path.exists(cdtb_file):
-                with open(cdtb_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        hashtable[line[:sep]] = line[sep+1:-1]
-            # read extracted hashes
-            if os.path.exists(ex_file):
-                with open(ex_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        hashtable[line[:sep]] = line[sep+1:-1]
-            # read existed custom hashes
-            if os.path.exists(ch_file):
-                with open(ch_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        hashtable[line[:sep]] = line[sep+1:-1]
-            # write combined hashes
-            with open(ch_file, 'w+', encoding='utf-8') as f:
-                f.writelines(
-                    f'{key} {value}\n'
-                    for key, value in sorted(
-                        hashtable.items(), key=lambda item: item[1]
-                    )
-                )
-            print(f'hash_helper: Finish: Combine: {ch_file}')
+        # Compatibility shim: stores stay separate; lookups are layered in memory.
+        print('hash_helper: Combine skipped: hash stores remain separate.')
 
     @staticmethod
     def reset_custom_hashes(*filenames):
+        # Reset only the user-authored layer. CDTB and extracted data are untouched.
+        os.makedirs(CustomHashes.local_dir, exist_ok=True)
         for filename in filenames:
-            cdtb_file = CDTBHashes.local_file(filename)
-            ch_file = CustomHashes.local_file(filename)
-            # copy file from cdtb
-            with open(cdtb_file, 'rb') as f:
-                data = f.read()
-            with open(ch_file, 'wb+') as f:
-                f.write(data)
-        print('hash_helper: Finish: Reset Custom Hashes to CDTB Hashes.')
+            path = CustomHashes.local_file(filename)
+            if os.path.exists(path):
+                os.remove(path)
+            Storage._loaded_signatures.pop(filename, None)
+            Storage.hashtables[filename] = {}
+        print('hash_helper: Finish: Clear Custom Hashes.')
+
 
 def init():
     # load setting first
-    CDTBHashes.local_dir = setting.get('CDTBHashes.local_dir', CDTBHashes.local_dir)
-    ExtractedHashes.local_dir = setting.get('ExtractedHashes.local_dir', ExtractedHashes.local_dir)
-    CustomHashes.local_dir = setting.get('CustomHashes.local_dir', CustomHashes.local_dir)
+    def resolve_path(value):
+        return value if os.path.isabs(value) else os.path.abspath(os.path.join(ROOT_DIR, value))
+    CDTBHashes.local_dir = resolve_path(setting.get('CDTBHashes.local_dir', CDTBHashes.local_dir))
+    ExtractedHashes.local_dir = resolve_path(setting.get('ExtractedHashes.local_dir', ExtractedHashes.local_dir))
+    CustomHashes.local_dir = resolve_path(setting.get('CustomHashes.local_dir', CustomHashes.local_dir))
     # ensure folder
     os.makedirs(CDTBHashes.local_dir, exist_ok=True)
     os.makedirs(ExtractedHashes.local_dir, exist_ok=True)

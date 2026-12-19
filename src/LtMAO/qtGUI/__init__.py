@@ -708,6 +708,20 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     close_button.clicked.connect(qtwidgets.app.quit)
     layout.addWidget(close_button, stretch=3)
 
+    # Fill the complete title bar so hover hitboxes reach the window's top edge.
+    for titlebar_button in (
+        tray_button,
+        min_button,
+        nor_button,
+        max_button,
+        close_button,
+    ):
+        titlebar_button.setFixedHeight(widget.height())
+        titlebar_button.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
+        )
+
     # events
     def mousePressEvent(event):
         if event.button() == Qt.MouseButton.LeftButton:

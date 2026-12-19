@@ -3,7 +3,7 @@ from .helper import FNV1a
 from .wad import WADHasher
 from enum import Enum
 from .hash_width import (
-    resolve_object_hash_widths, resolve_value_hash_widths,
+    resolve_object_body_hash_widths, resolve_value_hash_widths,
     HashWidthResolutionError, AmbiguousHashWidthError,
 )
 
@@ -566,8 +566,6 @@ class BIN:
                     object_body = bs.read(object_size)
                     if len(object_body) != object_size:
                         raise ValueError('Truncated BIN object record.')
-                    record = object_size.to_bytes(4, 'little') + object_body
-
                     def skip_entry():
                         # A declared object boundary lets extraction continue
                         # without trusting the malformed property's contents.
@@ -585,7 +583,7 @@ class BIN:
                         if legacy:
                             wide_offsets = set()
                         else:
-                            wide_offsets = resolve_object_hash_widths(record)
+                            wide_offsets = resolve_object_body_hash_widths(object_body)
 
                         bs.wide_hash_offsets = {
                             record_start + offset for offset in wide_offsets

@@ -21,9 +21,8 @@ def run_winlt_admin_action(action):
                     commands[command_id] = setting.get(
                         f'winLT.{shell_id}.{command_id}', True
                     )
-            theme_name = setting.get('qtGUI.theme_name', 'raora')
             icon_file = os.path.join(
-                ROOT_DIR, 'res', 'themes', theme_name, 'appicon.ico'
+                ROOT_DIR, 'res', 'themes', 'raora', 'appicon.ico'
             )
             winLT.Context.create_contexts(icon_file)
             message = 'LtMAO Explorer context menus were installed successfully.'
@@ -74,6 +73,37 @@ def relaunch_with_bundled_runtime():
     return True
 
 
+def start_hash_sync():
+    """Start CDTB hash downloads before importing the Qt GUI."""
+    import threading
+    import traceback
+
+    from LtMAO import setting, hash_helper
+
+    # Resolve user-configured hash paths before the worker starts.
+    setting.init()
+    hash_helper.init()
+
+    def sync_hashes():
+        try:
+            hash_helper.CDTBHashes.sync_all()
+        except Exception:
+            log_file = os.path.join(ROOT_DIR, 'pref', 'hash_sync_error.log')
+            try:
+                os.makedirs(os.path.dirname(log_file), exist_ok=True)
+                with open(log_file, 'w', encoding='utf-8') as output:
+                    output.write(traceback.format_exc())
+            except OSError:
+                pass
+
+    worker = threading.Thread(
+        target=sync_hashes,
+        name='sync_ctdb_hashes',
+        daemon=True,
+    )
+    worker.start()
+
+
 def report_startup_error(error):
     import ctypes
     import traceback
@@ -112,6 +142,10 @@ if __name__ == '__main__':
         if len(sys.argv) > 1 and sys.argv[1] == '--winlt-remove':
             run_winlt_admin_action('remove')
             raise SystemExit(0)
+
+        # Begin downloading hash tables before importing PySide6 and building
+        # the GUI. The worker runs concurrently with the remaining startup.
+        start_hash_sync()
 
         from LtMAO import qtGUI
         qtGUI.show()

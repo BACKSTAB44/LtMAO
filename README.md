@@ -18,17 +18,6 @@
 
 2. Desktop shortcut: Can be created in setting tab.
 
-## Theme
-You can create your custom theme by making a new folder in `LtMAO-ritobin-update/res/themes`.
-
-Your custom image sizes must be same ratio as original images.
-
-The accent color of the app will be the dominant color of your `background.gif`.
-
-If there is "_" in theme name, the accent color will be a gradient between the most 2 dominant colors.
-
-![](https://i.imgur.com/Gn9bz17.png)
-
 ## hash_helper
 
 ![](https://i.postimg.cc/7Y0W2XX0/screenshot-1.png)

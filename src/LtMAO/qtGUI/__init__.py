@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import control, helper, log
-from .. import setting, hash_helper
+from .. import setting
 import os.path
 
 qtwidgets = helper.Keeper()
@@ -46,31 +46,23 @@ def set_font():
     family = QFontDatabase.applicationFontFamilies(id)[0] if id > -1 else 'Consolas'
     qtwidgets.app.setFont(QFont(family, weight=14))
 
-def init_theme(theme_name):
+def init_theme():
+    # LtMAO ships one fixed theme: raora.
+    theme_dir = './res/themes/raora'
     theme_paths = {
-        'splash': f'./res/themes/{theme_name}/splash.png',
-        'background': f'./res/themes/{theme_name}/background.gif',
-        'titlebaricon': f'./res/themes/{theme_name}/titlebaricon.png',
-        'appicon': f'./res/themes/{theme_name}/appicon.ico'
+        'splash': f'{theme_dir}/splash.png',
+        'background': f'{theme_dir}/background.gif',
+        'titlebaricon': f'{theme_dir}/titlebaricon.png',
+        'appicon': f'{theme_dir}/appicon.ico'
     }
-    # get the background accent color 
-    if '_' in theme_name:
-        import colorthief
-        colors = colorthief.ColorThief(theme_paths['background']).get_palette(quality=1, color_count=2)
-        r1, g1, b1 = colors[0]
-        f = 255*0.7 / max(r1, g1, b1)
-        r1, g1, b1 = (int(r1*f), int(g1*f), int(b1*f))
-        r2, g2, b2 = colors[1]
-        f = 255*0.7 / max(r2, g2, b2)
-        r2, g2, b2 = (int(r2*f), int(g2*f), int(b2*f))
-        qtwidgets.accent_color = f'qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0.0 #{r1:02x}{g1:02x}{b1:02x}, stop: 1.0 #{r2:02x}{g2:02x}{b2:02x})'
-        qtwidgets.accent_brush = QBrush(QColor(r1, g1, b1))
-    else:
-        r, g, b = colorthief.ColorThief(theme_paths['background']).get_color(quality=1)
-        f = 255*0.7 / max(r, g, b)
-        r, g, b = (int(r*f), int(g*f), int(b*f))
-        qtwidgets.accent_color = f'rgb({r}, {g}, {b})'
-        qtwidgets.accent_brush = QBrush(QColor(r, g, b))
+
+    # Import unconditionally: both accent-color paths use ColorThief.
+    import colorthief
+    r, g, b = colorthief.ColorThief(theme_paths['background']).get_color(quality=1)
+    f = 255 * 0.7 / max(r, g, b)
+    r, g, b = (int(r * f), int(g * f), int(b * f))
+    qtwidgets.accent_color = f'rgb({r}, {g}, {b})'
+    qtwidgets.accent_brush = QBrush(QColor(r, g, b))
     # stylesheets
     qtwidgets.window_stylesheet = f"""
         QWidget {{
@@ -275,13 +267,8 @@ def sync_changelog(changelog):
 
 # events
 def before_splash():
-    setting.init()
-    # Prepare hash paths immediately, before theme and window construction.
-    hash_helper.init()
     set_font()
-    # theme
-    qtwidgets.init_theme = init_theme
-    qtwidgets.theme_paths = init_theme(setting.get('qtGUI.theme_name', 'raora'))
+    qtwidgets.theme_paths = init_theme()
     
 
 def before_main_window():
@@ -333,10 +320,6 @@ def build_app():
     build_splash_screen(splash)
     splash.show()
     splash.activateWindow()
-
-    # Start syncing before the main window is constructed. Hash downloads run
-    # in the background while the remaining UI pages and controls are built.
-    helper.SafeThread.start('sync_ctdb_hashes', hash_helper.CDTBHashes.sync_all)
 
     before_main_window()
 

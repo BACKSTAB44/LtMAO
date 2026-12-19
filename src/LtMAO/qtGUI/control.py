@@ -2041,40 +2041,8 @@ def build_changelog(widget: QWidget):
 def build_setting(widget: QWidget):
     layout = QVBoxLayout()
 
-    # theme
+    # The default theme is fixed; only its background animation is configurable.
     layout2 = QHBoxLayout()
-    layout2.addWidget(QLabel('☀️ Theme: '))
-    theme_box = QComboBox()
-    theme_box.setMinimumWidth(200)
-    theme_box.addItems([f.name for f in os.scandir('./res/themes') if f.is_dir()])
-    theme_box.setCurrentText(setting.get('qtGUI.theme_name', 'raora'))
-    def change_theme():
-        # init theme
-        theme_name = theme_box.currentText()
-        qtwidgets.theme_paths = qtwidgets.init_theme(theme_name)
-        # apply theme
-        qtwidgets.main_window.setStyleSheet(qtwidgets.window_stylesheet)
-        for tab_widget in qtwidgets.tab_widgets:
-            tab_widget.setStyleSheet(qtwidgets.tab_stylesheet)
-        qtwidgets.icon_label.setPixmap(QPixmap(qtwidgets.theme_paths['titlebaricon']).scaled(118, 40, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation))
-        # set background gif
-        if setting.get('qtGUI.animated_background', True):
-            qtwidgets.background_widget.setMovie(QMovie(qtwidgets.theme_paths['background']))
-            qtwidgets.background_widget.setScaledContents(True)
-            qtwidgets.background_widget.movie().start()
-        else:
-            qtwidgets.background_widget.setPixmap(QPixmap(qtwidgets.theme_paths['background']))
-            qtwidgets.background_widget.setScaledContents(True)
-        # update icon
-        qtwidgets.main_window.setWindowIcon(QPixmap(qtwidgets.theme_paths['appicon']))
-        qtwidgets.tray_icon.setIcon(QPixmap(qtwidgets.theme_paths['appicon']))
-        # update shortcut
-        winLT.Shortcut.update_shortcuts(qtwidgets.theme_paths['appicon'])
-        # save theme
-        setting.set('qtGUI.theme_name', theme_name)
-        setting.save()
-    theme_box.currentTextChanged.connect(change_theme)
-    layout2.addWidget(theme_box)
 
     checkbox = QCheckBox()
     checkbox.setText('🎞️ Animated background')

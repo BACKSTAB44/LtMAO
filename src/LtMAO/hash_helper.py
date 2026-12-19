@@ -2,12 +2,31 @@ try:
     import requests
 except: 
     print('Warning: hash_helper failed to import requests.')
-import os, os.path, json, traceback, threading, shutil
+import os, os.path, json, traceback, threading, shutil, sys
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import lepath, pyRitoFile, setting
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
+
+def _startup_log(message):
+    """Write hash-sync logs even before the GUI redirects stdout."""
+    stream = getattr(sys, 'stdout', None)
+    if stream is not None:
+        try:
+            stream.write(f'{message}\n')
+            stream.flush()
+            return
+        except Exception:
+            pass
+
+    log_file = os.path.join(ROOT_DIR, 'pref', 'hash_sync.log')
+    try:
+        os.makedirs(os.path.dirname(log_file), exist_ok=True)
+        with open(log_file, 'a', encoding='utf-8') as output:
+            output.write(f'{message}\n')
+    except OSError:
+        pass
 
 def get_hash_separator(filename):
     # space separator in hashes txt
@@ -105,15 +124,15 @@ class CDTBHashes:
                             f.write(chunk)
                             bytes_downloaded_log += chunk_length
                             if bytes_downloaded_log > bytes_downloaded_log_limit:
-                                print(f'hash_helper: Downloading: {remote_file}: {to_human(bytes_downloaded)}')
+                                _startup_log(f'hash_helper: Downloading: {remote_file}: {to_human(bytes_downloaded)}')
                                 bytes_downloaded_log = 0
                     os.replace(temp_file, local_file)
                     CDTBHashes.ETAG[filename] = etag_remote
                 get.close()
-                print(f'hash_helper: Finish: Sync hash: {local_file}')
+                _startup_log(f'hash_helper: Finish: Sync hash: {local_file}')
             except Exception as e:
-                print(f'hash_helper: Error: Sync hash: {filename}: {e}')
-                print(traceback.format_exc())
+                _startup_log(f'hash_helper: Error: Sync hash: {filename}: {e}')
+                _startup_log(traceback.format_exc())
             
         threads = [
             threading.Thread(
@@ -126,7 +145,7 @@ class CDTBHashes:
             thread.start()
         for thread in threads:
             thread.join()
-        print(f'hash_helper: Finish: Sync all hashes.')
+        _startup_log('hash_helper: Finish: Sync all hashes.')
 
     @staticmethod
     def sync_all():

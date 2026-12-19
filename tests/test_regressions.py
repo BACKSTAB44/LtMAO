@@ -1,4 +1,5 @@
 import importlib
+import importlib.util
 import os
 import struct
 import sys
@@ -11,6 +12,54 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+
+
+class StartupRegressionTests(unittest.TestCase):
+    def test_hash_sync_is_started_before_gui_import_work(self):
+        from unittest.mock import Mock, patch
+        from LtMAO import hash_helper, setting
+
+        entry_path = SRC / 'gui.py'
+        spec = importlib.util.spec_from_file_location('ltmao_gui_entry_test', entry_path)
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+
+        events = []
+        fake_thread = Mock()
+        fake_thread.start.side_effect=lambda: events.append('thread_started')
+
+        with (
+            patch.object(setting, 'init', side_effect=lambda: events.append('settings_init')),
+            patch.object(hash_helper, 'init', side_effect=lambda: events.append('hash_paths_init')),
+            patch('threading.Thread', return_value=fake_thread) as thread_factory,
+        ):
+            entry.start_hash_sync()
+
+        self.assertEqual(
+            events,
+            ['settings_init', 'hash_paths_init', 'thread_started'],
+        )
+        self.assertEqual(thread_factory.call_args.kwargs['name'], 'sync_ctdb_hashes')
+        self.assertTrue(thread_factory.call_args.kwargs['daemon'])
+        self.assertTrue(callable(thread_factory.call_args.kwargs['target']))
+
+    def test_theme_import_is_unconditional(self):
+        import ast
+
+        source_path = SRC / 'LtMAO' / 'qtGUI' / '__init__.py'
+        tree = ast.parse(source_path.read_text(encoding='utf-8'))
+        init_theme = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == 'init_theme'
+        )
+        imports = [
+            node for node in ast.walk(init_theme)
+            if isinstance(node, ast.Import)
+            and any(alias.name == 'colorthief' for alias in node.names)
+        ]
+        self.assertEqual(len(imports), 1)
+        self.assertIn(imports[0], init_theme.body)
 
 
 class HashStorageRegressionTests(unittest.TestCase):

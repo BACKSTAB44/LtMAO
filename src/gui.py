@@ -88,8 +88,8 @@ def report_startup_error(error):
         pass
 
     message = (
-        f'LtMAO could not start: {error}\\n\\n'
-        f'Full details were saved to:\\n{log_file}'
+        f'LtMAO could not start: {error}\n\n'
+        f'Full details were saved to:\n{log_file}'
     )
     try:
         ctypes.windll.user32.MessageBoxW(

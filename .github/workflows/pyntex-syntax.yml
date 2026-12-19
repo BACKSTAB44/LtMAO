@@ -213,16 +213,18 @@ jobs:
           assert not icon.isNull()
           assert not QPixmap(icon_path).isNull()
 
-          width, height, pixels = qtGUI.read_background_rgba("res/themes/raora/background.webp")
-          assert (width, height) == (960, 540)
-          background = QImage(pixels, width, height, width * 4, QImage.Format.Format_RGBA8888).copy()
-          assert not background.isNull()
-          qtGUI.qtwidgets.background_widget = QLabel()
-          bridge = qtGUI.BackgroundBridge()
-          bridge.apply_background(width, height, pixels)
-          assert not qtGUI.qtwidgets.background_widget.pixmap().isNull()
+          background_pixmap = qtGUI.load_theme_pixmap("res/themes/raora/background.webp")
+          assert not background_pixmap.isNull()
+          assert background_pixmap.width() == 960 and background_pixmap.height() == 540
+
+          # The background is attached before the main window is made visible.
+          background_label = QLabel()
+          background_label.setPixmap(background_pixmap)
+          assert not background_label.pixmap().isNull()
 
           window = QMainWindow()
+          window.setCentralWidget(background_label)
+          assert not window.centralWidget().pixmap().isNull()
           window.setWindowIcon(icon)
           tray = QSystemTrayIcon()
           tray.setIcon(icon)

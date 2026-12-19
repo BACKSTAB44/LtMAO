@@ -82,7 +82,7 @@ def show():
 
 # utils
 def read_background_rgba(path):
-    """Decode the WebP in a worker so Pillow imports never delay first display."""
+    """Decode the theme image before the main window is shown."""
     from PIL import Image
 
     with Image.open(path) as source:
@@ -90,30 +90,20 @@ def read_background_rgba(path):
         return rgba.width, rgba.height, rgba.tobytes()
 
 
-class BackgroundBridge(QObject):
-    image_ready = Signal(int, int, bytes)
-
-    def __init__(self):
-        super().__init__()
-        self.image_ready.connect(
-            self.apply_background,
-            Qt.ConnectionType.QueuedConnection,
-        )
-
-    @Slot(int, int, bytes)
-    def apply_background(self, width, height, pixels):
-        widget = getattr(qtwidgets, 'background_widget', None)
-        if widget is None:
-            return
-
-        image = QImage(
-            pixels,
-            width,
-            height,
-            width * 4,
-            QImage.Format.Format_RGBA8888,
-        ).copy()
-        widget.setPixmap(QPixmap.fromImage(image))
+def load_theme_pixmap(path):
+    """Build a complete QPixmap synchronously so no black frame is shown."""
+    width, height, pixels = read_background_rgba(path)
+    image = QImage(
+        pixels,
+        width,
+        height,
+        width * 4,
+        QImage.Format.Format_RGBA8888,
+    ).copy()
+    pixmap = QPixmap.fromImage(image)
+    if pixmap.isNull():
+        raise RuntimeError(f'Could not decode GUI background: {path}')
+    return pixmap
 
 
 def setup_application_style(app):
@@ -408,19 +398,6 @@ def after_window_shown():
 
     QTimer.singleShot(0, build_initial_page)
 
-    # Decode WebP with Pillow in the background. This keeps its import and
-    # image conversion out of the critical path to the first visible window.
-    def load_background():
-        try:
-            width, height, pixels = read_background_rgba(
-                qtwidgets.theme_paths['background']
-            )
-            qtwidgets.background_bridge.image_ready.emit(width, height, pixels)
-        except Exception as error:
-            print(f'qtGUI: Error: Load background: {error}')
-
-    helper.SafeThread.start('load_background', load_background)
-
     # Network and shortcut work starts after the GUI is visible.
     helper.SafeThread.start('check_version', check_version)
     helper.SafeThread.start('sync_changelog', sync_changelog)
@@ -445,7 +422,6 @@ def build_app():
     qtwidgets.changelog_text = ''
     qtwidgets.changelog_bridge = ChangelogBridge()
     qtwidgets.version_bridge = VersionBridge()
-    qtwidgets.background_bridge = BackgroundBridge()
     setup_application_style(app)
     before_splash()
 
@@ -516,15 +492,17 @@ def build_main_window(window: QMainWindow):
     window.setContentsMargins(0, 0, 0, 0)
     window.setStyleSheet(qtwidgets.window_stylesheet)
     build_grips(window)
-    # Use the old default Raora background as a static image.
+    # Decode and attach the current theme background before showing the
+    # window. The splash remains visible throughout this short operation.
+    background_pixmap = load_theme_pixmap(qtwidgets.theme_paths['background'])
     background_widget = QLabel()
     background_widget.setObjectName('backgroundWidget')
     background_widget.setMinimumSize(0, 0)
     background_widget.setStyleSheet(
-        '#backgroundWidget { border: 1px solid black; background-color: rgb(24, 22, 28); }'
+        '#backgroundWidget { border: 1px solid black; }'
     )
+    background_widget.setPixmap(background_pixmap)
     background_widget.setScaledContents(True)
-    qtwidgets.background_widget = background_widget
     layout = QVBoxLayout()
     build_main_layout(background_widget, layout)
     background_widget.setLayout(layout)

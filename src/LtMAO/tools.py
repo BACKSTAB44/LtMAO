@@ -312,8 +312,7 @@ class RITOBIN:
             from LtMAO import hash_helper, ritobin
             hash_tables = None
             if dir_hashes:
-                # The old ritobin_cli.exe loaded all six custom CDragon tables
-                # from this directory. Load the same tables for BIN.un_hash().
+                # Preserve legacy custom-hash lookup for LtMAO's Python BIN-to-text writer.
                 hash_helper.CustomHashes.read_all_hashes()
                 hash_tables = hash_helper.Storage.hashtables
 

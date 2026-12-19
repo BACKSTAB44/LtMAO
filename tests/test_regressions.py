@@ -336,6 +336,43 @@ class WinLTElevationRegressionTests(unittest.TestCase):
         self.assertIn('--winlt-set', args[3])
         self.assertEqual(args[4], winlt.ROOT_DIR)
 
+    def test_shortcut_creation_initializes_and_uninitializes_com(self):
+        from types import ModuleType, SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        winlt = importlib.import_module('LtMAO.winLT')
+        pythoncom = ModuleType('pythoncom')
+        pythoncom.CoInitialize = Mock()
+        pythoncom.CoUninitialize = Mock()
+
+        shortcut = SimpleNamespace(save=Mock())
+        shell = SimpleNamespace(
+            CreateShortCut=Mock(return_value=shortcut)
+        )
+        client = ModuleType('win32com.client')
+        client.Dispatch = Mock(return_value=shell)
+        win32com = ModuleType('win32com')
+        win32com.__path__ = []
+        bootstrap = ModuleType('pywin32_bootstrap')
+
+        with patch.dict(
+            sys.modules,
+            {
+                'pythoncom': pythoncom,
+                'pywin32_bootstrap': bootstrap,
+                'win32com': win32com,
+                'win32com.client': client,
+            },
+        ):
+            winlt.Shortcut.create_shortcut(
+                os.path.join(tempfile.gettempdir(), 'LtMAO-test.lnk'),
+                os.path.join(tempfile.gettempdir(), 'LtMAO-test.ico'),
+            )
+
+        pythoncom.CoInitialize.assert_called_once_with()
+        pythoncom.CoUninitialize.assert_called_once_with()
+        client.Dispatch.assert_called_once_with('WScript.Shell')
+        shortcut.save.assert_called_once_with()
 
 
 if __name__ == '__main__':

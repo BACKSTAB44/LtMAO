@@ -5,11 +5,15 @@ import sys
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def run_winlt_admin_action(action):
+def run_winlt_admin_action(action, status_file=None):
     import ctypes
     import traceback
 
     from LtMAO import setting, winLT
+
+    succeeded = False
+    if status_file:
+        status_file = os.path.abspath(status_file)
 
     try:
         os.chdir(ROOT_DIR)
@@ -25,24 +29,44 @@ def run_winlt_admin_action(action):
                 ROOT_DIR, 'res', 'themes', 'raora', 'appicon.ico'
             )
             winLT.Context.create_contexts(icon_file)
-            message = 'LtMAO Explorer context menus were installed successfully.'
-            title = 'LtMAO — Explorer contexts installed'
-            icon = 0x40
+            message = 'winLT: Finish: Set Explorer Contexts (administrator)'
         elif action == 'remove':
             winLT.Context.remove_contexts()
-            message = 'LtMAO Explorer context menus were removed successfully.'
-            title = 'LtMAO — Explorer contexts removed'
-            icon = 0x40
+            message = 'winLT: Finish: Remove Explorer Contexts (administrator)'
         else:
             raise ValueError(f'Unknown Explorer context action: {action}')
+        succeeded = True
 
     except Exception as error:
         details = traceback.format_exc()
-        message = f'Could not update Explorer context menus.\n\n{error}\n\n{details[-1800:]}'
-        title = 'LtMAO — Explorer context error'
-        icon = 0x10
+        message = (
+            f'winLT: Error: Could not update Explorer context menus: {error}\\n'
+            f'{details[-1800:]}'
+        )
 
-    ctypes.windll.user32.MessageBoxW(None, message, title, icon)
+    if status_file:
+        try:
+            os.makedirs(os.path.dirname(status_file), exist_ok=True)
+            temporary_file = status_file + '.tmp'
+            with open(temporary_file, 'w', encoding='utf-8') as output:
+                output.write(message)
+            os.replace(temporary_file, status_file)
+            return
+        except Exception as error:
+            message = f'{message}\\nCould not report the result to LtMAO: {error}'
+
+    # Success is reported in LtMAO's log, not in a modal Windows dialog.
+    if succeeded:
+        try:
+            print(message)
+        except Exception:
+            pass
+        return
+
+    # Keep a visible error fallback for direct/manual elevated invocations.
+    ctypes.windll.user32.MessageBoxW(
+        None, message, 'LtMAO — Explorer context error', 0x10
+    )
 
 
 def relaunch_with_bundled_runtime():
@@ -137,10 +161,12 @@ if __name__ == '__main__':
             raise SystemExit(0)
 
         if len(sys.argv) > 1 and sys.argv[1] == '--winlt-set':
-            run_winlt_admin_action('set')
+            status_file = sys.argv[2] if len(sys.argv) > 2 else None
+            run_winlt_admin_action('set', status_file)
             raise SystemExit(0)
         if len(sys.argv) > 1 and sys.argv[1] == '--winlt-remove':
-            run_winlt_admin_action('remove')
+            status_file = sys.argv[2] if len(sys.argv) > 2 else None
+            run_winlt_admin_action('remove', status_file)
             raise SystemExit(0)
 
         # Begin downloading hash tables before importing PySide6 and building

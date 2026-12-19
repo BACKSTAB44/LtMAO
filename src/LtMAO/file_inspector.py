@@ -1,5 +1,8 @@
 from . import pyRitoFile
 import json
+import mmap
+import os
+from contextlib import contextmanager
 
 
 class FIEncoder(json.JSONEncoder):
@@ -28,11 +31,40 @@ def write_json(path, obj):
 
 def get_file_type(path):
     with open(path, 'rb') as f:
-        data = f.read(20)
+        data = f.read(32)
     return pyRitoFile.wad.WADExtensioner.guess_extension(data)
 
 
-def _read_wad_chunk_extensions(path, wad):
+@contextmanager
+def _mapped_file(path):
+    """Expose file bytes through a read-only mmap without copying the file."""
+    with open(path, 'rb') as source:
+        if os.fstat(source.fileno()).st_size == 0:
+            yield None
+            return
+
+        try:
+            mapped = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
+        except (OSError, ValueError):
+            # Retain support for filesystems/platforms that cannot map a file.
+            yield None
+            return
+
+        try:
+            yield mapped
+        finally:
+            mapped.close()
+
+
+def _read_parser(path, parser, method, mapped):
+    """Use the memory-mapped buffer for binary parsers, with file fallback."""
+    reader = getattr(parser, method)
+    if mapped is None:
+        return reader(path)
+    return reader(mapped, raw=True)
+
+
+def _read_wad_chunk_extensions(path, wad, mapped=None):
     """Infer missing WAD entry extensions without loading whole chunk payloads.
 
     WAD JSON contains chunk metadata, not the raw data. A short decompressed
@@ -47,7 +79,12 @@ def _read_wad_chunk_extensions(path, wad):
     )
     prefix_cache = {}
 
-    with pyRitoFile.stream.BytesStream.reader(path) as bs:
+    if mapped is None:
+        reader = pyRitoFile.stream.BytesStream.reader(path)
+    else:
+        reader = pyRitoFile.stream.BytesStream.reader(mapped, raw=True)
+
+    with reader as bs:
         for chunk in wad.chunks:
             if chunk.compression_type == compression.Satellite:
                 # Satellite data is a short redirect record, not a compressed
@@ -80,42 +117,53 @@ def inspect(path, hashtables=None, file_type=None):
     if file_type is None:
         file_type = get_file_type(path)
 
-    if file_type == 'skl':
-        obj = pyRitoFile.skl.SKL().read(path)
-        print(f'file_inspector: Finish: Read SKL: {path}')
-    elif file_type == 'skn':
-        obj = pyRitoFile.skn.SKN().read(path)
-        print(f'file_inspector: Finish: Read SKN: {path}')
-    elif file_type == 'sco':
+    if file_type == 'sco':
+        # SCO is text, so it continues to use the text reader.
         obj = pyRitoFile.so.SO().read_sco(path)
         print(f'file_inspector: Finish: Read SCO: {path}')
-    elif file_type == 'scb':
-        obj = pyRitoFile.so.SO().read_scb(path)
-        print(f'file_inspector: Finish: Read SCB: {path}')
-    elif file_type == 'anm':
-        obj = pyRitoFile.anm.ANM().read(path)
-        print(f'file_inspector: Finish: Read ANM: {path}')
-    elif file_type == 'mapgeo':
-        obj = pyRitoFile.mapgeo.MAPGEO().read(path)
-        print(f'file_inspector: Finish: Read MAPGEO: {path}')
-    elif file_type == 'bin':
-        obj = pyRitoFile.bin.BIN().read(path)
-        obj.un_hash(hashtables)
-        print(f'file_inspector: Finish: Read BIN: {path}')
-    elif file_type == 'bnk':
-        obj = pyRitoFile.bnk.BNK().read(path)
-        print(f'file_inspector: Finish: Read BNK: {path}')
-    elif file_type == 'wpk':
-        obj = pyRitoFile.wpk.WPK().read(path)
-        print(f'file_inspector: Finish: Read WPK: {path}')
-    elif file_type == 'tex':
-        obj = pyRitoFile.tex.TEX().read(path)
-        print(f'file_inspector: Finish: Read TEX: {path}')
-    elif file_type == 'wad':
-        obj = pyRitoFile.wad.WAD().read(path)
-        obj.un_hash(hashtables)
-        _read_wad_chunk_extensions(path, obj)
-        print(f'file_inspector: Finish: Read WAD: {path}')
+    elif file_type in (
+        'skl', 'skn', 'scb', 'anm', 'mapgeo',
+        'bin', 'bnk', 'wpk', 'tex', 'wad'
+    ):
+        # Binary readers otherwise issue many small reads against a file stream.
+        # A read-only mmap lets BytesStream unpack directly from the mapped
+        # buffer and avoids allocating/copying bytes for each primitive value.
+        with _mapped_file(path) as mapped:
+            if file_type == 'skl':
+                obj = _read_parser(path, pyRitoFile.skl.SKL(), 'read', mapped)
+                label = 'SKL'
+            elif file_type == 'skn':
+                obj = _read_parser(path, pyRitoFile.skn.SKN(), 'read', mapped)
+                label = 'SKN'
+            elif file_type == 'scb':
+                obj = _read_parser(path, pyRitoFile.so.SO(), 'read_scb', mapped)
+                label = 'SCB'
+            elif file_type == 'anm':
+                obj = _read_parser(path, pyRitoFile.anm.ANM(), 'read', mapped)
+                label = 'ANM'
+            elif file_type == 'mapgeo':
+                obj = _read_parser(path, pyRitoFile.mapgeo.MAPGEO(), 'read', mapped)
+                label = 'MAPGEO'
+            elif file_type == 'bin':
+                obj = _read_parser(path, pyRitoFile.bin.BIN(), 'read', mapped)
+                obj.un_hash(hashtables)
+                label = 'BIN'
+            elif file_type == 'bnk':
+                obj = _read_parser(path, pyRitoFile.bnk.BNK(), 'read', mapped)
+                label = 'BNK'
+            elif file_type == 'wpk':
+                obj = _read_parser(path, pyRitoFile.wpk.WPK(), 'read', mapped)
+                label = 'WPK'
+            elif file_type == 'tex':
+                obj = _read_parser(path, pyRitoFile.tex.TEX(), 'read', mapped)
+                label = 'TEX'
+            else:
+                obj = _read_parser(path, pyRitoFile.wad.WAD(), 'read', mapped)
+                obj.un_hash(hashtables)
+                _read_wad_chunk_extensions(path, obj, mapped)
+                label = 'WAD'
+
+        print(f'file_inspector: Finish: Read {label}: {path}')
     else:
         raise Exception(f'file_inspector: Error: Read: {path}: Unknown file type')
 

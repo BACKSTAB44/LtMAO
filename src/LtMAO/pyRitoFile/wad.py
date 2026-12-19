@@ -63,6 +63,16 @@ class WADExtensioner:
                     return extension
 
     @staticmethod
+    def guess_asset_extension(data):
+        """Fast signature check for the only asset types hash extraction parses."""
+        if data[4:8] == b'\\xc3\\x4f\\xfd\\x22':
+            return 'skl'
+        if data.startswith((b'PROP', b'PTCH')):
+            return 'bin'
+        if data.startswith(b'\\x33\\x22\\x11\\x00'):
+            return 'skn'
+
+    @staticmethod
     def get_extension(path):
         if path.endswith('.wad.client'):
             return 'wad'

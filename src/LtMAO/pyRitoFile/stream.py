@@ -1,6 +1,63 @@
 from io import BytesIO, StringIO
 from struct import Struct
+from functools import lru_cache
+
+
+@lru_cache(maxsize=128)
+def _get_struct(fmt):
+    return Struct(fmt)
+
+
 from .structs import Vector, Quaternion, Matrix4
+
+class _BytesViewReader:
+    """Small read/seek adapter over an existing buffer without copying it."""
+
+    __slots__ = ('_view', '_position', '_closed')
+
+    def __init__(self, data):
+        self._view = memoryview(data)
+        self._position = 0
+        self._closed = False
+
+    def _check_open(self):
+        if self._closed:
+            raise ValueError('I/O operation on closed file.')
+
+    def read(self, size=-1):
+        self._check_open()
+        if size is None or size < 0:
+            end = len(self._view)
+        else:
+            end = min(len(self._view), self._position + size)
+        result = self._view[self._position:end].tobytes()
+        self._position = end
+        return result
+
+    def seek(self, offset, whence=0):
+        self._check_open()
+        if whence == 0:
+            position = offset
+        elif whence == 1:
+            position = self._position + offset
+        elif whence == 2:
+            position = len(self._view) + offset
+        else:
+            raise ValueError(f'Invalid whence value: {whence}')
+        if position < 0:
+            raise ValueError('Negative seek position.')
+        self._position = position
+        return self._position
+
+    def tell(self):
+        self._check_open()
+        return self._position
+
+    def close(self):
+        if not self._closed:
+            self._view.release()
+            self._closed = True
+
 
 class StringStream:
     @staticmethod
@@ -18,7 +75,7 @@ class StringStream:
 class BytesStream:
     @staticmethod
     def reader(path, raw=False):
-        return BytesStream(BytesIO(path)) if raw else BytesStream(open(path, 'rb'))
+        return BytesStream(_BytesViewReader(path)) if raw else BytesStream(open(path, 'rb'))
         
     @staticmethod
     def writer(path, raw=False):
@@ -64,62 +121,62 @@ class BytesStream:
     # read
 
     def read_fmt(self, fmt, fmt_size):
-        return Struct(fmt).unpack(self.stream.read(fmt_size))
+        return _get_struct(fmt).unpack(self.stream.read(fmt_size))
 
     def read(self, length):
         return self.stream.read(length)
 
     def read_b(self, count=1):
-        return Struct(f'<{count}?').unpack(self.stream.read(count))
+        return _get_struct(f'<{count}?').unpack(self.stream.read(count))
 
     def read_i8(self, count=1):
-        return Struct(f'<{count}b').unpack(self.stream.read(count))
+        return _get_struct(f'<{count}b').unpack(self.stream.read(count))
 
     def read_u8(self, count=1):
-        return Struct(f'<{count}B').unpack(self.stream.read(count))
+        return _get_struct(f'<{count}B').unpack(self.stream.read(count))
 
     def read_i16(self, count=1):
-        return Struct(f'<{count}h').unpack(self.stream.read(count*2))
+        return _get_struct(f'<{count}h').unpack(self.stream.read(count*2))
 
     def read_u16(self, count=1):
-        return Struct(f'<{count}H').unpack(self.stream.read(count*2))
+        return _get_struct(f'<{count}H').unpack(self.stream.read(count*2))
 
     def read_i32(self, count=1):
-        return Struct(f'<{count}i').unpack(self.stream.read(count*4))
+        return _get_struct(f'<{count}i').unpack(self.stream.read(count*4))
 
     def read_u32(self, count=1):
-        return Struct(f'<{count}I').unpack(self.stream.read(count*4))
+        return _get_struct(f'<{count}I').unpack(self.stream.read(count*4))
 
     def read_i64(self, count=1):
-        return Struct(f'<{count}q').unpack(self.stream.read(count*8))
+        return _get_struct(f'<{count}q').unpack(self.stream.read(count*8))
 
     def read_u64(self, count=1):
-        return Struct(f'<{count}Q').unpack(self.stream.read(count*8))
+        return _get_struct(f'<{count}Q').unpack(self.stream.read(count*8))
 
     def read_f32(self, count=1):
-        return Struct(f'<{count}f').unpack(self.stream.read(count*4))
+        return _get_struct(f'<{count}f').unpack(self.stream.read(count*4))
 
     def read_f64(self, count=1):
-        return Struct(f'<{count}d').unpack(self.stream.read(count*8))
+        return _get_struct(f'<{count}d').unpack(self.stream.read(count*8))
 
     def read_vec2(self, count=1):
-        floats = Struct(f'<{count*2}f').unpack(self.stream.read(count*8))
+        floats = _get_struct(f'<{count*2}f').unpack(self.stream.read(count*8))
         return [Vector(floats[i], floats[i+1]) for i in range(0, len(floats), 2)]
 
     def read_vec3(self, count=1):
-        floats = Struct(f'<{count*3}f').unpack(self.stream.read(count*12))
+        floats = _get_struct(f'<{count*3}f').unpack(self.stream.read(count*12))
         return [Vector(floats[i], floats[i+1], floats[i+2]) for i in range(0, len(floats), 3)]
 
     def read_vec4(self, count=1):
-        floats = Struct(f'<{count*4}f').unpack(self.stream.read(count*16))
+        floats = _get_struct(f'<{count*4}f').unpack(self.stream.read(count*16))
         return [Vector(floats[i], floats[i+1], floats[i+2], floats[i+3]) for i in range(0, len(floats), 4)]
 
     def read_quat(self, count=1):
-        floats = Struct(f'<{count*4}f').unpack(self.stream.read(count*16))
+        floats = _get_struct(f'<{count*4}f').unpack(self.stream.read(count*16))
         return [Quaternion(floats[i], floats[i+1], floats[i+2], floats[i+3]) for i in range(0, len(floats), 4)]
 
     def read_mtx4(self):
-        return Matrix4(*Struct('16f').unpack(self.stream.read(64))),
+        return Matrix4(*_get_struct('16f').unpack(self.stream.read(64))),
         
     def read_s(self, length, encoding='ascii'):
         return self.stream.read(length).decode(encoding),
@@ -128,10 +185,10 @@ class BytesStream:
         return bytes(b for b in self.stream.read(length) if b != 0).decode(encoding),
 
     def read_s_sized16(self, encoding='ascii'):
-        return self.stream.read(Struct('H').unpack(self.stream.read(2))[0]).decode(encoding),
+        return self.stream.read(_get_struct('H').unpack(self.stream.read(2))[0]).decode(encoding),
 
     def read_s_sized32(self, encoding='ascii'):
-        return self.stream.read(Struct('I').unpack(self.stream.read(4))[0]).decode(encoding),
+        return self.stream.read(_get_struct('I').unpack(self.stream.read(4))[0]).decode(encoding),
 
     def read_c_until0(self):
         s = ''
@@ -152,60 +209,60 @@ class BytesStream:
     # write
 
     def write_fmt(self, fmt, *values):
-        self.stream.write(Struct(fmt).pack(*values))
+        self.stream.write(_get_struct(fmt).pack(*values))
 
     def write(self, values):
         self.stream.write(values)
 
     def write_b(self, *values):
-        self.stream.write(Struct(f'<{len(values)}?').pack(*values))
+        self.stream.write(_get_struct(f'<{len(values)}?').pack(*values))
 
     def write_i8(self, *values):
-        self.stream.write(Struct(f'<{len(values)}b').pack(*values))
+        self.stream.write(_get_struct(f'<{len(values)}b').pack(*values))
 
     def write_u8(self, *values):
-        self.stream.write(Struct(f'<{len(values)}B').pack(*values))
+        self.stream.write(_get_struct(f'<{len(values)}B').pack(*values))
 
     def write_i16(self, *values):
-        self.stream.write(Struct(f'<{len(values)}h').pack(*values))
+        self.stream.write(_get_struct(f'<{len(values)}h').pack(*values))
 
     def write_u16(self, *values):
-        self.stream.write(Struct(f'<{len(values)}H').pack(*values))
+        self.stream.write(_get_struct(f'<{len(values)}H').pack(*values))
 
     def write_i32(self, *values):
-        self.stream.write(Struct(f'<{len(values)}i').pack(*values))
+        self.stream.write(_get_struct(f'<{len(values)}i').pack(*values))
 
     def write_u32(self, *values):
-        self.stream.write(Struct(f'<{len(values)}I').pack(*values))
+        self.stream.write(_get_struct(f'<{len(values)}I').pack(*values))
 
     def write_i64(self, *values):
-        self.stream.write(Struct(f'<{len(values)}q').pack(*values))
+        self.stream.write(_get_struct(f'<{len(values)}q').pack(*values))
 
     def write_u64(self, *values):
-        self.stream.write(Struct(f'<{len(values)}Q').pack(*values))
+        self.stream.write(_get_struct(f'<{len(values)}Q').pack(*values))
 
     def write_f32(self, *values):
-        self.stream.write(Struct(f'<{len(values)}f').pack(*values))
+        self.stream.write(_get_struct(f'<{len(values)}f').pack(*values))
 
     def write_vec2(self, *values):
         floats = [f for vec in values for f in vec]
-        self.stream.write(Struct(f'<{len(floats)}f').pack(*floats))
+        self.stream.write(_get_struct(f'<{len(floats)}f').pack(*floats))
 
     def write_vec3(self, *values):
         floats = [f for vec in values for f in vec]
-        self.stream.write(Struct(f'<{len(floats)}f').pack(*floats))
+        self.stream.write(_get_struct(f'<{len(floats)}f').pack(*floats))
 
     def write_vec4(self, *values):
         floats = [f for vec in values for f in vec]
-        self.stream.write(Struct(f'<{len(floats)}f').pack(*floats))
+        self.stream.write(_get_struct(f'<{len(floats)}f').pack(*floats))
 
     def write_quat(self, *values):
         floats = [f for quat in values for f in quat]
-        self.stream.write(Struct(f'<{len(floats)}f').pack(*floats))
+        self.stream.write(_get_struct(f'<{len(floats)}f').pack(*floats))
 
     def write_mtx4(self, mtx4):
         floats = [f for f in mtx4]
-        self.stream.write(Struct('16f').pack(*floats))
+        self.stream.write(_get_struct('16f').pack(*floats))
     
     def write_s(self, value, encoding='ascii'):
         self.stream.write(value.encode(encoding))
@@ -218,12 +275,12 @@ class BytesStream:
 
     def write_s_sized16(self, value, encoding='ascii'):
         v = value.encode(encoding)
-        self.stream.write(Struct('H').pack(len(v)))
+        self.stream.write(_get_struct('H').pack(len(v)))
         self.stream.write(v)
 
     def write_s_sized32(self, value, encoding='ascii'):
         v = value.encode(encoding)
-        self.stream.write(Struct('I').pack(len(v)))
+        self.stream.write(_get_struct('I').pack(len(v)))
         self.stream.write(v)
 
     def write_c_sep_0(self, value):

@@ -5,6 +5,7 @@ from PySide6.QtCore import (
     QTimer,
     QObject,
     Signal,
+    Slot,
 )
 from PySide6.QtGui import (
     QFontDatabase,
@@ -46,6 +47,7 @@ class ChangelogBridge(QObject):
         super().__init__()
         self.text_ready.connect(self.apply_text, Qt.ConnectionType.QueuedConnection)
 
+    @Slot(str)
     def apply_text(self, text):
         # This slot runs on the GUI thread, even when emitted by the sync worker.
         qtwidgets.changelog_text = text

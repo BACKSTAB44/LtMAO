@@ -192,9 +192,10 @@ def init_theme():
         }}
         QCheckBox {{
             min-height: 30;
+            border-bottom: 2px solid transparent;
         }}
         QCheckBox:hover {{
-            border-bottom-color: {qtwidgets.accent_color};  
+            border-bottom-color: {qtwidgets.accent_color};
         }} 
         QLineEdit {{
             min-height: 30;

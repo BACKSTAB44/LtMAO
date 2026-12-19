@@ -768,42 +768,13 @@ def add_metadata_hash_algorithms(
     return "".join(output), replacements
 
 
-def _find_unquoted_sequence(text: str, sequence: str) -> int | None:
-    """Find a token outside quoted strings and # comments."""
-    in_string = False
-    escaped = False
-    index = 0
-    while index < len(text):
-        char = text[index]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-            index += 1
-            continue
-        if char == '"':
-            in_string = True
-            index += 1
-            continue
-        if char == "#":
-            return None
-        if text.startswith(sequence, index):
-            return index
-        index += 1
-    return None
-
-
-_HASH_WIDTH_FIELD_RE = re.compile(
-    rf'^(?P<prefix>\s*{_IDENTIFIER}\s*:\s*)'
-    r'(?P<type>[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]\r\n]*\])?)'
-    r'(?P<assign>\s*=\s*)(?P<value>.*)    """Return (effective_input, temporary_path, rewrite_count).
+def make_temporary_conversion_input(input_path: str) -> tuple[str, str | None, int]:
+    """Return (effective_input, temporary_path, rewrite_count).
 
     The source file is never modified. A temporary copy is created when
-    Moonshadow-style comma field separators need normalization or a known
-    string-valued Hash field needs an algorithm annotation.
+    Moonshadow-style comma field separators need normalization, bare 64-bit
+    Hash declarations need a width annotation, or string Hash fields need
+    metadata-defined algorithm annotations.
     """
     with open(input_path, "r", encoding="utf-8", newline="") as stream:
         source = stream.read()
@@ -859,7 +830,40 @@ _HASH_WIDTH_FIELD_RE = re.compile(
         raise
 
     return temporary_path, temporary_path, total_replacements
-,
+
+
+def _find_unquoted_sequence(text: str, sequence: str) -> int | None:
+    """Find a token outside quoted strings and # comments."""
+    in_string = False
+    escaped = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            index += 1
+            continue
+        if char == "#":
+            return None
+        if text.startswith(sequence, index):
+            return index
+        index += 1
+    return None
+
+
+_HASH_WIDTH_FIELD_RE = re.compile(
+    rf'^(?P<prefix>\s*{_IDENTIFIER}\s*:\s*)'
+    r'(?P<type>[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]\r\n]*\])?)'
+    r'(?P<assign>\s*=\s*)(?P<value>.*)$',
     re.IGNORECASE,
 )
 _HASH64_LITERAL_RE = re.compile(
@@ -990,64 +994,3 @@ def annotate_hash64_types(text: str) -> tuple[str, int]:
         replacements += 1
 
     return "".join(output), replacements
-
-
-def make_temporary_conversion_input(input_path: str) -> tuple[str, str | None, int]:
-    """Return (effective_input, temporary_path, rewrite_count).
-
-    The source file is never modified. A temporary copy is created when
-    Moonshadow-style comma field separators need normalization or a known
-    string-valued Hash field needs an algorithm annotation.
-    """
-    with open(input_path, "r", encoding="utf-8", newline="") as stream:
-        source = stream.read()
-
-    source, comma_replacements = normalize_comma_field_separators(source)
-
-    # Metadata is needed only for explicitly sized scalar Hash properties
-    # whose value is a quoted string and whose algorithm is not already stated.
-    # Numeric hashes need no algorithm, bare hash keeps Ritobin's default,
-    # and hash[u64,xxh3] is already self-describing. This inexpensive local
-    # scan must happen BEFORE any cache/index lookup or network check.
-    has_metadata_candidate = any(
-        (match := _HASH_STRING_FIELD_RE.match(line)) is not None
-        and _type_width(match.group("type")) is not None
-        for line in source.splitlines()
-    )
-
-    if has_metadata_candidate:
-        database, source_description = load_metadata_database()
-        build = _target_build(database) if database is not None else None
-        rewritten, hash_replacements = add_metadata_hash_algorithms(source, database, build)
-    else:
-        rewritten = source
-        hash_replacements = 0
-        source_description = None
-        build = None
-
-    if comma_replacements == 0 and hash_replacements == 0:
-        return input_path, None, 0
-
-    if hash_replacements:
-        _log(
-            f"Prepared {hash_replacements} metadata-defined hash string field(s) for build "
-            f"{build} ({source_description})."
-        )
-
-    suffix = os.path.splitext(input_path)[1] or ".py"
-    fd, temporary_path = tempfile.mkstemp(prefix="ltmao_ritobin_", suffix=suffix)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
-            stream.write(rewritten)
-    except Exception:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        try:
-            os.remove(temporary_path)
-        except OSError:
-            pass
-        raise
-
-    return temporary_path, temporary_path, comma_replacements + hash_replacements

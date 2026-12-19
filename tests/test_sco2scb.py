@@ -1,4 +1,3 @@
-import hashlib
 import sys
 import tempfile
 import unittest
@@ -39,7 +38,7 @@ class ScoToScbTests(unittest.TestCase):
             self.assertIn("original SCO was preserved", message)
             self.assertEqual(run.call_args.kwargs["input"], "\n")
 
-    def test_directory_preserves_scos_and_updates_bins(self):
+    def test_directory_converts_only_scos_and_never_touches_bins(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)
             skin = source / "skin0"
@@ -47,7 +46,8 @@ class ScoToScbTests(unittest.TestCase):
             sco = skin / "mesh.sco"
             bin_file = skin / "skin0.bin"
             sco.write_bytes(b"original SCO bytes")
-            bin_file.write_bytes(b"mesh.sco")
+            original_bin_bytes = b"original BIN bytes with .sco reference"
+            bin_file.write_bytes(original_bin_bytes)
             unrelated = skin / "readme.txt"
             unrelated.write_text("keep me", encoding="utf-8")
             executable = source / "sco_fixer.exe"
@@ -57,10 +57,15 @@ class ScoToScbTests(unittest.TestCase):
                 staged_sco = staged_root / "skin0" / "mesh.sco"
                 staged_bin = staged_root / "skin0" / "skin0.bin"
                 self.assertTrue(staged_sco.is_file())
+                self.assertFalse(staged_bin.exists())
                 self.assertFalse((staged_root / "skin0" / "readme.txt").exists())
+
                 staged_sco.with_suffix(".scb").write_bytes(b"converted SCB")
                 staged_sco.unlink()
-                staged_bin.write_bytes(staged_bin.read_bytes().replace(b".sco", b".scb"))
+
+                # Even if the upstream tool unexpectedly emits a BIN, LtMAO
+                # must never copy it back into the user's directory.
+                staged_bin.write_bytes(b"modified BIN bytes")
                 return mock.Mock(returncode=0, stdout="", stderr="")
 
             with (
@@ -71,9 +76,10 @@ class ScoToScbTests(unittest.TestCase):
 
             self.assertEqual(sco.read_bytes(), b"original SCO bytes")
             self.assertEqual(sco.with_suffix(".scb").read_bytes(), b"converted SCB")
-            self.assertEqual(bin_file.read_bytes(), b"mesh.scb")
+            self.assertEqual(bin_file.read_bytes(), original_bin_bytes)
             self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep me")
             self.assertIn("original .sco files were preserved", message)
+            self.assertIn("BIN files were not touched", message)
 
     def test_directory_without_scos_does_not_download_converter(self):
         with tempfile.TemporaryDirectory() as directory:

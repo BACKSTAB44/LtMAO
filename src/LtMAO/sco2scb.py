@@ -1,6 +1,5 @@
 """Non-destructive integration for RitoShark's SCO-to-SCB converter."""
 
-import filecmp
 import hashlib
 import os
 import shutil
@@ -159,28 +158,26 @@ def convert_sco_file(sco_path):
     return f"Created {destination}; original SCO was preserved."
 
 
-def _stage_raw_directory(source, staging):
-    """Copy only SCO and BIN inputs while retaining their directory structure."""
+def _stage_sco_directory(source, staging):
+    """Copy only SCO inputs, preserving their relative directory structure."""
     sco_count = 0
     for root, dirs, files in os.walk(source):
         relative_root = Path(root).relative_to(source)
         for filename in files:
-            suffix = Path(filename).suffix.lower()
-            if suffix not in {".sco", ".bin"}:
+            if Path(filename).suffix.lower() != ".sco":
                 continue
 
             source_file = Path(root) / filename
             staged_file = staging / relative_root / filename
             staged_file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_file, staged_file)
-            if suffix == ".sco":
-                sco_count += 1
+            sco_count += 1
 
     return sco_count
 
 
 def convert_directory(folder_path):
-    """Convert all SCOs in a folder, keep originals, and update BIN references."""
+    """Convert SCO files only; never read, stage, modify, or copy BIN files."""
     source = Path(folder_path)
     if not source.is_dir():
         raise ValueError(f"Expected an existing directory: {source}")
@@ -188,7 +185,7 @@ def convert_directory(folder_path):
     with tempfile.TemporaryDirectory(prefix="LtMAO-sco2scb-") as temporary_dir:
         staging = Path(temporary_dir) / "input"
         staging.mkdir()
-        sco_count = _stage_raw_directory(source, staging)
+        sco_count = _stage_sco_directory(source, staging)
         if not sco_count:
             return f"No .sco files found in {source}."
 
@@ -196,33 +193,21 @@ def convert_directory(folder_path):
         _run_converter(executable, staging)
 
         converted_count = 0
-        updated_bin_count = 0
 
         for root, dirs, files in os.walk(staging):
             relative_root = Path(root).relative_to(staging)
             for filename in files:
                 staged_file = Path(root) / filename
-                suffix = staged_file.suffix.lower()
-                if suffix not in {".scb", ".bin"}:
+                if staged_file.suffix.lower() != ".scb":
                     continue
 
                 destination = source / relative_root / filename
-                if suffix == ".bin" and destination.is_file():
-                    try:
-                        if filecmp.cmp(staged_file, destination, shallow=False):
-                            continue
-                    except OSError:
-                        pass
-
                 _copy_atomic(staged_file, destination)
-                if suffix == ".scb":
-                    converted_count += 1
-                else:
-                    updated_bin_count += 1
+                converted_count += 1
 
     return (
-        f"Created {converted_count} .scb file(s), updated "
-        f"{updated_bin_count} .bin file(s); original .sco files were preserved."
+        f"Created {converted_count} .scb file(s); "
+        "original .sco files were preserved. BIN files were not touched."
     )
 
 

@@ -1,5 +1,5 @@
 from LtMAO import setting
-import os, winreg, ctypes
+import os, winreg, ctypes, uuid
 
 # Resolve all bundled paths relative to the application, not the process
 # working directory. This keeps Explorer commands valid for portable installs.
@@ -11,6 +11,8 @@ cli_file = os.path.join(ROOT_DIR, 'src', 'cli.py')
 
 
 class Context:
+    pending_status_file = None
+
     submenus = {
         'Directory': {
             'RawToWad': True,
@@ -346,7 +348,16 @@ class Context:
     @staticmethod
     def _launch_elevated(action):
         import subprocess
-        params = subprocess.list2cmdline([gui_file, f'--winlt-{action}'])
+
+        status_dir = os.path.join(ROOT_DIR, 'pref')
+        os.makedirs(status_dir, exist_ok=True)
+        status_file = os.path.join(
+            status_dir, f'winlt_context_{uuid.uuid4().hex}.status'
+        )
+        Context.pending_status_file = None
+        params = subprocess.list2cmdline([
+            gui_file, f'--winlt-{action}', status_file
+        ])
         result = ctypes.windll.shell32.ShellExecuteW(
             None, 'runas', pythonw_file, params, ROOT_DIR, 1
         )
@@ -358,6 +369,8 @@ class Context:
             )
             ctypes.windll.user32.MessageBoxW(None, message, 'LtMAO', 0x30)
             return False
+
+        Context.pending_status_file = status_file
         return True
 
     @staticmethod
@@ -381,6 +394,15 @@ class Context:
             Context.remove_contexts()
             return True
         return Context._launch_elevated('remove')
+
+    @staticmethod
+    def _log(message):
+        try:
+            print(message)
+        except (AttributeError, OSError):
+            # pythonw starts without stdout/stderr; the GUI parent receives
+            # elevated-helper results through its status file instead.
+            pass
 
     @staticmethod
     def create_contexts(icon_file):
@@ -424,7 +446,7 @@ class Context:
                 )
 
         Context._notify_shell()
-        print('winLT: Finish: Set Explorer Contexts (administrator)')
+        Context._log('winLT: Finish: Set Explorer Contexts (administrator)')
 
     @staticmethod
     def remove_submenu(shell):
@@ -453,7 +475,7 @@ class Context:
             )
 
         Context._notify_shell()
-        print('winLT: Finish: Remove Explorer Contexts (administrator)')
+        Context._log('winLT: Finish: Remove Explorer Contexts (administrator)')
 
 
 class Shortcut:

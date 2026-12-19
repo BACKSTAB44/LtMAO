@@ -124,29 +124,38 @@ fn load_bin_hashes(mapper: &mut HashMapper, directories: &[PathBuf]) -> usize {
     loaded
 }
 
-fn collect_file_hashes(value: &BinValue, hashes: &mut HashSet<u64>) {
+fn collect_bin_hashes(
+    value: &BinValue,
+    file_hashes: &mut HashSet<u64>,
+    wide_hash_values: &mut HashSet<u64>,
+) {
     match value {
+        // Keep HASH[u64] values distinct from FILE hashes. Both are represented
+        // as u64 internally, but only FILE is eligible for WAD-path resolution.
+        BinValue::Hash64(hash) if *hash != 0 => {
+            wide_hash_values.insert(*hash);
+        }
         BinValue::File(hash) if *hash != 0 => {
-            hashes.insert(*hash);
+            file_hashes.insert(*hash);
         }
         BinValue::List { items, .. } => {
             for item in items {
-                collect_file_hashes(item, hashes);
+                collect_bin_hashes(item, file_hashes, wide_hash_values);
             }
         }
         BinValue::Map { entries, .. } => {
             for (key, value) in entries {
-                collect_file_hashes(key, hashes);
-                collect_file_hashes(value, hashes);
+                collect_bin_hashes(key, file_hashes, wide_hash_values);
+                collect_bin_hashes(value, file_hashes, wide_hash_values);
             }
         }
         BinValue::Pointer { fields, .. } | BinValue::Embed { fields, .. } => {
             for value in fields.values() {
-                collect_file_hashes(value, hashes);
+                collect_bin_hashes(value, file_hashes, wide_hash_values);
             }
         }
         BinValue::Option { value: Some(value), .. } => {
-            collect_file_hashes(value, hashes);
+            collect_bin_hashes(value, file_hashes, wide_hash_values);
         }
         _ => {}
     }
@@ -273,6 +282,299 @@ mod linked_section_tests {
     }
 }
 
+
+fn line_without_ending(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+fn line_ending(line: &str) -> &str {
+    if line.ends_with("\r\n") {
+        "\r\n"
+    } else if line.ends_with('\n') {
+        "\n"
+    } else if line.ends_with('\r') {
+        "\r"
+    } else {
+        ""
+    }
+}
+
+/// Find a token outside quoted strings and comments. This avoids treating an
+/// equals sign or colon inside a quoted BIN path as structural syntax.
+fn find_unquoted_sequence(line: &str, needle: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let needle = needle.as_bytes();
+    let mut index = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+
+        if byte == b'#' {
+            break;
+        }
+        if byte == b'"' {
+            in_string = true;
+            index += 1;
+            continue;
+        }
+        if bytes[index..].starts_with(needle) {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn structural_brace_delta(line: &str) -> i32 {
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for byte in line.bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'#' => break,
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
+fn is_hash64_literal(value: &str) -> bool {
+    let value = value.trim_start();
+    let end = value
+        .find(|ch: char| ch.is_whitespace() || ch == ',' || ch == '}')
+        .unwrap_or(value.len());
+    let token = &value[..end];
+    let Some(hex) = token.strip_prefix("0x") else {
+        return false;
+    };
+    hex.len() == 16 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_class_token(value: &str) -> bool {
+    let value = value.trim();
+    if let Some(hex) = value.strip_prefix("0x") {
+        return matches!(hex.len(), 8 | 16)
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+
+    let mut bytes = value.bytes();
+    match bytes.next() {
+        Some(byte) if byte == b'_' || byte.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    bytes.all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
+}
+
+/// Collapse only empty class/entry bodies (Class + an otherwise-empty block)
+/// to Class {}. Empty lists/maps retain their own formatting because their
+/// right-hand side has no class token (for example map[hash,embed] = { ... }).
+fn compact_empty_structs(rendered: String) -> String {
+    let lines: Vec<&str> = rendered.split_inclusive('\n').collect();
+    if lines.len() < 2 {
+        return rendered;
+    }
+
+    let mut output = String::with_capacity(rendered.len());
+    let mut index = 0usize;
+    while index < lines.len() {
+        let line = lines[index];
+        let raw = line_without_ending(line);
+        let mut compacted = false;
+
+        if index + 1 < lines.len() && raw.trim_end().ends_with('{') {
+            if let Some(separator) = find_unquoted_sequence(raw, " = ") {
+                let opening_brace = raw.rfind('{').unwrap_or(raw.len());
+                let class_token = raw[separator + 3..opening_brace].trim();
+                let closing = line_without_ending(lines[index + 1]);
+                let indent = &raw[..raw.len() - raw.trim_start().len()];
+                let closing_indent = &closing[..closing.len() - closing.trim_start().len()];
+
+                if is_class_token(class_token)
+                    && closing.trim() == "}"
+                    && indent == closing_indent
+                {
+                    output.push_str(&raw[..opening_brace]);
+                    output.push_str("{}");
+                    output.push_str(line_ending(line));
+                    index += 2;
+                    compacted = true;
+                }
+            }
+        }
+
+        if !compacted {
+            output.push_str(line);
+            index += 1;
+        }
+    }
+    output
+}
+
+/// Inspect the direct members of a list/option or map body. Nested struct
+/// fields are ignored while inspecting a map's key/value columns.
+fn container_hash_widths(
+    lines: &[&str],
+    declaration_line: usize,
+    is_map: bool,
+) -> (bool, bool) {
+    let mut depth = structural_brace_delta(line_without_ending(lines[declaration_line]));
+    if depth <= 0 {
+        return (false, false);
+    }
+
+    let mut key_is_wide = false;
+    let mut value_is_wide = false;
+
+    for line in lines.iter().skip(declaration_line + 1) {
+        let raw = line_without_ending(line);
+        if depth == 1 {
+            if is_map {
+                if let Some(separator) = find_unquoted_sequence(raw, " = ") {
+                    key_is_wide |= is_hash64_literal(&raw[..separator]);
+                    value_is_wide |= is_hash64_literal(&raw[separator + 3..]);
+                }
+            } else {
+                key_is_wide |= is_hash64_literal(raw);
+            }
+        }
+
+        depth += structural_brace_delta(raw);
+        if depth <= 0 {
+            break;
+        }
+    }
+
+    (key_is_wide, value_is_wide)
+}
+
+fn rewrite_hash_type(
+    type_text: &str,
+    line: &str,
+    lines: &[&str],
+    line_index: usize,
+    assignment: usize,
+) -> Option<String> {
+    let trimmed = type_text.trim();
+    if trimmed.eq_ignore_ascii_case("hash") {
+        return is_hash64_literal(&line[assignment + 3..])
+            .then(|| "hash[u64]".to_string());
+    }
+
+    let open = trimmed.find('[')?;
+    if !trimmed.ends_with(']') {
+        return None;
+    }
+    let base = trimmed[..open].trim().to_ascii_lowercase();
+    let inner = &trimmed[open + 1..trimmed.len() - 1];
+
+    match base.as_str() {
+        "list" | "list2" | "option" if inner.trim().eq_ignore_ascii_case("hash") => {
+            let (wide, _) = container_hash_widths(lines, line_index, false);
+            wide.then(|| format!("{base}[hash[u64]]"))
+        }
+        "map" => {
+            let (key_type, value_type) = inner.split_once(',')?;
+            let key_is_hash = key_type.trim().eq_ignore_ascii_case("hash");
+            let value_is_hash = value_type.trim().eq_ignore_ascii_case("hash");
+            if !key_is_hash && !value_is_hash {
+                return None;
+            }
+            let (key_wide, value_wide) = container_hash_widths(lines, line_index, true);
+            let new_key = if key_is_hash && key_wide {
+                "hash[u64]"
+            } else {
+                key_type.trim()
+            };
+            let new_value = if value_is_hash && value_wide {
+                "hash[u64]"
+            } else {
+                value_type.trim()
+            };
+            if new_key == key_type.trim() && new_value == value_type.trim() {
+                None
+            } else {
+                Some(format!("map[{new_key},{new_value}]"))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// RitoShark prints Hash64 values as 16-digit literals but leaves their type as
+/// hash. Explicitly annotate the width as hash[u64], including list/map/option
+/// element types, so LeagueToolkit ritobin-tools cannot mistake them for FILE
+/// values. FILE properties remain typed file and are never rewritten.
+fn annotate_hash64_types(rendered: String) -> String {
+    let lines: Vec<&str> = rendered.split_inclusive('\n').collect();
+    let mut output = String::with_capacity(rendered.len() + 64);
+
+    for (line_index, line) in lines.iter().enumerate() {
+        let raw = line_without_ending(line);
+        let Some(colon) = find_unquoted_sequence(raw, ":") else {
+            output.push_str(line);
+            continue;
+        };
+        let Some(relative_assignment) =
+            find_unquoted_sequence(&raw[colon + 1..], " = ")
+        else {
+            output.push_str(line);
+            continue;
+        };
+        let assignment = colon + 1 + relative_assignment;
+
+        let mut type_start = colon + 1;
+        while type_start < assignment && raw.as_bytes()[type_start].is_ascii_whitespace() {
+            type_start += 1;
+        }
+        let mut type_end = assignment;
+        while type_end > type_start && raw.as_bytes()[type_end - 1].is_ascii_whitespace() {
+            type_end -= 1;
+        }
+
+        let type_text = &raw[type_start..type_end];
+        let Some(replacement) =
+            rewrite_hash_type(type_text, raw, &lines, line_index, assignment)
+        else {
+            output.push_str(line);
+            continue;
+        };
+
+        output.push_str(&raw[..type_start]);
+        output.push_str(&replacement);
+        output.push_str(&raw[type_end..]);
+        output.push_str(line_ending(line));
+    }
+    output
+}
+
 fn manifest_pairs(path: &Path) -> Result<Vec<[String; 2]>, String> {
     let data = fs::read(path).map_err(|error| format!("could not read manifest: {error}"))?;
     serde_json::from_slice(&data).map_err(|error| format!("invalid manifest: {error}"))
@@ -293,24 +595,41 @@ fn run(options: Options) -> Result<(), String> {
     // are needed. This avoids loading the multi-million-row WAD table into RAM:
     // only paths referenced by the current conversion are inserted into HashMapper.
     let mut file_hashes = HashSet::new();
+    let mut wide_hash_values = HashSet::new();
     let mut preflight_errors = vec![None; pairs.len()];
     for (index, pair) in pairs.iter().enumerate() {
         match read_bin(Path::new(&pair[0])) {
             Ok(tree) => {
                 for entry in &tree.entries {
                     for value in entry.fields.values() {
-                        collect_file_hashes(value, &mut file_hashes);
+                        collect_bin_hashes(
+                            value,
+                            &mut file_hashes,
+                            &mut wide_hash_values,
+                        );
                     }
                 }
                 for patch in &tree.patches {
-                    collect_file_hashes(&patch.value, &mut file_hashes);
+                    collect_bin_hashes(
+                        &patch.value,
+                        &mut file_hashes,
+                        &mut wide_hash_values,
+                    );
                 }
             }
             Err(error) => preflight_errors[index] = Some(error),
         }
     }
 
-    let file_hash_count = resolve_file_hashes(&mut mapper, &directories, &file_hashes);
+    // A numeric u64 can be a HASH value or a FILE path. If both occur in this
+    // batch, never teach the shared printer that value as a WAD path: that would
+    // turn a Hash64 into a quoted string and lose its original type on export.
+    let resolvable_file_hashes: HashSet<u64> = file_hashes
+        .difference(&wide_hash_values)
+        .copied()
+        .collect();
+    let file_hash_count =
+        resolve_file_hashes(&mut mapper, &directories, &resolvable_file_hashes);
     eprintln!(
         "RitoShark BIN-to-PY: {} BIN names, {} referenced FILE paths.",
         bin_hash_count, file_hash_count
@@ -331,6 +650,8 @@ fn run(options: Options) -> Result<(), String> {
             let rendered = catch_unwind(AssertUnwindSafe(|| bin::to_text(&tree, Some(&mapper))))
                 .map_err(|_| "RitoShark text writer panicked".to_string())?;
             let rendered = ensure_linked_section(rendered);
+            let rendered = annotate_hash64_types(rendered);
+            let rendered = compact_empty_structs(rendered);
             let output = Path::new(&pair[1]);
             if let Some(parent) = output.parent().filter(|parent| !parent.as_os_str().is_empty()) {
                 fs::create_dir_all(parent)
@@ -357,6 +678,115 @@ fn run(options: Options) -> Result<(), String> {
         "RitoShark BIN-to-PY: finished {successes} file(s), {failures} fallback(s)."
     );
     Ok(())
+}
+
+
+#[cfg(test)]
+mod output_format_tests {
+    use super::{annotate_hash64_types, compact_empty_structs};
+
+    #[test]
+    fn compacts_empty_top_level_and_nested_class_entries() {
+        let input = concat!(
+            "entries: map[hash,embed] = {\n",
+            "    0x00654a5a = 0x6c87d653 {\n",
+            "    }\n",
+            "    0x79fd0c7a = ChampionRuneRecommendationsContext {\n",
+            "    }\n",
+            "    \"Characters/Rengar/Skins/Meta\" = SkinCharacterMetaDataProperties {\n",
+            "    }\n",
+            "    \"NotEmpty\" = SomeClass {\n",
+            "        field: u32 = 1\n",
+            "    }\n",
+            "}\n",
+        );
+        let expected = concat!(
+            "entries: map[hash,embed] = {\n",
+            "    0x00654a5a = 0x6c87d653 {}\n",
+            "    0x79fd0c7a = ChampionRuneRecommendationsContext {}\n",
+            "    \"Characters/Rengar/Skins/Meta\" = SkinCharacterMetaDataProperties {}\n",
+            "    \"NotEmpty\" = SomeClass {\n",
+            "        field: u32 = 1\n",
+            "    }\n",
+            "}\n",
+        );
+
+        assert_eq!(compact_empty_structs(input.to_string()), expected);
+    }
+
+    #[test]
+    fn does_not_collapse_empty_collection_blocks() {
+        let input = concat!(
+            "entries: map[hash,embed] = {\n",
+            "}\n",
+            "values: list[u32] = {\n",
+            "}\n",
+            "mapping: map[hash,hash] = {\n",
+            "}\n",
+        );
+
+        assert_eq!(compact_empty_structs(input.to_string()), input);
+    }
+
+    #[test]
+    fn annotates_scalar_hash64_without_changing_hash32_or_file() {
+        let input = concat!(
+            "name: hash = 0x7cd7ff8ac12ddfa8\n",
+            "small: hash = 0x7cd7ff8a\n",
+            "asset: file = 0x7cd7ff8ac12ddfa8\n",
+        );
+        let expected = concat!(
+            "name: hash[u64] = 0x7cd7ff8ac12ddfa8\n",
+            "small: hash = 0x7cd7ff8a\n",
+            "asset: file = 0x7cd7ff8ac12ddfa8\n",
+        );
+
+        assert_eq!(annotate_hash64_types(input.to_string()), expected);
+    }
+
+    #[test]
+    fn annotates_hash64_container_types_independently() {
+        let input = concat!(
+            "values: list[hash] = {\n",
+            "    0x7cd7ff8ac12ddfa8\n",
+            "}\n",
+            "mapping: map[hash,hash] = {\n",
+            "    0x7cd7ff8ac12ddfa8 = 0x0123456789abcdef\n",
+            "}\n",
+            "objects: map[hash,embed] = {\n",
+            "    0x7cd7ff8ac12ddfa8 = SomeClass {\n",
+            "        name: hash = 0x0123456789abcdef\n",
+            "    }\n",
+            "}\n",
+            "maybe: option[hash] = {\n",
+            "    0x0123456789abcdef\n",
+            "}\n",
+            "files: list[file] = {\n",
+            "    0x0123456789abcdef\n",
+            "}\n",
+        );
+        let expected = concat!(
+            "values: list[hash[u64]] = {\n",
+            "    0x7cd7ff8ac12ddfa8\n",
+            "}\n",
+            "mapping: map[hash[u64],hash[u64]] = {\n",
+            "    0x7cd7ff8ac12ddfa8 = 0x0123456789abcdef\n",
+            "}\n",
+            "objects: map[hash[u64],embed] = {\n",
+            "    0x7cd7ff8ac12ddfa8 = SomeClass {\n",
+            "        name: hash[u64] = 0x0123456789abcdef\n",
+            "    }\n",
+            "}\n",
+            "maybe: option[hash[u64]] = {\n",
+            "    0x0123456789abcdef\n",
+            "}\n",
+            "files: list[file] = {\n",
+            "    0x0123456789abcdef\n",
+            "}\n",
+        );
+
+        assert_eq!(annotate_hash64_types(input.to_string()), expected);
+    }
 }
 
 fn main() {

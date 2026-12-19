@@ -180,8 +180,9 @@ class WADChunk:
                 self.data = pyzstd.decompress(raw)
             else:
                 self.data = raw
-        # guess extension
-        if self.extension == None:
+        # Guess the extension only when decompression produced bytes.
+        # Satellite chunks are unsupported and intentionally have data=None.
+        if self.extension is None and self.data is not None:
             self.extension = WADExtensioner.guess_extension(self.data)
 
     def write_data(self, bs, chunk_id, chunk_hash, chunk_data, *, previous_chunks=None):

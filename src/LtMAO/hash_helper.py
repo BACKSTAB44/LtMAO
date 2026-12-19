@@ -562,20 +562,24 @@ class ExtractedHashes:
         # WAD archives use the parallel chunk path above. For extracted WAD
         # directories/folder selections, parse direct BIN/SKN/SKL files in
         # bounded batches instead of processing every file serially.
-        if any(file_path.lower().endswith('.wad.client') for file_path in file_paths):
-            CustomHashes.read_wad_hashes()
-
-        direct_started = perf_counter()
+        wad_paths = []
         direct_assets = []
         for file_path in file_paths:
             lower_path = file_path.lower()
             if lower_path.endswith('.wad.client'):
-                wad_count += 1
-                wad_started = perf_counter()
-                extract_wad(file_path)
-                wad_elapsed += perf_counter() - wad_started
+                wad_paths.append(file_path)
             elif lower_path.endswith(('.bin', '.skn', '.skl')):
                 direct_assets.append(file_path)
+
+        if wad_paths:
+            CustomHashes.read_wad_hashes()
+        for wad_path in wad_paths:
+            wad_count += 1
+            wad_started = perf_counter()
+            extract_wad(wad_path)
+            wad_elapsed += perf_counter() - wad_started
+
+        direct_started = perf_counter()
 
         def process_direct_batch(batch):
             target = new_tables()

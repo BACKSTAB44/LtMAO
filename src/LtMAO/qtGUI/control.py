@@ -1773,13 +1773,13 @@ def build_winLT(widget: QWidget):
     thumbnail_busy = {'value': False}
 
     class ThumbnailOperationBridge(QObject):
-        completed = Signal(str, bool, str, bool)
+        completed = Signal(str, bool, str)
 
         def __init__(self):
             super().__init__(widget)
 
-        @Slot(str, bool, str, bool)
-        def apply_result(self, action, success, message, installed):
+        @Slot(str, bool, str)
+        def apply_result(self, action, success, message):
             thumbnail_busy['value'] = False
             enable_thumbnail_button.setEnabled(True)
             disable_thumbnail_button.setEnabled(True)
@@ -1787,11 +1787,7 @@ def build_winLT(widget: QWidget):
             if success:
                 print(f'tex_thumbnail_provider: {action}: {message}')
             else:
-                state = 'Enabled' if installed else 'Disabled'
-                print(
-                    f'tex_thumbnail_provider: Error: {action}: {message} '
-                    f'(currently {state})'
-                )
+                print(f'tex_thumbnail_provider: Error: {action}: {message}')
 
     thumbnail_bridge = ThumbnailOperationBridge()
     thumbnail_bridge.completed.connect(thumbnail_bridge.apply_result)
@@ -1816,12 +1812,7 @@ def build_winLT(widget: QWidget):
                 message = str(error)
                 success = False
 
-            thumbnail_bridge.completed.emit(
-                action,
-                success,
-                message,
-                tex_thumbnail_provider.is_enabled(),
-            )
+            thumbnail_bridge.completed.emit(action, success, message)
 
         helper.SafeThread.start('tex_thumbnail_provider', manage_thumbnails_thread)
 

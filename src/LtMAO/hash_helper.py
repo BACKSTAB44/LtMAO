@@ -244,6 +244,13 @@ class ExtractedHashes:
 
         hashtables = new_tables()
 
+        # Hash extraction has a low-allocation BIN walker. Unsupported or
+        # ambiguous layouts automatically fall back to the full BIN reader.
+        try:
+            from .pyRitoFile.bin_hash_extract import extract_bin_hashes
+        except Exception:
+            extract_bin_hashes = None
+
         # Resolve BIN type/field hashes once, before worker threads start.
         # Bin_Hashes lazily caches missing names, so preloading also avoids
         # concurrent writes to that cache during parallel WAD processing.
@@ -339,6 +346,17 @@ class ExtractedHashes:
                         data = source.read()
             except Exception:
                 return
+
+            if extract_bin_hashes is not None:
+                fast_result = extract_bin_hashes(
+                    data,
+                    bin_hashes=bin_hashes,
+                    start_game_path=start_game_path,
+                )
+                if fast_result is not None:
+                    for filename, entries in fast_result.items():
+                        target[filename].update(entries)
+                    return
 
             binentries = target['hashes.binentries.txt']
 

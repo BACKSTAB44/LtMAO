@@ -28,6 +28,7 @@ class Context:
             'dds2texdir': True,
             'sco2scbdir': True,
             'modpkgpack': True,
+            'mipmapstrip': True,
             'dir2bnk': True,
             'dir2wpk': True,
             'wem2wavdir': True,
@@ -88,12 +89,14 @@ class Context:
         },
         'tex': {
             'tex2dds': True,
+            'mipmapstrip': True,
             'LFI': True,
         },
         'dds': {
             'dds2tex': True,
             'dds2png': True,
             'dds2x4x': True,
+            'mipmapstrip': True,
         },
         'png': {
             'png2ddsmm': True,
@@ -186,6 +189,10 @@ class Context:
         'modpkgunpack': {
             'desc': 'modpkg: Unpack Modpkg',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="modpkgunpack" -src="%V"'
+        },
+        'mipmapstrip': {
+            'desc': 'Ritoddstex: Strip all MipMaps',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="mipmapstrip" -src="%V"'
         },
         'LFI': {
             'desc': 'file_inspector: Print infos as JSON',

@@ -1209,6 +1209,63 @@ def build_texsmart(widget: QWidget):
         layout2.addStretch()
         layout.addLayout(layout2)
 
+    # Mipmap stripping, placed directly below "Make 2x, 4x DDS".
+    from .. import mipmap_stripper
+
+    strip_label = QLabel('Strip MipMaps')
+    layout.addWidget(strip_label)
+
+    strip_buttons = QHBoxLayout()
+
+    def run_mipmap_strip(paths):
+        if not paths:
+            return
+
+        def strip_thread():
+            report = mipmap_stripper.strip_paths(paths)
+            print(f"Ritoddstex: Strip all MipMaps: {mipmap_stripper.format_summary(report)}")
+
+        helper.SafeThread.start('mipmap_stripper', strip_thread)
+
+    def select_strip_files(extension):
+        dialog = QFileDialog()
+        selection = dialog.getOpenFileNames(
+            widget,
+            f"Select {extension}",
+            setting.get('qtGUI.default_folder', ''),
+            f"{extension} Files (*.{extension.lower()} *.{extension.upper()})",
+        )
+        if selection[0]:
+            run_mipmap_strip(selection[0])
+
+    def select_strip_folder():
+        dialog = QFileDialog()
+        folder = dialog.getExistingDirectory(
+            widget,
+            'Select Folder',
+            setting.get('qtGUI.default_folder', ''),
+        )
+        if folder:
+            run_mipmap_strip([folder])
+
+    select_tex_button = QToolButton()
+    select_tex_button.setText('🌌 Select TEX')
+    select_tex_button.clicked.connect(lambda event: select_strip_files('TEX'))
+    strip_buttons.addWidget(select_tex_button)
+
+    select_dds_button = QToolButton()
+    select_dds_button.setText('🏞️ Select DDS')
+    select_dds_button.clicked.connect(lambda event: select_strip_files('DDS'))
+    strip_buttons.addWidget(select_dds_button)
+
+    select_folder_button = QToolButton()
+    select_folder_button.setText('📁 Select Folder')
+    select_folder_button.clicked.connect(select_strip_folder)
+    strip_buttons.addWidget(select_folder_button)
+
+    strip_buttons.addStretch()
+    layout.addLayout(strip_buttons)
+
     layout.addStretch()
     widget.setLayout(layout)
 

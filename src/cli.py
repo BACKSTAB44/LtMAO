@@ -219,6 +219,12 @@ class CLI:
         print(f'modpkg: {modpkg.unpack_modpkg(src)}')
 
     @staticmethod
+    def mipmapstrip(src, dst=None):
+        from LtMAO import mipmap_stripper
+        report = mipmap_stripper.strip_path(src)
+        print(f'Ritoddstex: Strip all MipMaps: {mipmap_stripper.format_summary(report)}')
+
+    @staticmethod
     def uvee(src):
         from LtMAO import uvee
         uvee.uvee_file(src)
@@ -536,6 +542,7 @@ def main():
 
         'modpkgpack':       lambda src, dst: CLI.modpkgpack(src, dst),
         'modpkgunpack':     lambda src, dst: CLI.modpkgunpack(src, dst),
+        'mipmapstrip':      lambda src, dst: CLI.mipmapstrip(src, dst),
 
         'sync':             lambda src, dst: CLI.sync(),
     }

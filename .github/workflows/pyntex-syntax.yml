@@ -25,6 +25,8 @@ on:
       - "src/LtMAO/qtGUI/control.py"
       - "src/LtMAO/tex_thumbnail_provider.py"
       - "tests/test_tex_thumbnail_provider.py"
+      - "tests/test_mipmap_stripper.py"
+      - "src/LtMAO/mipmap_stripper.py"
       - "src/LtMAO/sco2scb.py"
       - "tests/test_sco2scb.py"
       - "src/LtMAO/winLT.py"
@@ -56,6 +58,7 @@ jobs:
             src/LtMAO/tex_thumbnail_provider.py \
             src/LtMAO/sco2scb.py \
             src/LtMAO/modpkg.py \
+            src/LtMAO/mipmap_stripper.py \
             src/LtMAO/winLT.py \
             src/cli.py
 

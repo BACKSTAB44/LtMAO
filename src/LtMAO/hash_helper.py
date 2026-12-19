@@ -268,19 +268,25 @@ class ExtractedHashes:
                     extract_file_value(field.data, field.type)
 
             try:
-                bin_file = pyRitoFile.bin.BIN().read(path, raw)
-                binentries = target['hashes.binentries.txt']
+                bin_file = pyRitoFile.bin.BIN().read(
+                    path, raw, skip_ambiguous_entries=True
+                )
+            except Exception:
+                return
 
-                # Walk top-level entries once instead of building temporary
-                # lists with get_items() for each type.
-                for entry in bin_file.entries:
+            binentries = target['hashes.binentries.txt']
+
+            # A single malformed field should not prevent extraction from
+            # other entries in this BIN.
+            for entry in bin_file.entries or []:
+                try:
                     if entry.type == bin_hashes['VfxSystemDefinitionData']:
-                        for field in entry.data:
+                        for field in entry.data or []:
                             if field.hash == bin_hashes['particlePath']:
                                 binentries[entry.hash] = field.data
                                 break
                     elif entry.type == bin_hashes['StaticMaterialDef']:
-                        for field in entry.data:
+                        for field in entry.data or []:
                             if field.hash == bin_hashes['name']:
                                 material_name = field.data
                                 is_wide_hash = (
@@ -291,14 +297,20 @@ class ExtractedHashes:
                                 if material_name is not None and not is_wide_hash:
                                     binentries[entry.hash] = material_name
                                 break
+                except Exception:
+                    pass
 
-                    for field in entry.data:
+                for field in entry.data or []:
+                    try:
                         extract_file_field(field)
+                    except Exception:
+                        pass
 
-                for link in bin_file.links:
+            for link in bin_file.links or []:
+                try:
                     extract_file_value(link, pyRitoFile.bin.BINType.STRING)
-            except Exception:
-                pass
+                except Exception:
+                    pass
 
         def extract_wad(path):
             wad = pyRitoFile.wad.WAD().read(path)

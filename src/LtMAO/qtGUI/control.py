@@ -1755,14 +1755,14 @@ def build_winLT(widget: QWidget):
 
     # Windows Explorer .tex thumbnails.
     enable_thumbnail_button = QToolButton()
-    enable_thumbnail_button.setText('Enable TEX Thumbnails')
+    enable_thumbnail_button.setText('✓ Enable TEX Thumbnails')
     enable_thumbnail_button.clicked.connect(
         lambda event: manage_thumbnail_provider(True)
     )
     layout2.addWidget(enable_thumbnail_button)
 
     disable_thumbnail_button = QToolButton()
-    disable_thumbnail_button.setText('Disable TEX Thumbnails')
+    disable_thumbnail_button.setText('✕ Disable TEX Thumbnails')
     disable_thumbnail_button.clicked.connect(
         lambda event: manage_thumbnail_provider(False)
     )

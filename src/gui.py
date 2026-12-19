@@ -36,12 +36,6 @@ def start_hash_sync():
     import threading
     import traceback
 
-    from LtMAO import setting
-
-    # Settings are a small local JSON file and must be available before
-    # constructing the window. Hash helper and parser imports run in the worker.
-    setting.init()
-
     def sync_hashes():
         try:
             from LtMAO import hash_helper
@@ -103,12 +97,13 @@ if __name__ == '__main__':
         if relaunch_with_bundled_runtime():
             raise SystemExit(0)
 
-        # Begin downloading hash tables before importing PySide6 and building
-        # the GUI. The worker runs concurrently with the remaining startup.
-        start_hash_sync()
+        # Load the small settings file before Qt, but defer hash/parser imports
+        # and network refresh until the first GUI screen has been displayed.
+        from LtMAO import setting
+        setting.init()
 
         from LtMAO import qtGUI
-        qtGUI.show()
+        qtGUI.show(after_first_paint=start_hash_sync)
     except SystemExit:
         raise
     except Exception as error:

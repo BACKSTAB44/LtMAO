@@ -6,7 +6,8 @@ on:
       - bintopy
     paths:
       - ".github/workflows/build-ritoshark-bin2py.yml"
-      - "res/tools/ritoshark-bin2py/**"
+      - "res/tools/ritoshark-bin2py/Cargo.toml"
+      - "res/tools/ritoshark-bin2py/src/**"
   workflow_dispatch:
 
 permissions:

@@ -314,7 +314,7 @@ class RITOBIN:
                 hash_directories = (
                     ('--cdtb-dir', hash_helper.CDTBHashes.local_dir),
                     ('--extracted-dir', hash_helper.ExtractedHashes.local_dir),
-                    ('--custom-dir', dir_hashes),
+                    ('--custom-dir', hash_helper.CustomHashes.local_dir),
                 )
                 for option, directory in hash_directories:
                     if directory:

@@ -116,7 +116,7 @@ class WWiseConsole:
         return p
     
 class RITOBIN:
-    # LeagueToolkit ritobin-tools v0.2.4 replaces the older ritobin_cli.exe.
+    # LeagueToolkit ritobin-tools v0.2.4 handles text-to-BIN conversion.
     # v0.2.4 supports 8-byte BIN Hash values, the legacy .py text extension,
     # and null-pointer text from Moonshadow and Ritoshark converters.
     local_file = './res/tools/ritobin-tools.exe'

@@ -950,7 +950,7 @@ def build_hash_helper(widget: QWidget):
         raw_count = len(raws)
         if raw_count > 0:
             filename = f'hashes.{wadhash_name.lower()}.txt'
-            hash_helper.CustomHashes.read_hashes(filename)
+            hash_helper.CustomHashes.read_custom_hashes(filename)
             for i in range(len(raws)):
                 hash_helper.Storage.hashtables[filename][hashes[i]] = raws[i]
             hash_helper.CustomHashes.write_hashes(filename)

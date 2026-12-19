@@ -359,10 +359,14 @@ class CustomHashes:
         sources = (CDTBHashes.local_dir, ExtractedHashes.local_dir, CustomHashes.local_dir)
         for filename in filenames:
             paths = [lepath.join(directory, filename) for directory in sources]
-            signature = tuple(
-                (os.stat(path).st_mtime_ns, os.stat(path).st_size, getattr(os.stat(path), 'st_ino', 0)) if os.path.isfile(path) else None
-                for path in paths
-            )
+            signature_parts = []
+            for path in paths:
+                try:
+                    stat = os.stat(path)
+                    signature_parts.append((stat.st_mtime_ns, stat.st_size, getattr(stat, 'st_ino', 0)))
+                except FileNotFoundError:
+                    signature_parts.append(None)
+            signature = tuple(signature_parts)
             if Storage._loaded_signatures.get(filename) == signature:
                 continue
             merged = {}
@@ -448,6 +452,7 @@ def init():
     def resolve_path(value):
         return value if os.path.isabs(value) else os.path.abspath(os.path.join(ROOT_DIR, value))
     CDTBHashes.local_dir = resolve_path(setting.get('CDTBHashes.local_dir', CDTBHashes.local_dir))
+    CDTBHashes.etag_path = lepath.join(CDTBHashes.local_dir, 'etag.json')
     ExtractedHashes.local_dir = resolve_path(setting.get('ExtractedHashes.local_dir', ExtractedHashes.local_dir))
     CustomHashes.local_dir = resolve_path(setting.get('CustomHashes.local_dir', CustomHashes.local_dir))
     # ensure folder

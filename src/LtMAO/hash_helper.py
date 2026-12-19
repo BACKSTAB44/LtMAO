@@ -310,14 +310,21 @@ class ExtractedHashes:
             if os.path.exists(local_file):
                 with open(local_file, 'r', encoding='utf-8') as f:
                     for line in f:
-                        hashtable[line[:sep]] = line[sep+1:].rstrip('\\r\\n')
-            # write
-            with open(local_file, 'w+', encoding='utf-8') as f:
+                        line = line.rstrip('\\r\\n')
+                        if len(line) <= sep:
+                            continue
+                        key, value = line[:sep], line[sep + 1:]
+                        if key and value:
+                            hashtable[key] = value
+            # Write one mapping per line. Skip any malformed/empty entries
+            # left by older extracted-hash files.
+            with open(local_file, 'w', encoding='utf-8', newline='\\n') as f:
                 f.writelines(
                     f'{key} {value}\n'
                     for key, value in sorted(
                         hashtable.items(), key=lambda item: item[1]
                     )
+                    if key and value
                 )
             print(f'hash_helper: Finish: Extract: {local_file}')
             Storage._loaded_signatures.pop(filename, None)

@@ -332,6 +332,20 @@ class ExtractedHashes:
                 target = new_tables()
                 for chunk in batch:
                     try:
+                        if (
+                            chunk.extension is None
+                            and chunk.compression_type == pyRitoFile.wad.WADCompressionType.Raw
+                        ):
+                            # Raw unknown chunks can be classified from an 8-byte
+                            # signature prefix. Avoid reading the full payload for
+                            # unrelated raw textures/audio/other assets.
+                            stream.seek(chunk.offset)
+                            prefix = stream.read(min(8, chunk.compressed_size))
+                            extension = pyRitoFile.wad.WADExtensioner.guess_extension(prefix)
+                            if extension not in ('bin', 'skn', 'skl'):
+                                continue
+                            chunk.extension = extension
+
                         chunk.read_data(stream)
                         if chunk.extension == 'bin':
                             extract_bin(chunk.data, raw=True, target=target)
@@ -339,11 +353,11 @@ class ExtractedHashes:
                             extract_skn(chunk.data, raw=True, target=target)
                         elif chunk.extension == 'skl':
                             extract_skl(chunk.data, raw=True, target=target)
-                except Exception:
-                    # Continue with other assets if one chunk is unsupported.
-                    pass
-                finally:
-                    chunk.free_data()
+                    except Exception:
+                        # Continue with other assets if one chunk is unsupported.
+                        pass
+                    finally:
+                        chunk.free_data()
             return target
 
         try:

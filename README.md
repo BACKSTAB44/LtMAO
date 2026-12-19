@@ -52,13 +52,6 @@ Can bulk unpack multiple WADs into same output with filter.
 
 ![](https://i.postimg.cc/qRNmMGzt/screenshot-5.png)
 
-## sborf
-Fix skin based on rito files: moonwalk animations, layering animations,...
-
-Can also adapt your custom animation bin MaskData base on riot original files.
-
-![](https://i.postimg.cc/KzC0KgM0/screenshot-6.png)
-
 ## lemon3d
 Tool to work with League 3d files.
 

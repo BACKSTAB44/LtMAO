@@ -317,7 +317,6 @@ class WAD:
             chunk.hash = WADHasher.hex_to_raw(hashtables, chunk.hash)
             if '.' in chunk.hash and chunk.extension == None:
                 chunk.extension = WADExtensioner.get_extension(chunk.hash)
-        self.chunks = sorted(self.chunks, key=lambda chunk: chunk.hash)
 
     def get_items(self, compare_func):
         res = []

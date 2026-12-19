@@ -98,6 +98,11 @@ class WADHasher:
         return f'{xxh64(raw.lower()).intdigest():016x}'
 
     @staticmethod
+    def normalized_path_to_hex(path):
+        """Hash a path already normalized to lowercase by the caller."""
+        return f'{xxh64(path).intdigest():016x}'
+
+    @staticmethod
     def hash_to_hex(hash):
         return f'{hash:016x}'
     

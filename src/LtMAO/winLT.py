@@ -1,10 +1,13 @@
 from LtMAO import setting
 import os, winreg
 
-pythonw_file = './cpy/pythonw.exe'
-python_file = './cpy/python.exe'
-gui_file = './src/gui.py'
-cli_file = './src/cli.py'
+# Resolve all bundled paths relative to the application, not the process
+# working directory. This keeps Explorer commands valid for portable installs.
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+pythonw_file = os.path.join(ROOT_DIR, 'cpy', 'pythonw.exe')
+python_file = os.path.join(ROOT_DIR, 'cpy', 'python.exe')
+gui_file = os.path.join(ROOT_DIR, 'src', 'gui.py')
+cli_file = os.path.join(ROOT_DIR, 'src', 'cli.py')
 
 
 class Context:
@@ -285,73 +288,122 @@ class Context:
             return f'SystemFileAssociations\\.{shell_id}\\shell'
 
     @staticmethod
-    def create_submenu(shell, sub_commands, icon_file):
-        with winreg.CreateKeyEx(winreg.HKEY_CLASSES_ROOT, shell) as key:
-            shell_key = winreg.CreateKeyEx(key, 'LtMAO')
-            winreg.SetValueEx(shell_key, 'MUIVerb', 0, winreg.REG_SZ, 'LtMAO')
-            winreg.SetValueEx(shell_key, 'Icon', 0, winreg.REG_SZ,
-                              os.path.abspath(icon_file))
-            winreg.SetValueEx(shell_key, 'Position', 0, winreg.REG_SZ, 'mid')
-            winreg.SetValueEx(
-                shell_key,
-                'SubCommands',
+    def _delete_key_tree(root, subkey):
+        """Delete one registry key and all of its descendants."""
+        try:
+            with winreg.OpenKey(
+                root,
+                subkey,
                 0,
-                winreg.REG_SZ,
-                sub_commands
-            )
+                winreg.KEY_READ | winreg.KEY_WRITE
+            ) as key:
+                while winreg.QueryInfoKey(key)[0]:
+                    child = winreg.EnumKey(key, 0)
+                    Context._delete_key_tree(key, child)
+            winreg.DeleteKey(root, subkey)
+        except FileNotFoundError:
+            pass
 
     @staticmethod
-    def create_command(root, cmd_name, cmd_desc, cmd_value, icon_file):
-        subkey = winreg.CreateKeyEx(root, cmd_name)
-        winreg.SetValue(subkey, None, winreg.REG_SZ, cmd_name)
-        winreg.SetValueEx(subkey, 'MUIVerb', 0,
-                          winreg.REG_SZ, cmd_desc)
-        winreg.SetValueEx(subkey, 'Icon', 0, winreg.REG_SZ,
-                          os.path.abspath(icon_file))
-        command = winreg.CreateKeyEx(subkey, 'command')
-        winreg.SetValue(command, None, winreg.REG_SZ, cmd_value)
+    def create_submenu(shell, sub_commands, icon_file):
+        # Explorer reads per-user class registrations through the HKCR merged
+        # view. Writing directly under HKCU avoids elevation and does not alter
+        # the machine-wide registry for other Windows accounts.
+        submenu_path = f'Software\\Classes\\{shell}\\LtMAO'
+        Context._delete_key_tree(winreg.HKEY_CURRENT_USER, submenu_path)
+
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER,
+            submenu_path,
+            0,
+            winreg.KEY_WRITE
+        ) as shell_key:
+            winreg.SetValueEx(shell_key, 'MUIVerb', 0, winreg.REG_SZ, 'LtMAO')
+            winreg.SetValueEx(
+                shell_key, 'Icon', 0, winreg.REG_SZ, os.path.abspath(icon_file)
+            )
+            winreg.SetValueEx(shell_key, 'Position', 0, winreg.REG_SZ, 'mid')
+
+            # ExtendedSubCommandsKey stores the verbs beneath this user-owned
+            # menu. This replaces the protected machine-wide CommandStore.
+            with winreg.CreateKeyEx(
+                shell_key,
+                'ExtendedSubCommandsKey',
+                0,
+                winreg.KEY_WRITE
+            ) as extended_key:
+                with winreg.CreateKeyEx(
+                    extended_key,
+                    'Shell',
+                    0,
+                    winreg.KEY_WRITE
+                ) as commands_key:
+                    for command_id in sub_commands:
+                        command_info = Context.commands[command_id]
+                        with winreg.CreateKeyEx(
+                            commands_key,
+                            command_id,
+                            0,
+                            winreg.KEY_WRITE
+                        ) as command_key:
+                            winreg.SetValueEx(
+                                command_key,
+                                'MUIVerb',
+                                0,
+                                winreg.REG_SZ,
+                                command_info['desc']
+                            )
+                            winreg.SetValueEx(
+                                command_key,
+                                'Icon',
+                                0,
+                                winreg.REG_SZ,
+                                os.path.abspath(icon_file)
+                            )
+                            with winreg.CreateKeyEx(
+                                command_key,
+                                'command',
+                                0,
+                                winreg.KEY_WRITE
+                            ) as command:
+                                winreg.SetValue(
+                                    command,
+                                    None,
+                                    winreg.REG_SZ,
+                                    command_info['value']
+                                )
 
     @staticmethod
     def create_contexts(icon_file):
-        # create submenus
+        # Create only current-user Explorer registrations. No elevation or
+        # writes to HKLM / the global Explorer CommandStore are required.
         for shell_id in Context.submenus:
-            commands = [f'LtMAO.{command_id}' for command_id in Context.submenus[shell_id] if Context.submenus[shell_id][command_id]]
-            if len(commands) > 0:
+            commands = [
+                command_id
+                for command_id, enabled in Context.submenus[shell_id].items()
+                if enabled
+            ]
+            if commands:
                 Context.create_submenu(
                     shell=Context.get_shell(shell_id),
-                    sub_commands=';'.join(commands),
+                    sub_commands=commands,
                     icon_file=icon_file
                 )
             else:
                 Context.remove_submenu(Context.get_shell(shell_id))
 
-        # create commands
-        with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CommandStore\\shell') as key:
-            for command_id in Context.commands:
-                Context.create_command(
-                    root=key,
-                    cmd_name=f'LtMAO.{command_id}',
-                    cmd_desc=Context.commands[command_id]['desc'],
-                    cmd_value=Context.commands[command_id]['value'],
-                    icon_file=icon_file
-                )
-        print('winLT: Finish: Set Explorer Contexts')
+        print('winLT: Finish: Set Explorer Contexts (current user)')
 
     @staticmethod
     def remove_submenu(shell):
-        try:
-            with winreg.OpenKeyEx(winreg.HKEY_CLASSES_ROOT, shell) as key:
-                winreg.DeleteKeyEx(key, 'LtMAO')
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            raise e
+        submenu_path = f'Software\\Classes\\{shell}\\LtMAO'
+        Context._delete_key_tree(winreg.HKEY_CURRENT_USER, submenu_path)
 
     @staticmethod
     def remove_contexts():
         for shell_id in Context.submenus:
             Context.remove_submenu(Context.get_shell(shell_id))
-        print('winLT: Finish: Remove Explorer Contexts')
+        print('winLT: Finish: Remove Explorer Contexts (current user)')
 
 
 class Shortcut:

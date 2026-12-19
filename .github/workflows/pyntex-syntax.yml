@@ -35,3 +35,6 @@ jobs:
             src/LtMAO/qtGUI/control.py \
             src/LtMAO/winLT.py \
             src/cli.py
+
+      - name: Test Pyntex missing FILE hash reporting
+        run: python -m unittest discover -s tests -p "test_pyntex*.py" -v

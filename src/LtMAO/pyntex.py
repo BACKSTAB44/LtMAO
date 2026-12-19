@@ -181,11 +181,18 @@ def parse_bin(
                 return
 
             value = value.lower()
-            if value_type == bin_type.FILE and wad_hasher.is_hash(value):
+            unresolved_file_hash = (
+                value_type == bin_type.FILE and wad_hasher.is_hash(value)
+            )
+            if unresolved_file_hash:
                 if unresolved_file_hashes is not None:
                     unresolved_file_hashes.add(value)
 
-            if 'assets/' in value or 'data/' in value:
+            # An unresolved FILE hash is still a dependency. Keep it in the
+            # report even when no hash table can translate it back to a path.
+            # The local-path index will match it if the file exists; otherwise
+            # parse_entry will place the hash in missing_files.
+            if unresolved_file_hash or 'assets/' in value or 'data/' in value:
                 if value not in mentioned_set:
                     mentioned_set.add(value)
                     mentioned_files.append(value)

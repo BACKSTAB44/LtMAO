@@ -294,9 +294,8 @@ class ExtractedHashes:
             # Extract BIN links and top-level entry mappings without recursively
             # parsing nested containers. Field signatures are (u32 hash, u8 type).
             try:
-                view = memoryview(data)
-                offset = 16 if bytes(view[:4]) == b'PTCH' else 4
-                if bytes(view[offset - 4:offset]) != b'PROP':
+                offset = 16 if data[:4] == b'PTCH' else 4
+                if data[offset - 4:offset] != b'PROP':
                     raise ValueError('Not a PROP/PTCH BIN')
                 version = read_u32(offset)
                 offset += 4
@@ -314,7 +313,7 @@ class ExtractedHashes:
                         if link_length is None or offset + link_length > len(data):
                             raise ValueError('Invalid BIN link')
                         try:
-                            link = bytes(view[offset:offset + link_length]).decode('utf-8')
+                            link = data[offset:offset + link_length].decode('utf-8')
                             extract_file_value(link, pyRitoFile.bin.BINType.STRING)
                         except Exception:
                             pass
@@ -345,31 +344,28 @@ class ExtractedHashes:
                     if entry_type in (vfx_type, static_material_type):
                         entry_hash = f'{read_u32(body_start):08x}'
                         field_hash = particle_path_hash if entry_type == vfx_type else name_hash
-                        for field_offset in range(body_start + 6, body_end - 6):
-                            if (
-                                bytes(view[field_offset:field_offset + 4]) == field_hash
-                                and view[field_offset + 4] == pyRitoFile.bin.BINType.STRING.value
-                            ):
+                        field_offset = data.find(field_hash, body_start + 6, body_end - 6)
+                        while field_offset >= 0:
+                            if data[field_offset + 4] == pyRitoFile.bin.BINType.STRING.value:
                                 value_length = read_u16(field_offset + 5)
                                 value_start = field_offset + 7
-                                if value_length is None or value_start + value_length > body_end:
-                                    continue
-                                try:
-                                    value = bytes(view[value_start:value_start + value_length]).decode('utf-8')
-                                except UnicodeDecodeError:
-                                    continue
-                                if not value:
-                                    continue
-                                if entry_type == vfx_type:
-                                    binentries[entry_hash] = value
-                                else:
-                                    is_wide_hash = (
-                                        pyRitoFile.bin.BINHasher.is_hash(value)
-                                        and len(value) == 16
-                                    )
-                                    if not is_wide_hash:
-                                        binentries[entry_hash] = value
-                                break
+                                if value_length is not None and value_start + value_length <= body_end:
+                                    try:
+                                        value = data[value_start:value_start + value_length].decode('utf-8')
+                                    except UnicodeDecodeError:
+                                        value = ''
+                                    if value:
+                                        if entry_type == vfx_type:
+                                            binentries[entry_hash] = value
+                                        else:
+                                            is_wide_hash = (
+                                                pyRitoFile.bin.BINHasher.is_hash(value)
+                                                and len(value) == 16
+                                            )
+                                            if not is_wide_hash:
+                                                binentries[entry_hash] = value
+                                        break
+                            field_offset = data.find(field_hash, field_offset + 1, body_end - 6)
 
                     offset = body_end
             except Exception:

@@ -19,6 +19,8 @@ on:
       - "src/LtMAO/qtGUI/control.py"
       - "src/LtMAO/tex_thumbnail_provider.py"
       - "tests/test_tex_thumbnail_provider.py"
+      - "src/LtMAO/sco2scb.py"
+      - "tests/test_sco2scb.py"
       - "src/LtMAO/winLT.py"
       - "src/cli.py"
 
@@ -46,6 +48,7 @@ jobs:
             src/LtMAO/pyRitoFile/wad.py \
             src/LtMAO/qtGUI/control.py \
             src/LtMAO/tex_thumbnail_provider.py \
+            src/LtMAO/sco2scb.py \
             src/LtMAO/winLT.py \
             src/cli.py
 

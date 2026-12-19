@@ -204,6 +204,11 @@ class CLI:
                 hash_helper.Storage.free_wad_hashes()
         
     @staticmethod
+    def sco2scb(src, dst=None):
+        from LtMAO import sco2scb
+        print(f'sco2scb: {sco2scb.convert_path(src)}')
+
+    @staticmethod
     def uvee(src):
         from LtMAO import uvee
         uvee.uvee_file(src)
@@ -481,6 +486,8 @@ def main():
         'ritobin2py':       lambda src, dst: CLI.ritobin2py(src, dst),
 
         'lfi':              lambda src, dst: CLI.lfi(src),
+
+        'sco2scb':          lambda src, dst: CLI.sco2scb(src, dst),
 
         'uvee':             lambda src, dst: CLI.uvee(src),
 

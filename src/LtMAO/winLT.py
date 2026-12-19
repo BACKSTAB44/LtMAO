@@ -26,6 +26,7 @@ class Context:
             'RitobinToPyDir': True,
             'tex2ddsdir': True,
             'dds2texdir': True,
+            'sco2scbdir': True,
             'dir2bnk': True,
             'dir2wpk': True,
             'wem2wavdir': True,
@@ -71,10 +72,12 @@ class Context:
         'sco': {
             'UVEE': True,
             'LFI': True,
+            'sco2scb': True,
         },
         'scb': {
             'UVEE': True,
             'LFI': True,
+            'sco2scb': True,
         },
         'anm': {
             'LFI': True,
@@ -163,6 +166,14 @@ class Context:
         'Ritobin2Py': {
             'desc': 'ritobin: Rename To PY',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="ritobin2py" -src="%V"'
+        },
+        'sco2scb': {
+            'desc': 'SCB - sco2scb: Convert .SCO to .SCB',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="sco2scb" -src="%V"'
+        },
+        'sco2scbdir': {
+            'desc': 'DIR - sco2scb: Convert All .SCO to .SCB',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="sco2scb" -src="%V"'
         },
         'LFI': {
             'desc': 'file_inspector: Print infos as JSON',

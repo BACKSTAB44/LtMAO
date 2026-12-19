@@ -80,6 +80,7 @@ all = [
     Control('📦\nwad_tool', 6, lambda widget: build_wad_tool(widget)),
     Control('🍋\nlemon3d', 8, lambda widget: build_lemon3d(widget)),
     Control('🛣️\ntexsmart', 9, lambda widget: build_texsmart(widget)),
+    Control('🧱\nsco2scb', 12, lambda widget: build_sco2scb(widget)),
     Control('🔊\nbnk_tool', 10, lambda widget: build_bnk_tool(widget)),
     Control('📼\nwiwawe', 11, lambda widget: build_wiwawe(widget)),
     Control('🪟\nwinLT', 13, lambda widget: build_winLT(widget)),
@@ -872,6 +873,86 @@ Note: lemon3d is part of LtMAO so do not delete/move LtMAO,
                 anm_line.setText(path)
     helper.link_dnd_cmd(tab1, dnd_tab1_cmd)
 
+def build_sco2scb(widget: QWidget):
+    from .. import sco2scb
+
+    layout = QVBoxLayout()
+    label = QLabel('SCO to SCB')
+    layout.addWidget(label)
+
+    def convert(isfile):
+        dialog = QFileDialog()
+        final_paths = []
+
+        if isfile:
+            filepaths = dialog.getOpenFileNames(
+                widget,
+                'Select SCO',
+                setting.get('qtGUI.default_folder', ''),
+                'SCO Files (*.sco)'
+            )
+            if filepaths[0]:
+                final_paths.extend(filepaths[0])
+        else:
+            dirpath = dialog.getExistingDirectory(
+                widget,
+                'Select Folder',
+                setting.get('qtGUI.default_folder', '')
+            )
+            if dirpath:
+                final_paths.append(dirpath)
+
+        if not final_paths:
+            return
+
+        def convert_thread():
+            print(f'sco2scb: Start: Convert: {len(final_paths)} item(s).')
+            for path in final_paths:
+                try:
+                    print(f'sco2scb: {sco2scb.convert_path(path)}')
+                except Exception as error:
+                    print(f'sco2scb: Error: {path}: {error}')
+            print(f'sco2scb: Finish: Convert: {len(final_paths)} item(s).')
+
+        helper.SafeThread.start('sco2scb', convert_thread)
+
+    layout2 = QHBoxLayout()
+    file_button = QToolButton()
+    file_button.setText('📦 Select SCO')
+    file_button.clicked.connect(lambda event: convert(True))
+    layout2.addWidget(file_button)
+
+    dir_button = QToolButton()
+    dir_button.setText('📁 Select Folder')
+    dir_button.clicked.connect(lambda event: convert(False))
+    layout2.addWidget(dir_button)
+    layout2.addStretch()
+    layout.addLayout(layout2)
+
+    layout.addStretch()
+    widget.setLayout(layout)
+
+    # Drag and drop.
+    def dnd_cmd(paths):
+        final_paths = [
+            path for path in paths
+            if os.path.isdir(path) or path.lower().endswith(('.sco', '.scb'))
+        ]
+        if not final_paths:
+            return
+
+        def convert_thread():
+            for path in final_paths:
+                try:
+                    print(f'sco2scb: {sco2scb.convert_path(path)}')
+                except Exception as error:
+                    print(f'sco2scb: Error: {path}: {error}')
+
+        helper.SafeThread.start('sco2scb', convert_thread)
+
+    helper.link_dnd_cmd(widget, dnd_cmd)
+
+
 def build_texsmart(widget: QWidget):
     from .. import texsmart, tex_thumbnail_provider
 
@@ -885,15 +966,13 @@ def build_texsmart(widget: QWidget):
     thumbnail_layout = QVBoxLayout()
 
     thumbnail_description = QLabel(
-        'Show League of Legends .tex textures as real thumbnails in Windows File Explorer. '
-        'Uses RitoShark TexThumbnailProvider v1.1.0. Per-user installation; no administrator '
-        'rights required.'
+        'Show League of Legends .tex textures as thumbnails in Windows File Explorer.'
     )
     thumbnail_description.setWordWrap(True)
     thumbnail_layout.addWidget(thumbnail_description)
 
     thumbnail_status = QLabel(
-        '✅ Enabled (v1.1.0)' if tex_thumbnail_provider.is_enabled() else '⚪ Disabled'
+        '✅ Enabled' if tex_thumbnail_provider.is_enabled() else '⚪ Disabled'
     )
     thumbnail_status.setStyleSheet('font-weight: bold;')
     thumbnail_layout.addWidget(thumbnail_status)
@@ -931,7 +1010,7 @@ def build_texsmart(widget: QWidget):
 
             if success:
                 thumbnail_status.setText(
-                    '✅ Enabled (v1.1.0)' if installed else '⚪ Disabled'
+                    '✅ Enabled' if installed else '⚪ Disabled'
                 )
                 print(f'tex_thumbnail_provider: {action}: {message}')
             else:

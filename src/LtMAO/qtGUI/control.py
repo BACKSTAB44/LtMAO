@@ -1804,7 +1804,7 @@ def build_winLT(widget: QWidget):
             else:
                 state = 'Enabled' if installed else 'Disabled'
                 thumbnail_status.setText(
-                    f'TEX thumbnail {action.toLowerCase()} failed — currently {state}'
+                    f'TEX thumbnail {action.lower()} failed — currently {state}'
                 )
                 print(f'tex_thumbnail_provider: Error: {action}: {message}')
 

@@ -11,6 +11,8 @@ from PySide6.QtGui import (
     QFontDatabase,
     QFont,
     QPixmap,
+    QImage,
+    QIcon,
     QColor,
     QBrush,
     QShortcut,
@@ -56,11 +58,50 @@ class ChangelogBridge(QObject):
         if changelog is not None:
             changelog.setPlainText(text)
 
+class VersionBridge(QObject):
+    title_ready = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.title_ready.connect(self.apply_title, Qt.ConnectionType.QueuedConnection)
+
+    @Slot(str)
+    def apply_title(self, title):
+        # QWidget updates must always happen on the GUI thread.
+        label = getattr(qtwidgets, 'title_label', None)
+        if label is not None:
+            label.setText(title)
+
 # main
 def show():
     build_app()
 
 # utils
+def load_theme_pixmap(path):
+    """Load a theme image, including WebP when Qt has no WebP image plugin."""
+    pixmap = QPixmap(path)
+    if not pixmap.isNull():
+        return pixmap
+
+    if os.path.splitext(path)[1].lower() != '.webp':
+        return pixmap
+
+    # Pillow is already bundled for texture/image tooling. Use it only when
+    # Qt cannot decode WebP natively, then copy the QImage off the byte buffer.
+    from PIL import Image
+
+    with Image.open(path) as source:
+        rgba = source.convert('RGBA')
+        image = QImage(
+            rgba.tobytes(),
+            rgba.width,
+            rgba.height,
+            rgba.width * 4,
+            QImage.Format.Format_RGBA8888,
+        ).copy()
+    return QPixmap.fromImage(image)
+
+
 def set_font():
     id = QFontDatabase.addApplicationFont('./res/font.ttf')
     family = QFontDatabase.applicationFontFamilies(id)[0] if id > -1 else 'Consolas'
@@ -235,27 +276,26 @@ def init_theme():
     """
     return theme_paths
 
-def check_version(label):
+def check_version():
     import requests
-    try:
-        # read offline
-        local_file = './version'
-        with open(local_file, 'r', encoding='utf-8') as f:
-            VERSION = f.read()
-        title = f'LtMAO-ritobin-update V{VERSION}'
-        label.setText(title)
-        # read online
-        remote_file = 'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/ritobin-update/version'
-        get = requests.get(remote_file)
-        get.raise_for_status()
-        NEW_VERSION = get.text
-        if VERSION != NEW_VERSION:
-            title += f' - New version found: {NEW_VERSION}, redownload LtMAO to update.'
-        label.setText(title)
-    except Exception as e:
-        print(f'qtGUI: check_version: Error: {str(e)}')
-    print('qtGUI: Finish: Check version.')
 
+    title = 'LtMAO-ritobin-update'
+    try:
+        with open('./version', 'r', encoding='utf-8') as f:
+            version = f.read().strip()
+        title = f'LtMAO-ritobin-update V{version}'
+
+        remote_file = 'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/ritobin-update/version'
+        response = requests.get(remote_file, timeout=(3, 8))
+        response.raise_for_status()
+        remote_version = response.text.strip()
+        if version != remote_version:
+            title += f' - New version found: {remote_version}, redownload LtMAO to update.'
+    except Exception as error:
+        print(f'qtGUI: check_version: Error: {error}')
+
+    qtwidgets.version_bridge.title_ready.emit(title)
+    print('qtGUI: Finish: Check version.')
 def sync_changelog():
     import requests
     full_changelog_text = ''
@@ -263,7 +303,9 @@ def sync_changelog():
     try:
         # read online
         url=f'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=ritobin-update&per_page=100'
-        commits=requests.get(url).json()
+        response = requests.get(url, timeout=(3, 10))
+        response.raise_for_status()
+        commits = response.json()
         for commit in commits:
             commit = commit['commit']
             author = commit['author']['name']
@@ -310,17 +352,8 @@ def after_window_shown():
     QTimer.singleShot(0, build_initial_page)
 
     # Network and shortcut work starts after the GUI is visible.
-    helper.SafeThread.start('check_version', lambda: check_version(qtwidgets.title_label))
+    helper.SafeThread.start('check_version', check_version)
     helper.SafeThread.start('sync_changelog', sync_changelog)
-    # Preload common tool modules away from the GUI thread so first-time
-    # navigation to hash, mask, and WAD tools is more responsive.
-    def preload_tool_modules():
-        try:
-            from .. import mask_viewer, wad_tool, pyRitoFile
-        except Exception as error:
-            print(f'qtGUI: Error: Preload tool modules: {error}')
-
-    helper.SafeThread.start('preload_tool_modules', preload_tool_modules)
     def create_launch_shortcut():
         from .. import winLT
         try:
@@ -342,6 +375,7 @@ def build_app():
     qtwidgets.app = app = QApplication([])
     qtwidgets.changelog_text = ''
     qtwidgets.changelog_bridge = ChangelogBridge()
+    qtwidgets.version_bridge = VersionBridge()
     qdarktheme.setup_theme('dark', corner_shape='sharp')
 
     before_splash()
@@ -382,7 +416,7 @@ def build_splash_screen(splash: QSplashScreen):
 def build_main_window(window: QMainWindow):
     geometry = setting.get('qtGUI.geometry', [0, 0, 1280, 720])
     window.setGeometry(*geometry)
-    window.setWindowIcon(QPixmap(qtwidgets.theme_paths['appicon']))
+    window.setWindowIcon(QIcon(qtwidgets.theme_paths['appicon']))
     window.setWindowFlags(Qt.Window|Qt.FramelessWindowHint|Qt.WindowMinMaxButtonsHint)
     #window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) this fuck up f3d for some reason
     window.setContentsMargins(0, 0, 0, 0)
@@ -391,7 +425,7 @@ def build_main_window(window: QMainWindow):
     # Use the old default Raora background as a static image.
     background_widget = QLabel()
     background_widget.setObjectName('backgroundWidget')
-    background_pixmap = QPixmap(qtwidgets.theme_paths['background'])
+    background_pixmap = load_theme_pixmap(qtwidgets.theme_paths['background'])
     if background_pixmap.isNull():
         raise RuntimeError(
             f"Could not load the static GUI background: {qtwidgets.theme_paths['background']}"
@@ -559,7 +593,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     # buttons
     # tray
     qtwidgets.tray_icon = tray_icon = QSystemTrayIcon()
-    tray_icon.setIcon(QPixmap(qtwidgets.theme_paths['appicon']))
+    tray_icon.setIcon(QIcon(qtwidgets.theme_paths['appicon']))
     tray_button = QToolButton()
     tray_button.setText('🟣 Tray')
     tray_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)

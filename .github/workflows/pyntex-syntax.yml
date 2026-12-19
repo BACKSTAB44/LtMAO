@@ -9,6 +9,7 @@ on:
       - ritobin-update
     paths:
       - ".github/workflows/pyntex-syntax.yml"
+      - "tests/test_pyntex_missing_hash.py"
       - "src/LtMAO/pyntex.py"
       - "src/LtMAO/pyRitoFile/wad.py"
       - "src/LtMAO/qtGUI/control.py"

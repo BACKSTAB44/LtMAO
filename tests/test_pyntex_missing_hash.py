@@ -9,63 +9,131 @@ from LtMAO.pyRitoFile import bin as bin_format
 
 
 class PyntexMissingFileHashTests(unittest.TestCase):
-    def make_bin(self, field_type, value):
-        field = bin_format.BINField(
-            hash="12345678",
-            type=field_type,
-            data=value,
+    FILE_HASH = "94b2f3a9aa809846"
+    FILE_PATH = (
+        "assets/repath/characters/rengar/skins/base/animations/"
+        "rengar_attack2.anm"
+    )
+
+    @staticmethod
+    def make_animation_bin(file_value):
+        file_field = bin_format.BINField(
+            hash="mAnimationFilePath",
+            type=bin_format.BINType.FILE,
+            data=file_value,
+        )
+        resource_embed = bin_format.BINField(
+            hash="mAnimationResourceData",
+            type=bin_format.BINType.EMBED,
+            hash_type="AnimationResourceData",
+            data=[file_field],
         )
         entry = bin_format.BINEntry(
-            hash="87654321",
-            type="AnimationResourceData",
-            data=[field],
+            hash="Characters/Rengar/Animations/Skin0",
+            type="animationGraphData",
+            data=[resource_embed],
         )
         return bin_format.BIN(entries=[entry])
 
-    def test_unresolved_custom_file_hash_is_reported_as_missing(self):
-        # Rengar's custom repath mapping from Old-Rengar-Rebirth:
-        # assets/repath/characters/rengar/skins/base/animations/
-        # rengar_attack1.anm
-        file_hash = "e91e1dec8e97722d"
-        existing_files = {"data/characters/rengar/animations/skin0.bin": True}
+    def test_unresolved_custom_file_hash_is_reported_under_owning_bin_entry(self):
+        # Custom hash for Rengar's repath animation. No CDTB mapping is needed
+        # for Pyntex to report the unresolved hash as a missing dependency.
+        animation_bin = self.make_animation_bin(self.FILE_HASH)
+        animation_bin.un_hash({})
+        existing_files = {
+            "data/characters/rengar/animations/skin0.bin": True,
+        }
         unresolved = set()
 
         result = pyntex.parse_bin(
-            self.make_bin(bin_format.BINType.FILE, file_hash),
+            animation_bin,
             existing_files=existing_files,
             hashtables={},
             path_index={},
             unresolved_file_hashes=unresolved,
         )
 
-        self.assertEqual(unresolved, {file_hash})
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["mentioned_files"], [file_hash])
-        self.assertEqual(result[0]["missing_files"], [file_hash])
+        # This is the same ownership structure written to the .pyntex.json:
+        # BIN path -> entry hash/type -> mentioned_files/missing_files.
+        report = {
+            "data/characters/rengar/animations/skin0.bin": result,
+        }
 
-    def test_resolved_file_path_is_matched_to_local_file(self):
-        file_path = (
-            "assets/repath/characters/rengar/skins/base/animations/"
-            "rengar_attack1.anm"
+        self.assertEqual(unresolved, {self.FILE_HASH})
+        self.assertEqual(
+            report["data/characters/rengar/animations/skin0.bin"][0]["hash"],
+            "Characters/Rengar/Animations/Skin0",
         )
-        existing_files = {file_path: True}
-        path_index = {pyntex.unify_path(file_path): file_path}
+        self.assertEqual(
+            report["data/characters/rengar/animations/skin0.bin"][0]["types"],
+            "animationGraphData",
+        )
+        self.assertEqual(
+            report["data/characters/rengar/animations/skin0.bin"][0]["mentioned_files"],
+            [self.FILE_HASH],
+        )
+        self.assertEqual(
+            report["data/characters/rengar/animations/skin0.bin"][0]["missing_files"],
+            [self.FILE_HASH],
+        )
+
+    def test_custom_hash_mapping_reports_readable_path_when_file_is_missing(self):
+        # A user-authored hashes.game.txt mapping can restore the readable path
+        # even though that file is not present in the directory being scanned.
+        animation_bin = self.make_animation_bin(self.FILE_HASH)
+        animation_bin.un_hash({
+            "hashes.game.txt": {
+                self.FILE_HASH: self.FILE_PATH,
+            },
+        })
 
         result = pyntex.parse_bin(
-            self.make_bin(bin_format.BINType.FILE, file_path),
+            animation_bin,
+            existing_files={
+                "data/characters/rengar/animations/skin0.bin": True,
+            },
+            hashtables={
+                "hashes.game.txt": {
+                    self.FILE_HASH: self.FILE_PATH,
+                },
+            },
+            path_index={},
+        )
+
+        self.assertEqual(result[0]["mentioned_files"], [self.FILE_PATH])
+        self.assertEqual(result[0]["missing_files"], [self.FILE_PATH])
+
+    def test_present_custom_animation_path_is_not_reported_as_missing(self):
+        animation_bin = self.make_animation_bin(self.FILE_PATH)
+        animation_bin.un_hash({})
+
+        existing_files = {self.FILE_PATH: True}
+        path_index = {pyntex.unify_path(self.FILE_PATH): self.FILE_PATH}
+        result = pyntex.parse_bin(
+            animation_bin,
             existing_files=existing_files,
             hashtables={},
             path_index=path_index,
         )
 
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["mentioned_files"], [file_path])
+        self.assertEqual(result[0]["mentioned_files"], [self.FILE_PATH])
         self.assertNotIn("missing_files", result[0])
-        self.assertFalse(existing_files[file_path])
+        self.assertFalse(existing_files[self.FILE_PATH])
 
     def test_non_file_hash_is_not_reported_as_a_file_dependency(self):
+        field = bin_format.BINField(
+            hash="mAnimationFilePath",
+            type=bin_format.BINType.HASH,
+            data=self.FILE_HASH,
+        )
+        entry = bin_format.BINEntry(
+            hash="Characters/Rengar/Animations/Skin0",
+            type="animationGraphData",
+            data=[field],
+        )
+
         result = pyntex.parse_bin(
-            self.make_bin(bin_format.BINType.HASH, "e91e1dec8e97722d"),
+            bin_format.BIN(entries=[entry]),
             existing_files={},
             hashtables={},
             path_index={},

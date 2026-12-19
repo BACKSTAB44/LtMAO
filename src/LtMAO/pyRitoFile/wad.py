@@ -297,44 +297,68 @@ class WADChunk:
         if self.extension is None and self.data is not None:
             self.extension = WADExtensioner.guess_extension(self.data)
 
-    def write_data(self, bs, chunk_id, chunk_hash, chunk_data, *, previous_chunks=None):
+    def write_data(
+        self,
+        bs,
+        chunk_id,
+        chunk_hash,
+        chunk_data,
+        *,
+        previous_chunks=None,
+        previous_chunks_index=None,
+        compression_type=None
+    ):
         self.hash = chunk_hash
-        if self.extension in ('bnk', 'wpk'):
+
+        if compression_type is not None:
+            # Explicit passthrough is used for Satellite redirect payloads.
+            self.data = chunk_data
+            self.compression_type = compression_type
+        elif self.extension in ('bnk', 'wpk'):
             self.data = chunk_data
             self.compression_type = WADCompressionType.Raw
         else:
             self.data = pyzstd.compress(chunk_data)
             self.compression_type = WADCompressionType.Zstd
+
         self.compressed_size = len(self.data)
         self.decompressed_size = len(chunk_data)
         self.checksum = xxh3_64(self.data).intdigest()
-        # check duplicated data
-        if previous_chunks:
-            duped_id, duped_chunk = None, None
-            for id, chunk in enumerate(previous_chunks):
-                if chunk.checksum == self.checksum and chunk.compressed_size == self.compressed_size and chunk.decompressed_size == self.decompressed_size:
-                    duped_id = id
-                    duped_chunk = chunk
+
+        # Use a fingerprint index for large rebuilds; retain the original
+        # iterable fallback for existing callers.
+        fingerprint = (
+            self.checksum,
+            self.compressed_size,
+            self.decompressed_size
+        )
+        duplicate = None
+        if previous_chunks_index is not None:
+            duplicate = previous_chunks_index.get(fingerprint)
+        elif previous_chunks:
+            for previous_id, previous_chunk in enumerate(previous_chunks):
+                if (
+                    previous_chunk.checksum == self.checksum
+                    and previous_chunk.compressed_size == self.compressed_size
+                    and previous_chunk.decompressed_size == self.decompressed_size
+                ):
+                    duplicate = (previous_id, previous_chunk)
                     break
-            if duped_chunk != None:
-                # if there is a duped chunk in previous
-                if not duped_chunk.duplicated:
-                    # if the chunk was not a duped chunk
-                    # rewrite the duplicated value for the previous chunk
-                    duped_chunk.duplicated = True
-                    bs.seek(272 + duped_id * 32 + 21)
-                    bs.write_b(duped_chunk.duplicated)
-                # set this chunk as duplicated and copy the offset from duped chunk
-                self.duplicated = True
-                self.offset = duped_chunk.offset
+
+        if duplicate is not None:
+            duped_id, duped_chunk = duplicate
+            if not duped_chunk.duplicated:
+                duped_chunk.duplicated = True
+                bs.seek(272 + duped_id * 32 + 21)
+                bs.write_b(duped_chunk.duplicated)
+            self.duplicated = True
+            self.offset = duped_chunk.offset
+
         if not self.duplicated:
-            # if its duplicated dont need to write data
-            # go to end file, save data offset and write chunk data
             bs.seek(0, 2)
             self.offset = bs.tell()
             bs.write(self.data)
-        # go to this chunk offset and write stuffs
-        # hack: the first chunk start at 272 (because we write version 3.3)
+
         self.id = chunk_id
         chunk_offset = 272 + chunk_id * 32
         bs.seek(chunk_offset)

@@ -445,13 +445,7 @@ class CLI:
         hash_helper.init()
         hash_helper.CDTBHashes.sync_all()
 
-    def infinityQT(src):
-        from LtMAO import infinityQT
-        
-        preview = infinityQT.PreviewGUI()
-        preview.set_central_widget(*infinityQT.build_tabs([src])[0])
-        preview.show()
-        
+
 
 def main():
     funcs = {
@@ -503,8 +497,6 @@ def main():
         'unzipfantome':     lambda src, dst: CLI.unzipfantome(src),
 
         'sync':             lambda src, dst: CLI.sync(),
-
-        'infinityQT':         lambda src, dst: CLI.infinityQT(src),
     }
 
     args = parse_arguments()

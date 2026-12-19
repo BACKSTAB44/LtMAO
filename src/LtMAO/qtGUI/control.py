@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QTreeWidget,
     QTreeWidgetItem,
     QMessageBox,
-    QGroupBox,
     QSizePolicy,
 )
 from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence
@@ -1748,33 +1747,30 @@ def build_winLT(widget: QWidget):
     remove_button.clicked.connect(remove_explorer_contexts)
     layout2.addWidget(remove_button)
 
-    # Windows Explorer .tex thumbnails (RitoShark v1.1.0).
-    thumbnail_group = QGroupBox('🖼️ TEX thumbnail provider')
-    thumbnail_group.setToolTip(
+    # Windows Explorer .tex thumbnails.
+    thumbnail_status = QLabel(
+        'TEX thumbnails: Enabled'
+        if tex_thumbnail_provider.is_enabled()
+        else 'TEX thumbnails: Disabled'
+    )
+    thumbnail_status.setToolTip(
         'Show League of Legends .tex textures as thumbnails in Windows File Explorer.'
     )
-    thumbnail_layout = QHBoxLayout()
-    thumbnail_status = QLabel(
-        '✅ Enabled' if tex_thumbnail_provider.is_enabled() else '⚪ Disabled'
-    )
-    thumbnail_status.setStyleSheet('font-weight: bold;')
-    thumbnail_layout.addWidget(thumbnail_status)
+    layout2.addWidget(thumbnail_status)
 
     enable_thumbnail_button = QToolButton()
-    enable_thumbnail_button.setText('✅ Enable')
+    enable_thumbnail_button.setText('Enable TEX Thumbnails')
     enable_thumbnail_button.clicked.connect(
         lambda event: manage_thumbnail_provider(True)
     )
-    thumbnail_layout.addWidget(enable_thumbnail_button)
+    layout2.addWidget(enable_thumbnail_button)
 
     disable_thumbnail_button = QToolButton()
-    disable_thumbnail_button.setText('❌ Disable')
+    disable_thumbnail_button.setText('Disable TEX Thumbnails')
     disable_thumbnail_button.clicked.connect(
         lambda event: manage_thumbnail_provider(False)
     )
-    thumbnail_layout.addWidget(disable_thumbnail_button)
-    thumbnail_group.setLayout(thumbnail_layout)
-    layout2.addWidget(thumbnail_group)
+    layout2.addWidget(disable_thumbnail_button)
     layout2.addStretch()
     layout.addLayout(layout2)
 
@@ -1794,12 +1790,16 @@ def build_winLT(widget: QWidget):
 
             if success:
                 thumbnail_status.setText(
-                    '✅ Enabled' if installed else '⚪ Disabled'
+                    'TEX thumbnails: Enabled'
+                    if installed
+                    else 'TEX thumbnails: Disabled'
                 )
                 print(f'tex_thumbnail_provider: {action}: {message}')
             else:
                 state = 'Enabled' if installed else 'Disabled'
-                thumbnail_status.setText(f'❌ {action} failed — currently {state}')
+                thumbnail_status.setText(
+                    f'TEX thumbnail {action.toLowerCase()} failed — currently {state}'
+                )
                 print(f'tex_thumbnail_provider: Error: {action}: {message}')
 
     thumbnail_bridge = ThumbnailOperationBridge()
@@ -1814,7 +1814,9 @@ def build_winLT(widget: QWidget):
         disable_thumbnail_button.setEnabled(False)
         action = 'Enable' if enable else 'Disable'
         thumbnail_status.setText(
-            '⏳ Installing TEX thumbnails...' if enable else '⏳ Disabling TEX thumbnails...'
+            'Installing TEX thumbnails...'
+            if enable
+            else 'Disabling TEX thumbnails...'
         )
 
         def manage_thumbnails_thread():

@@ -3,6 +3,7 @@ try:
 except: 
     print('Warning: hash_helper failed to import requests.')
 import os, os.path, json, traceback, threading, shutil, sys
+from collections import deque
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import lepath, pyRitoFile, setting
@@ -10,24 +11,43 @@ from . import lepath, pyRitoFile, setting
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
 
-def _startup_log(message):
-    """Write hash-sync logs even before the GUI redirects stdout."""
-    stream = getattr(sys, 'stdout', None)
-    if stream is not None:
-        try:
-            stream.write(f'{message}\n')
-            stream.flush()
-            return
-        except Exception:
-            pass
+# Keep pre-GUI hash messages in memory rather than creating a startup log file.
+_STARTUP_LOG_LOCK = threading.Lock()
+_STARTUP_LOG_BUFFER = deque(maxlen=512)
 
-    log_file = os.path.join(ROOT_DIR, 'pref', 'hash_sync.log')
-    try:
-        os.makedirs(os.path.dirname(log_file), exist_ok=True)
-        with open(log_file, 'a', encoding='utf-8') as output:
-            output.write(f'{message}\n')
-    except OSError:
-        pass
+
+def _startup_log(message):
+    """Send hash-sync logs to stdout or briefly buffer them until the GUI is ready."""
+    with _STARTUP_LOG_LOCK:
+        stream = getattr(sys, 'stdout', None)
+        if stream is not None:
+            try:
+                stream.write(f'{message}\n')
+                stream.flush()
+                return
+            except Exception:
+                pass
+        _STARTUP_LOG_BUFFER.append(str(message))
+
+
+def flush_startup_log():
+    """Replay buffered startup messages after the GUI has connected its log."""
+    stream = getattr(sys, 'stdout', None)
+    if stream is None:
+        return 0
+
+    flushed = 0
+    with _STARTUP_LOG_LOCK:
+        while _STARTUP_LOG_BUFFER:
+            message = _STARTUP_LOG_BUFFER.popleft()
+            try:
+                stream.write(f'{message}\n')
+                stream.flush()
+            except Exception:
+                _STARTUP_LOG_BUFFER.appendleft(message)
+                break
+            flushed += 1
+    return flushed
 
 def get_hash_separator(filename):
     # space separator in hashes txt

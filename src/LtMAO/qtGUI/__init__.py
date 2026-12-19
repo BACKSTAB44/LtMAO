@@ -2,6 +2,7 @@ from PySide6.QtCore import (
     Qt, 
     QEvent,
     QRect,
+    QTimer,
 )
 from PySide6.QtGui import (
     QFontDatabase,
@@ -30,8 +31,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import control, helper, log
-from .. import setting, hash_helper, winLT, no_skin, bnk_tool, cslmao, wiwawe, infinityQT
-import requests, os.path
+from .. import setting, hash_helper
+import os.path
 
 qtwidgets = helper.Keeper()
 
@@ -53,8 +54,8 @@ def init_theme(theme_name):
         'appicon': f'./res/themes/{theme_name}/appicon.ico'
     }
     # get the background accent color 
-    import colorthief
     if '_' in theme_name:
+        import colorthief
         colors = colorthief.ColorThief(theme_paths['background']).get_palette(quality=1, color_count=2)
         r1, g1, b1 = colors[0]
         f = 255*0.7 / max(r1, g1, b1)
@@ -221,11 +222,10 @@ def init_theme(theme_name):
             background-color: rgba(0, 0, 0, 255);
         }}
     """
-    qtwidgets.mod_enable_stylesheet = f'QWidget#CslmaoModWidgetEnable {{ border: 2px solid {qtwidgets.accent_color}; }} QLabel#CslmaoModWidgetEnable {{ background-color: {qtwidgets.accent_color}; }}'
-    qtwidgets.mod_disable_stylesheet = f'QWidget#CslmaoModWidgetDisable {{ border: 2px solid rgb(0, 0, 0); }} QLabel#CslmaoModWidgetDisable {{ background-color: rgb(0, 0, 0); }}'
     return theme_paths
 
 def check_version(label):
+    import requests
     try:
         # read offline
         local_file = './version'
@@ -246,6 +246,7 @@ def check_version(label):
     print('qtGUI: Finish: Check version.')
 
 def sync_changelog(changelog):
+    import requests
     full_changelog_text = ''
     local_file = './pref/changelog.txt'
     try:
@@ -275,6 +276,8 @@ def sync_changelog(changelog):
 # events
 def before_splash():
     setting.init()
+    # Prepare hash paths immediately, before theme and window construction.
+    hash_helper.init()
     set_font()
     # theme
     qtwidgets.init_theme = init_theme
@@ -282,22 +285,31 @@ def before_splash():
     
 
 def before_main_window():
-    no_skin.init()
-    cslmao.init()
+    # Other tool caches are initialized when their pages are first opened.
     control.qtwidgets = qtwidgets
-    
+
 def after_main_window():
     print('qtGUI: Finish: Build main window.')
+    # The log page is created eagerly so logging works from the first frame.
     log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
+
+def after_window_shown():
+    # Let Qt paint the main window before building the initially selected page.
+    QTimer.singleShot(
+        0,
+        lambda: control.on_page_id_changed(
+            True,
+            setting.get('qtGUI.page_id', control.all[0].page_id)
+        )
+    )
+    # Network and shortcut work starts after the GUI is visible.
     helper.SafeThread.start('check_version', lambda: check_version(qtwidgets.title_label))
     helper.SafeThread.start('sync_changelog', lambda: sync_changelog(qtwidgets.changelog))
-    control.on_page_id_changed(True, setting.get('qtGUI.page_id', 0))
-    hash_helper.init()
-    helper.SafeThread.start('sync_ctdb_hashes', hash_helper.CDTBHashes.sync_all)
-    winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
-    bnk_tool.init()
-    wiwawe.init()
-    infinityQT.init()
+    def create_launch_shortcut():
+        from .. import winLT
+        winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
+
+    helper.SafeThread.start('create_launch_shortcut', create_launch_shortcut)
 
 # builds
 def build_app():
@@ -315,6 +327,10 @@ def build_app():
     splash.show()
     splash.activateWindow()
 
+    # Start syncing before the main window is constructed. Hash downloads run
+    # in the background while the remaining UI pages and controls are built.
+    helper.SafeThread.start('sync_ctdb_hashes', hash_helper.CDTBHashes.sync_all)
+
     before_main_window()
 
     # build main_window
@@ -327,6 +343,7 @@ def build_app():
     splash.close()
     window.show()
     window.activateWindow()
+    after_window_shown()
     app.exec()
 
 def build_splash_screen(splash: QSplashScreen):
@@ -495,8 +512,12 @@ def build_main_layout(widget: QWidget, layout: QBoxLayout):
     # build controlcontent after both mid content and status bar
     # init tab widgets to change stylesheet mid run
     qtwidgets.tab_widgets = [] 
+    # Only the log panel is required before the main window is shown.
+    # Every other tool page is lazily constructed when first selected.
     for c in control.all:
-        c.build_command(c.content)
+        if c.page_id == 100 and not c.built:
+            c.build_command(c.content)
+            c.built = True
     
     print('qtGUI: Finish: Build main layout.')
 

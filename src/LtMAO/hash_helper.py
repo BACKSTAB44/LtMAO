@@ -600,13 +600,9 @@ class ExtractedHashes:
             }
 
             if hashtable:
-                os.makedirs(os.path.dirname(local_file), exist_ok=True)
-                temporary_file = local_file + '.tmp'
-                with open(temporary_file, 'w', encoding='utf-8', newline='\n') as output:
-                    output.writelines(
-                        f'{key} {value}\n' for key, value in hashtable.items()
-                    )
-                os.replace(temporary_file, local_file)
+                # Match CDTB ordering: alphabetically by mapped WAD path.
+                # Reuse the common atomic writer for consistent formatting.
+                CustomHashes._write_table(local_file, hashtable)
             elif os.path.exists(local_file):
                 os.remove(local_file)
 

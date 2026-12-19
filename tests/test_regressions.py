@@ -164,6 +164,24 @@ class HashStorageRegressionTests(unittest.TestCase):
             self._read_rows(custom_path),
             {user_hash: 'user/only.bin'},
         )
+    def test_hash_table_writer_sorts_by_mapped_path(self):
+        filename = 'hashes.binentries.txt'
+        path = self.hh.ExtractedHashes.local_file(filename)
+        entries = {
+            '00000003': 'Characters/Rengar/Skins/Skin2/Particles/Zed',
+            '00000001': 'Characters/Rengar/Skins/Skin0/Particles/Alpha',
+            '00000002': 'Characters/Rengar/Skins/Skin1/Particles/Beta',
+        }
+
+        self.hh.CustomHashes._write_table(path, entries)
+
+        with open(path, 'r', encoding='utf-8') as extracted:
+            rows = extracted.read().splitlines()
+        self.assertEqual(
+            [row.split(' ', 1)[1] for row in rows],
+            sorted(entries.values()),
+        )
+
     def test_write_hashes_persists_only_custom_layer(self):
         filename = 'hashes.game.txt'
         official = '0000000000000011'
@@ -299,47 +317,25 @@ class WadRedirectRegressionTests(unittest.TestCase):
             )
 
 
-@unittest.skipUnless(os.name == 'nt', 'Explorer registry is Windows-only')
-class WinLTRegistryRegressionTests(unittest.TestCase):
-    def test_per_user_cascading_menu_contains_command_and_legacy_mask(self):
-        import winreg
+@unittest.skipUnless(os.name == 'nt', 'UAC elevation is Windows-only')
+class WinLTElevationRegressionTests(unittest.TestCase):
+    def test_context_operation_uses_windows_runas_verb(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
 
         winlt = importlib.import_module('LtMAO.winLT')
-        test_shell = 'LtMAO.Tests\\shell'
-        test_root = 'Software\\Classes\\LtMAO.Tests'
-        menu_path = (
-            test_root + '\\shell\\' + winlt.Context.MENU_KEY
-            + '\\ExtendedSubCommandsKey\\Shell\\LFI\\command'
-        )
-        legacy_path = test_root + '\\shell\\' + winlt.Context.LEGACY_MENU_KEY
+        shell = SimpleNamespace(ShellExecuteW=Mock(return_value=33))
+        fake_windll = SimpleNamespace(shell32=shell)
 
-        try:
-            winlt.Context.create_submenu(
-                shell=test_shell,
-                sub_commands=['LFI'],
-                icon_file=os.path.abspath(__file__),
-            )
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                menu_path,
-                0,
-                winreg.KEY_READ,
-            ) as command_key:
-                command, value_type = winreg.QueryValueEx(command_key, None)
-                self.assertEqual(value_type, winreg.REG_SZ)
-                self.assertIn('cli.py', command)
+        with patch.object(winlt.ctypes, 'windll', fake_windll, create=True):
+            self.assertTrue(winlt.Context._launch_elevated('set'))
 
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                legacy_path,
-                0,
-                winreg.KEY_READ,
-            ) as old_key:
-                marker, value_type = winreg.QueryValueEx(old_key, 'LegacyDisable')
-                self.assertEqual(value_type, winreg.REG_SZ)
-                self.assertEqual(marker, '')
-        finally:
-            winlt.Context._delete_key_tree(winreg.HKEY_CURRENT_USER, test_root)
+        args = shell.ShellExecuteW.call_args.args
+        self.assertEqual(args[1], 'runas')
+        self.assertEqual(args[2], winlt.pythonw_file)
+        self.assertIn('--winlt-set', args[3])
+        self.assertEqual(args[4], winlt.ROOT_DIR)
+
 
 
 if __name__ == '__main__':

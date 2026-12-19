@@ -11,12 +11,6 @@ cli_file = os.path.join(ROOT_DIR, 'src', 'cli.py')
 
 
 class Context:
-    # Use a new per-user verb key so an old machine-wide LtMAO verb cannot
-    # take precedence over the cascading menu. The old key is hidden with
-    # LegacyDisable, which can be written without elevation.
-    MENU_KEY = 'LtMAO.User'
-    LEGACY_MENU_KEY = 'LtMAO'
-
     submenus = {
         'Directory': {
             'RawToWad': True,
@@ -249,11 +243,11 @@ class Context:
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="ogg2wemdir" -src="%V"'
         },
         'ZipFantome': {
-            'desc': 'cslmao: Zip Fantome',
+            'desc': 'Fantome: Zip archive',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="zipfantome" -src="%V"'
         },
         'UnzipFantome': {
-            'desc': 'cslmao: Unzip Fantome',
+            'desc': 'Fantome: Unzip archive',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="unzipfantome" -src="%V"'
         },
         'dir2bnk': {
@@ -294,14 +288,46 @@ class Context:
             return f'SystemFileAssociations\\.{shell_id}\\shell'
 
     @staticmethod
+    def create_submenu(shell, sub_commands, icon_file):
+        # This is the original Explorer CommandStore cascade. It is machine-wide
+        # and therefore deliberately runs only inside the UAC-elevated helper.
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CLASSES_ROOT, shell, 0, winreg.KEY_WRITE
+        ) as key:
+            with winreg.CreateKeyEx(
+                key, 'LtMAO', 0, winreg.KEY_WRITE
+            ) as shell_key:
+                winreg.SetValueEx(shell_key, 'MUIVerb', 0, winreg.REG_SZ, 'LtMAO')
+                winreg.SetValueEx(
+                    shell_key, 'Icon', 0, winreg.REG_SZ, os.path.abspath(icon_file)
+                )
+                winreg.SetValueEx(shell_key, 'Position', 0, winreg.REG_SZ, 'mid')
+                winreg.SetValueEx(
+                    shell_key, 'SubCommands', 0, winreg.REG_SZ, sub_commands
+                )
+
+    @staticmethod
+    def create_command(root, cmd_name, cmd_desc, cmd_value, icon_file):
+        with winreg.CreateKeyEx(
+            root, cmd_name, 0, winreg.KEY_WRITE
+        ) as subkey:
+            winreg.SetValue(subkey, None, winreg.REG_SZ, cmd_name)
+            winreg.SetValueEx(
+                subkey, 'MUIVerb', 0, winreg.REG_SZ, cmd_desc
+            )
+            winreg.SetValueEx(
+                subkey, 'Icon', 0, winreg.REG_SZ, os.path.abspath(icon_file)
+            )
+            with winreg.CreateKeyEx(
+                subkey, 'command', 0, winreg.KEY_WRITE
+            ) as command:
+                winreg.SetValue(command, None, winreg.REG_SZ, cmd_value)
+
+    @staticmethod
     def _delete_key_tree(root, subkey):
-        """Delete one registry key and all of its descendants."""
         try:
             with winreg.OpenKey(
-                root,
-                subkey,
-                0,
-                winreg.KEY_READ | winreg.KEY_WRITE
+                root, subkey, 0, winreg.KEY_READ | winreg.KEY_WRITE
             ) as key:
                 while winreg.QueryInfoKey(key)[0]:
                     child = winreg.EnumKey(key, 0)
@@ -311,133 +337,123 @@ class Context:
             pass
 
     @staticmethod
-    def _disable_legacy_submenu(shell):
-        """Hide a previous machine-wide LtMAO verb through the HKCU overlay."""
-        legacy_path = (
-            f'Software\\Classes\\{shell}\\{Context.LEGACY_MENU_KEY}'
-        )
-        Context._delete_key_tree(winreg.HKEY_CURRENT_USER, legacy_path)
-        with winreg.CreateKeyEx(
-            winreg.HKEY_CURRENT_USER,
-            legacy_path,
-            0,
-            winreg.KEY_WRITE
-        ) as legacy_key:
-            # A value in HKCU\Software\Classes masks the old HKLM verb.
-            winreg.SetValueEx(
-                legacy_key, 'LegacyDisable', 0, winreg.REG_SZ, ''
-            )
-
-    @staticmethod
     def _notify_shell():
-        # Tell Explorer to discard cached file-association/context-menu data.
         try:
-            ctypes.windll.shell32.SHChangeNotify(
-                0x08000000,  # SHCNE_ASSOCCHANGED
-                0,           # SHCNF_IDLIST
-                None,
-                None
-            )
+            ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
         except Exception:
             pass
 
     @staticmethod
-    def create_submenu(shell, sub_commands, icon_file):
-        # Keep the legacy machine-wide verb suppressed and register a fresh
-        # per-user menu under a distinct key. HKCU requires no elevation.
-        Context._disable_legacy_submenu(shell)
-        submenu_path = (
-            f'Software\\Classes\\{shell}\\{Context.MENU_KEY}'
+    def _launch_elevated(action):
+        import subprocess
+        params = subprocess.list2cmdline([gui_file, f'--winlt-{action}'])
+        result = ctypes.windll.shell32.ShellExecuteW(
+            None, 'runas', pythonw_file, params, ROOT_DIR, 1
         )
-        Context._delete_key_tree(winreg.HKEY_CURRENT_USER, submenu_path)
-
-        with winreg.CreateKeyEx(
-            winreg.HKEY_CURRENT_USER,
-            submenu_path,
-            0,
-            winreg.KEY_WRITE
-        ) as shell_key:
-            winreg.SetValueEx(shell_key, 'MUIVerb', 0, winreg.REG_SZ, 'LtMAO')
-            winreg.SetValueEx(
-                shell_key, 'Icon', 0, winreg.REG_SZ, os.path.abspath(icon_file)
+        if result <= 32:
+            message = (
+                'The UAC request was cancelled.'
+                if result == 1223
+                else f'Could not start the elevated Explorer-context operation (error {result}).'
             )
-            winreg.SetValueEx(shell_key, 'Position', 0, winreg.REG_SZ, 'mid')
+            ctypes.windll.user32.MessageBoxW(None, message, 'LtMAO', 0x30)
+            return False
+        return True
 
-            with winreg.CreateKeyEx(
-                shell_key,
-                'ExtendedSubCommandsKey',
-                0,
-                winreg.KEY_WRITE
-            ) as extended_key:
-                with winreg.CreateKeyEx(
-                    extended_key,
-                    'Shell',
-                    0,
-                    winreg.KEY_WRITE
-                ) as commands_key:
-                    for command_id in sub_commands:
-                        command_info = Context.commands[command_id]
-                        with winreg.CreateKeyEx(
-                            commands_key,
-                            command_id,
-                            0,
-                            winreg.KEY_WRITE
-                        ) as command_key:
-                            winreg.SetValueEx(
-                                command_key, 'MUIVerb', 0, winreg.REG_SZ,
-                                command_info['desc']
-                            )
-                            winreg.SetValueEx(
-                                command_key, 'Icon', 0, winreg.REG_SZ,
-                                os.path.abspath(icon_file)
-                            )
-                            with winreg.CreateKeyEx(
-                                command_key,
-                                'command',
-                                0,
-                                winreg.KEY_WRITE
-                            ) as command:
-                                winreg.SetValue(
-                                    command, None, winreg.REG_SZ,
-                                    command_info['value']
-                                )
+    @staticmethod
+    def request_create_contexts(icon_file):
+        try:
+            elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            elevated = False
+        if elevated:
+            Context.create_contexts(icon_file)
+            return True
+        return Context._launch_elevated('set')
+
+    @staticmethod
+    def request_remove_contexts():
+        try:
+            elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            elevated = False
+        if elevated:
+            Context.remove_contexts()
+            return True
+        return Context._launch_elevated('remove')
 
     @staticmethod
     def create_contexts(icon_file):
+        # Remove per-user overrides created by the previous non-elevated build,
+        # otherwise they can hide this machine-wide CommandStore registration.
         for shell_id in Context.submenus:
+            shell = Context.get_shell(shell_id)
+            for user_menu_key in ('LtMAO', 'LtMAO.User'):
+                Context._delete_key_tree(
+                    winreg.HKEY_CURRENT_USER,
+                    f'Software\\Classes\\{shell}\\{user_menu_key}'
+                )
             commands = [
-                command_id
+                f'LtMAO.{command_id}'
                 for command_id, enabled in Context.submenus[shell_id].items()
                 if enabled
             ]
             if commands:
                 Context.create_submenu(
-                    shell=Context.get_shell(shell_id),
-                    sub_commands=commands,
+                    shell=shell,
+                    sub_commands=';'.join(commands),
                     icon_file=icon_file
                 )
             else:
-                Context.remove_submenu(Context.get_shell(shell_id))
+                Context.remove_submenu(shell)
+
+        command_store = (
+            'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\'
+            'CommandStore\\shell'
+        )
+        with winreg.CreateKeyEx(
+            winreg.HKEY_LOCAL_MACHINE, command_store, 0, winreg.KEY_WRITE
+        ) as key:
+            for command_id, command_info in Context.commands.items():
+                Context.create_command(
+                    root=key,
+                    cmd_name=f'LtMAO.{command_id}',
+                    cmd_desc=command_info['desc'],
+                    cmd_value=command_info['value'],
+                    icon_file=icon_file
+                )
 
         Context._notify_shell()
-        print('winLT: Finish: Set Explorer Contexts (current user)')
+        print('winLT: Finish: Set Explorer Contexts (administrator)')
 
     @staticmethod
     def remove_submenu(shell):
-        submenu_path = (
-            f'Software\\Classes\\{shell}\\{Context.MENU_KEY}'
+        Context._delete_key_tree(
+            winreg.HKEY_CLASSES_ROOT, f'{shell}\\LtMAO'
         )
-        Context._delete_key_tree(winreg.HKEY_CURRENT_USER, submenu_path)
-        # Keep a per-user suppression marker so an old HKLM/HKCR registration
-        # does not reappear after the user removes the new menu.
-        Context._disable_legacy_submenu(shell)
+        for user_menu_key in ('LtMAO', 'LtMAO.User'):
+            Context._delete_key_tree(
+                winreg.HKEY_CURRENT_USER,
+                f'Software\\Classes\\{shell}\\{user_menu_key}'
+            )
 
     @staticmethod
     def remove_contexts():
         for shell_id in Context.submenus:
             Context.remove_submenu(Context.get_shell(shell_id))
+
+        command_store = (
+            'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\'
+            'CommandStore\\shell'
+        )
+        for command_id in Context.commands:
+            Context._delete_key_tree(
+                winreg.HKEY_LOCAL_MACHINE,
+                f'{command_store}\\LtMAO.{command_id}'
+            )
+
         Context._notify_shell()
-        print('winLT: Finish: Remove Explorer Contexts (current user)')
+        print('winLT: Finish: Remove Explorer Contexts (administrator)')
 
 
 class Shortcut:

@@ -1,4 +1,4 @@
-import os.path, shutil
+import os.path
 from PySide6.QtWidgets import (
     QApplication, 
     QMainWindow, 
@@ -8,9 +8,6 @@ from PySide6.QtGui import QPixmap
 from . import skn, tex, wem, bin
 
 infinityQT_dir = './pref/infinityQT'
-
-def delete_cache():
-    shutil.rmtree(infinityQT_dir, ignore_errors=True)
 
 def build_tabs(paths):
     tabs = []
@@ -52,5 +49,4 @@ class PreviewGUI():
 
 
 def init():
-    delete_cache()
     os.makedirs(infinityQT_dir, exist_ok=True)

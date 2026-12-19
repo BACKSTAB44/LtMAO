@@ -29,13 +29,6 @@ If there is "_" in theme name, the accent color will be a gradient between the m
 
 ![](https://i.imgur.com/Gn9bz17.png)
 
-## cslmao
-Just `cslol-manager`, but different UI.
-
-**Important**: To make cslmao work -> Click `Show settings` in the top right cornet -> Set `League of Legends/Game` folder.
-
-![](https://i.postimg.cc/BZdzbR5J/screenshot-0.png)
-
 ## hash_helper
 
 ![](https://i.postimg.cc/7Y0W2XX0/screenshot-1.png)
@@ -53,7 +46,7 @@ Just `cslol-manager`, but different UI.
     - game:
         - File path that starts with `assets/` or `data/` in BIN. If file type is `.dds`, extract 2x, 4x dds too.
 3. Custom Hashes:
-    - Custom Hashes is hashes that used with all LtMAO related functions: ritobin, wad_tool, no_skin,...
+    - Custom Hashes are used by LtMAO functions such as ritobin and wad_tool.
     - Custom Hashes = CDTB Hashes + Extracted Hashes + User Manually Added Hashes
 
 `hash_helper` also has generate wad & bin hash tool. Those generated hashes can be added to Custom Hashes with buttons.
@@ -62,27 +55,6 @@ Just `cslol-manager`, but different UI.
 Edit MaskData's weights inside animation BINs.
 
 ![](https://i.postimg.cc/TPY7BxxJ/screenshot-2.png)
-
-## hapiBin
-An app with multiple functions related to BIN file.
-
-![](https://i.postimg.cc/kgChF8hZ/screenshot-3.png)
-
-## no_skin
-Create NO SKIN mod: Replace **almost** every League skins to default.
-
-![](https://i.imgur.com/AfQyzFN.png)
-
-`SKIPS.json`: Some skins cause League to crash when they get changed to base. This file tell the program to not change those skins to base.
-
-Has 2 modes:
-1. Full: make a full `NO SKIN.fantome` of all champions inside `League of Legends/Game/DATA/FINAL/Champions` folder.
-
-![](https://i.postimg.cc/ht0ZCjkG/screenshot-4.png)
-
-2. Lite: Make all selected `skinx.bin` become `skin0.bin`.
-
-![](https://i.postimg.cc/c18DpTp2/screenshot-7.png)
 
 ## wad_tool
 Simple tool to unpack, pack WAD files.
@@ -142,14 +114,13 @@ Custom LtMAO explorer context menu.
 
 ![](https://i.imgur.com/f3XIP4M.png)
 
-**Important**: You must run `LtMAO` as Admin through shortcut to bypass permission error. 
+**Important**: Clicking Set or Remove Explorer Contexts will request Windows administrator approval through UAC when needed. 
 
 ![](https://i.postimg.cc/W3qnPbHg/screenshot-13.png)
 
 # Extra:
 - [LeagueToolKit](https://github.com/LeagueToolkit/LeagueToolkit)
 - [CDTB](https://github.com/CommunityDragon/CDTB)
-- [cslol-manager](https://github.com/LeagueToolkit/cslol-manager)
 - [ritobin](https://github.com/moonshadow565/ritobin)
 - [Hacksaw](https://github.com/TheMartynasXS/Hacksaw)
 - [Uvee](https://github.com/LeagueToolkit/Uvee)

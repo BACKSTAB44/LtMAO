@@ -62,6 +62,8 @@ _PATH_PREFIXES = (
     b'uiautoatlas/',
     b'ux/',
 )
+_PATH_FIRST_BYTES = frozenset(b'acdlmu')
+_EMPTY_HASH_OFFSETS = frozenset()
 
 
 class _LayoutError(ValueError):
@@ -95,6 +97,13 @@ def _kind(raw_kind, legacy):
 
 
 def _is_path_prefix(raw, prefixes, max_prefix_length):
+    if not raw:
+        return False
+    first = raw[0]
+    if 65 <= first <= 90:
+        first += 32
+    if first not in _PATH_FIRST_BYTES:
+        return False
     sample = raw[:max_prefix_length].tobytes().lower()
     return any(sample.startswith(prefix) for prefix in prefixes)
 
@@ -225,10 +234,11 @@ def _scan_value(
         # allocating a Python list or iterating over every scalar value.
         item_width = _FIXED_WIDTHS.get(item_kind)
         if item_kind == _HASH:
-            for _ in range(count):
-                item_width = 8 if item_position in wide_hashes else 4
-                _require(item_position, item_width, region_end)
-                item_position += item_width
+            remaining = region_end - item_position
+            valid_sizes = (count * 4,) if legacy else (count * 4, count * 8)
+            if remaining not in valid_sizes:
+                raise _LayoutError('BIN Hash-list size does not match its count.')
+            item_position = region_end
         elif item_width is not None:
             item_position += count * item_width
             _require(region_start, item_position - region_start, region_end)
@@ -319,6 +329,16 @@ def _scan_value(
         count = _u32(data, region_start, region_end)
         item_position = region_start + 4
         child_mode = 'value' if mode == 'field' else 'none'
+
+        # Numeric maps cannot contain path strings; skip their payload in one
+        # bounds-checked step instead of iterating through every key/value pair.
+        key_width = _FIXED_WIDTHS.get(key_kind)
+        value_width = _FIXED_WIDTHS.get(value_kind)
+        if key_width is not None and value_width is not None:
+            expected_size = count * (key_width + value_width)
+            if item_position + expected_size != region_end:
+                raise _LayoutError('Fixed-width BIN map size does not match its count.')
+            return region_end, None
 
         for _ in range(count):
             item_position, _ = _scan_value(
@@ -413,13 +433,14 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
         if object_size < 6:
             raise _LayoutError('BIN object is smaller than its header.')
 
-        wide_hashes = set()
+        wide_hashes = _EMPTY_HASH_OFFSETS
         if not legacy:
             body = data[body_start:body_end]
             relative_wide_hashes = resolve_object_body_hash_widths(body)
-            wide_hashes = {
-                record_start + offset for offset in relative_wide_hashes
-            }
+            if relative_wide_hashes:
+                wide_hashes = {
+                    record_start + offset for offset in relative_wide_hashes
+                }
 
         entry_hash = f'{_u32(data, body_start, body_end):08x}'
         field_count = _u16(data, body_start + 4, body_end)

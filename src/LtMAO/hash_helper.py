@@ -3,6 +3,7 @@ try:
 except: 
     print('Warning: hash_helper failed to import requests.')
 import os, os.path, json, traceback, threading, shutil, sys
+from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import lepath, pyRitoFile, setting
 
@@ -32,6 +33,15 @@ def get_hash_separator(filename):
     # space separator in hashes txt
     # use this to skip using split()
     return 16 if filename in WAD_HASHES else 8
+
+
+def _extract_worker_count(batch_count):
+    """Use a small worker budget and leave CPU capacity for the GUI."""
+    if batch_count <= 0:
+        return 0
+    logical_cpus = os.cpu_count() or 2
+    reserved_budget = max(1, logical_cpus // 2)
+    return max(1, min(3, reserved_budget, batch_count))
 
 
 def to_human(size): return str(size >> ((max(size.bit_length()-1, 0)//10)*10)) + \
@@ -185,6 +195,13 @@ class ExtractedHashes:
     
     @staticmethod
     def extract(*file_paths):
+        extract_started = perf_counter()
+        wad_elapsed = 0.0
+        direct_elapsed = 0.0
+        persistence_elapsed = 0.0
+        wad_count = 0
+        wad_candidate_count = 0
+
         wad_hash = pyRitoFile.wad.WADHasher.raw_to_hex
         start_game_path = (
             'assets/',
@@ -439,17 +456,18 @@ class ExtractedHashes:
                     pass
 
         def extract_wad(path):
+            nonlocal wad_candidate_count
             wad = pyRitoFile.wad.WAD().read(path)
 
             # Use known WAD paths to avoid decompressing already identified
             # non-BIN assets (textures, audio, meshes, etc.). Unknown hashes
             # still need a lightweight content sniff to identify BIN/SKN/SKL.
-            CustomHashes.read_wad_hashes()
             wad.un_hash(Storage.hashtables)
             candidates = [
                 chunk for chunk in wad.chunks
                 if chunk.extension in ('bin', 'skn', 'skl') or chunk.extension is None
             ]
+            wad_candidate_count += len(candidates)
             if not candidates:
                 return
 
@@ -506,8 +524,8 @@ class ExtractedHashes:
                     for filename, entries in extracted.items():
                         hashtables[filename].update(entries)
                 else:
-                    workers = max(1, min(8, os.cpu_count() or 1, batch_count))
-                    max_pending = workers * 2
+                    workers = _extract_worker_count(batch_count)
+                    max_pending = workers
                     batch_iterator = (
                         candidates[index:index + batch_size]
                         for index in range(0, len(candidates), batch_size)
@@ -544,11 +562,18 @@ class ExtractedHashes:
         # WAD archives use the parallel chunk path above. For extracted WAD
         # directories/folder selections, parse direct BIN/SKN/SKL files in
         # bounded batches instead of processing every file serially.
+        if any(file_path.lower().endswith('.wad.client') for file_path in file_paths):
+            CustomHashes.read_wad_hashes()
+
+        direct_started = perf_counter()
         direct_assets = []
         for file_path in file_paths:
             lower_path = file_path.lower()
             if lower_path.endswith('.wad.client'):
+                wad_count += 1
+                wad_started = perf_counter()
                 extract_wad(file_path)
+                wad_elapsed += perf_counter() - wad_started
             elif lower_path.endswith(('.bin', '.skn', '.skl')):
                 direct_assets.append(file_path)
 
@@ -571,13 +596,13 @@ class ExtractedHashes:
         elif direct_assets:
             batch_size = 8
             batch_count = (len(direct_assets) + batch_size - 1) // batch_size
-            workers = max(1, min(8, os.cpu_count() or 1, batch_count))
+            workers = _extract_worker_count(batch_count)
             batch_iterator = (
                 direct_assets[index:index + batch_size]
                 for index in range(0, len(direct_assets), batch_size)
             )
             pending = set()
-            max_pending = workers * 2
+            max_pending = workers
 
             with ThreadPoolExecutor(
                 max_workers=workers,
@@ -599,8 +624,11 @@ class ExtractedHashes:
                             pending.add(pool.submit(process_direct_batch, next(batch_iterator)))
                         except StopIteration:
                             pass
+        direct_elapsed = perf_counter() - direct_started
+
         # Persist only newly discovered mappings. Keep older unique extracted
         # mappings, but do not duplicate anything already supplied by CDTB/custom.
+        persistence_started = perf_counter()
         for filename, hashtable in hashtables.items():
             local_file = ExtractedHashes.local_file(filename)
             existing_extracted = CustomHashes._read_table(local_file, filename)
@@ -626,6 +654,16 @@ class ExtractedHashes:
                 os.remove(local_file)
 
             Storage._loaded_signatures.pop(filename, None)
+
+        persistence_elapsed = perf_counter() - persistence_started
+        total_elapsed = perf_counter() - extract_started
+        print(
+            f'hash_helper: Finish: Extract: {len(file_paths)} input(s), '
+            f'{wad_count} WAD(s), {wad_candidate_count} candidate WAD chunks, '
+            f'{len(direct_assets)} direct assets; '
+            f'WAD {wad_elapsed:.2f}s, direct {direct_elapsed:.2f}s, '
+            f'save {persistence_elapsed:.2f}s, total {total_elapsed:.2f}s.'
+        )
 
 class CustomHashes:
     # User-maintained mappings only; runtime lookup layers all three stores.

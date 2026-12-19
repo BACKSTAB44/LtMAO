@@ -267,14 +267,122 @@ class ExtractedHashes:
                 else:
                     extract_file_value(field.data, field.type)
 
+            # Read the BIN bytes once. The small record scan below can recover
+            # top-level VFX/StaticMaterialDef names even if a complex object has
+            # a hash-width ambiguity in the full object parser.
             try:
-                bin_file = pyRitoFile.bin.BIN().read(
-                    path, raw, skip_ambiguous_entries=True
-                )
+                if raw:
+                    data = path
+                else:
+                    with open(path, 'rb') as source:
+                        data = source.read()
             except Exception:
                 return
 
             binentries = target['hashes.binentries.txt']
+
+            def read_u16(offset):
+                if offset < 0 or offset + 2 > len(data):
+                    return None
+                return int.from_bytes(data[offset:offset + 2], 'little')
+
+            def read_u32(offset):
+                if offset < 0 or offset + 4 > len(data):
+                    return None
+                return int.from_bytes(data[offset:offset + 4], 'little')
+
+            # Extract BIN links and top-level entry mappings without recursively
+            # parsing nested containers. Field signatures are (u32 hash, u8 type).
+            try:
+                view = memoryview(data)
+                offset = 16 if bytes(view[:4]) == b'PTCH' else 4
+                if bytes(view[offset - 4:offset]) != b'PROP':
+                    raise ValueError('Not a PROP/PTCH BIN')
+                version = read_u32(offset)
+                offset += 4
+                if version not in (1, 2, 3):
+                    raise ValueError('Unsupported BIN version')
+
+                if version >= 2:
+                    link_count = read_u32(offset)
+                    offset += 4
+                    if link_count is None or link_count > (len(data) - offset) // 2:
+                        raise ValueError('Invalid BIN link count')
+                    for _ in range(link_count):
+                        link_length = read_u16(offset)
+                        offset += 2
+                        if link_length is None or offset + link_length > len(data):
+                            raise ValueError('Invalid BIN link')
+                        try:
+                            link = bytes(view[offset:offset + link_length]).decode('utf-8')
+                            extract_file_value(link, pyRitoFile.bin.BINType.STRING)
+                        except Exception:
+                            pass
+                        offset += link_length
+
+                entry_count = read_u32(offset)
+                offset += 4
+                if entry_count is None or entry_count > (len(data) - offset) // 4:
+                    raise ValueError('Invalid BIN entry count')
+                entry_types = [read_u32(offset + index * 4) for index in range(entry_count)]
+                offset += entry_count * 4
+
+                vfx_type = int(bin_hashes['VfxSystemDefinitionData'], 16)
+                static_material_type = int(bin_hashes['StaticMaterialDef'], 16)
+                particle_path_hash = int(bin_hashes['particlePath'], 16).to_bytes(4, 'little')
+                name_hash = int(bin_hashes['name'], 16).to_bytes(4, 'little')
+
+                for entry_type in entry_types:
+                    object_size = read_u32(offset)
+                    offset += 4
+                    if object_size is None:
+                        break
+                    body_start = offset
+                    body_end = body_start + object_size
+                    if body_end > len(data) or object_size < 6:
+                        break
+
+                    if entry_type in (vfx_type, static_material_type):
+                        entry_hash = f'{read_u32(body_start):08x}'
+                        field_hash = particle_path_hash if entry_type == vfx_type else name_hash
+                        for field_offset in range(body_start + 6, body_end - 6):
+                            if (
+                                bytes(view[field_offset:field_offset + 4]) == field_hash
+                                and view[field_offset + 4] == pyRitoFile.bin.BINType.STRING.value
+                            ):
+                                value_length = read_u16(field_offset + 5)
+                                value_start = field_offset + 7
+                                if value_length is None or value_start + value_length > body_end:
+                                    continue
+                                try:
+                                    value = bytes(view[value_start:value_start + value_length]).decode('utf-8')
+                                except UnicodeDecodeError:
+                                    continue
+                                if not value:
+                                    continue
+                                if entry_type == vfx_type:
+                                    binentries[entry_hash] = value
+                                else:
+                                    is_wide_hash = (
+                                        pyRitoFile.bin.BINHasher.is_hash(value)
+                                        and len(value) == 16
+                                    )
+                                    if not is_wide_hash:
+                                        binentries[entry_hash] = value
+                                break
+
+                    offset = body_end
+            except Exception:
+                # The normal parser below remains the authoritative fallback
+                # for non-standard headers and file layouts.
+                pass
+
+            try:
+                bin_file = pyRitoFile.bin.BIN().read(
+                    data, True, skip_ambiguous_entries=True
+                )
+            except Exception:
+                return
 
             # A single malformed field should not prevent extraction from
             # other entries in this BIN.

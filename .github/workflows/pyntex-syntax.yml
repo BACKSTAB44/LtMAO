@@ -198,6 +198,10 @@ jobs:
           assert app.style().objectName().lower() == "fusion"
           assert app.palette().color(QPalette.ColorRole.Window).lightness() < 100
 
+          # Importing the control module must work only when startup requests it.
+          qtGUI.before_main_window()
+          assert "LtMAO.qtGUI.control" in sys.modules
+
           # Pillow's optional FreeType extension is deliberately excluded.
           # Actual LtMAO uses Pillow for texture I/O and UV line drawing.
           uv_test = Image.new("RGBA", (32, 32), (0, 0, 0, 0))

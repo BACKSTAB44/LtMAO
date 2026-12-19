@@ -41,7 +41,6 @@ from . import helper, log
 
 # The control module imports every tool page's widget classes. Load it only
 # after QApplication exists and the splash has been painted.
-control = None
 from .. import setting
 import os.path
 
@@ -388,9 +387,10 @@ def before_splash():
 def before_main_window():
     global control
 
-    # Keep all tool-page imports off the splash/first-paint path.
-    from . import control as control_module
-    control = control_module
+    # importlib avoids a package-level name lookup before the submodule exists.
+    # This keeps the heavy widget imports deferred until after splash paint.
+    from importlib import import_module
+    control = import_module('.control', __package__)
     control.qtwidgets = qtwidgets
 
 def after_main_window():

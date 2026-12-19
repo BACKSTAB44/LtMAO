@@ -2,7 +2,7 @@ try:
     import requests
 except: 
     print('Warning: hash_helper failed to import requests.')
-import os, os.path, json, traceback, threading
+import os, os.path, json, traceback, threading, shutil
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import lepath, pyRitoFile, setting
 
@@ -42,6 +42,9 @@ ALL_HASHES = BIN_HASHES + WAD_HASHES
 
 class Storage:
     hashtables = {key: {} for key in ALL_HASHES}
+    # Separate cache for user-authored entries. hashtables remains the merged
+    # lookup view used by the rest of LtMAO.
+    custom_hashtables = {}
     _loaded_signatures = {}
     bin_hashes = Bin_Hashes()
 
@@ -640,34 +643,103 @@ class CustomHashes:
         return table
 
     @staticmethod
+    def _write_table(path, table):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if not table:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        temporary_file = path + '.tmp'
+        with open(temporary_file, 'w', encoding='utf-8', newline='\n') as output:
+            output.writelines(
+                f'{key} {value}\n'
+                for key, value in sorted(table.items(), key=lambda item: item[1])
+            )
+        os.replace(temporary_file, path)
+
+    @staticmethod
+    def _migrate_custom_table(filename, cdtb_table, extracted_table):
+        """Filter legacy merged rows while preserving a one-time backup."""
+        local_file = CustomHashes.local_file(filename)
+        custom_table = CustomHashes._read_table(local_file, filename)
+        blocked_hashes = set(cdtb_table) | set(extracted_table)
+        polluted = {key for key in custom_table if key in blocked_hashes}
+        if not polluted:
+            return custom_table, 0
+
+        backup_file = local_file + '.pre-separated.bak'
+        can_write = True
+        if not os.path.exists(backup_file):
+            try:
+                shutil.copy2(local_file, backup_file)
+            except OSError as error:
+                print(f'hash_helper: Warning: Could not back up legacy custom hashes: {error}')
+                can_write = False
+
+        custom_table = {
+            key: value for key, value in custom_table.items()
+            if key not in blocked_hashes
+        }
+        if can_write:
+            CustomHashes._write_table(local_file, custom_table)
+        return custom_table, len(polluted)
+
+    @staticmethod
+    def _file_signature(paths):
+        signature_parts = []
+        for path in paths:
+            try:
+                stat = os.stat(path)
+                signature_parts.append((
+                    stat.st_mtime_ns, stat.st_size, getattr(stat, 'st_ino', 0)
+                ))
+            except FileNotFoundError:
+                signature_parts.append(None)
+        return tuple(signature_parts)
+
+    @staticmethod
     def read_hashes(*filenames):
-        # Layered lookup order: CDTB < extracted < custom. Never rewrite sources.
+        # CDTB and extracted mappings are authoritative. Legacy merged rows
+        # are removed from custom_hashes before building the runtime lookup.
         sources = (CDTBHashes.local_dir, ExtractedHashes.local_dir, CustomHashes.local_dir)
         for filename in filenames:
             paths = [lepath.join(directory, filename) for directory in sources]
-            signature_parts = []
-            for path in paths:
-                try:
-                    stat = os.stat(path)
-                    signature_parts.append((stat.st_mtime_ns, stat.st_size, getattr(stat, 'st_ino', 0)))
-                except FileNotFoundError:
-                    signature_parts.append(None)
-            signature = tuple(signature_parts)
+            signature = CustomHashes._file_signature(paths)
             if Storage._loaded_signatures.get(filename) == signature:
                 continue
+
+            cdtb_table = CustomHashes._read_table(paths[0], filename)
+            extracted_table = CustomHashes._read_table(paths[1], filename)
+            custom_table, _ = CustomHashes._migrate_custom_table(
+                filename, cdtb_table, extracted_table
+            )
+
             merged = {}
-            for path in paths:
-                merged.update(CustomHashes._read_table(path, filename))
+            merged.update(cdtb_table)
+            merged.update(extracted_table)
+            merged.update(custom_table)
+            Storage.custom_hashtables[filename] = custom_table.copy()
             Storage.hashtables[filename] = merged
-            Storage._loaded_signatures[filename] = signature
+            Storage._loaded_signatures[filename] = CustomHashes._file_signature(paths)
 
     @staticmethod
     def read_custom_hashes(*filenames):
-        # Load only the custom layer before adding/editing user mappings.
+        # Load only the clean custom layer before adding/editing user mappings.
         for filename in filenames:
-            Storage.hashtables[filename] = CustomHashes._read_table(
-                CustomHashes.local_file(filename), filename
+            cdtb_table = CustomHashes._read_table(
+                CDTBHashes.local_file(filename), filename
             )
+            extracted_table = CustomHashes._read_table(
+                ExtractedHashes.local_file(filename), filename
+            )
+            custom_table, _ = CustomHashes._migrate_custom_table(
+                filename, cdtb_table, extracted_table
+            )
+            # Keep the legacy editing view aliased to the custom cache so
+            # callers that mutate Storage.hashtables after this read are saved
+            # only into the custom store by write_hashes().
+            Storage.custom_hashtables[filename] = custom_table
+            Storage.hashtables[filename] = custom_table
             Storage._loaded_signatures.pop(filename, None)
 
     @staticmethod
@@ -681,15 +753,10 @@ class CustomHashes:
         extracted_table = CustomHashes._read_table(
             ExtractedHashes.local_file(filename), filename
         )
-        custom_table = CustomHashes._read_table(local_file, filename)
+        custom_table, removed_pollution = CustomHashes._migrate_custom_table(
+            filename, cdtb_table, extracted_table
+        )
         blocked_hashes = set(cdtb_table) | set(extracted_table)
-
-        # Remove old merged rows left by versions that combined the stores.
-        polluted_custom = {key for key in custom_table if key in blocked_hashes}
-        custom_table = {
-            key: value for key, value in custom_table.items()
-            if key not in blocked_hashes
-        }
 
         added = updated = skipped_known = skipped_custom = 0
         for key, value in entries:
@@ -708,27 +775,17 @@ class CustomHashes:
                 custom_table[key] = value
                 updated += 1
 
-        if custom_table:
-            temporary_file = local_file + '.tmp'
-            with open(temporary_file, 'w', encoding='utf-8', newline='\n') as f:
-                f.writelines(
-                    f'{key} {value}\n'
-                    for key, value in sorted(
-                        custom_table.items(), key=lambda item: item[1]
-                    )
-                )
-            os.replace(temporary_file, local_file)
-        elif os.path.exists(local_file):
-            os.remove(local_file)
+        CustomHashes._write_table(local_file, custom_table)
 
         Storage._loaded_signatures.pop(filename, None)
+        Storage.custom_hashtables[filename] = custom_table.copy()
         Storage.hashtables[filename] = {}
         return {
             'added': added,
             'updated': updated,
             'skipped_known': skipped_known,
             'skipped_custom': skipped_custom,
-            'removed_pollution': len(polluted_custom),
+            'removed_pollution': removed_pollution,
             'path': os.path.abspath(local_file),
             'exists': os.path.isfile(local_file),
             'stored': len(custom_table),
@@ -736,17 +793,28 @@ class CustomHashes:
 
     @staticmethod
     def write_hashes(*filenames):
-        # Persist only the user-maintained custom layer.
+        # Persist the explicitly cached custom layer, never the merged lookup.
         os.makedirs(CustomHashes.local_dir, exist_ok=True)
         for filename in filenames:
             local_file = CustomHashes.local_file(filename)
-            with open(local_file, 'w', encoding='utf-8', newline='\n') as f:
-                f.writelines(
-                    f'{key} {value}\n'
-                    for key, value in sorted(
-                        Storage.hashtables[filename].items(), key=lambda item: item[1]
-                    )
-                )
+            custom_table = Storage.custom_hashtables.get(filename)
+            custom_table = (
+                CustomHashes._read_table(local_file, filename)
+                if custom_table is None else custom_table.copy()
+            )
+            cdtb_table = CustomHashes._read_table(
+                CDTBHashes.local_file(filename), filename
+            )
+            extracted_table = CustomHashes._read_table(
+                ExtractedHashes.local_file(filename), filename
+            )
+            blocked_hashes = set(cdtb_table) | set(extracted_table)
+            custom_table = {
+                key: value for key, value in custom_table.items()
+                if key not in blocked_hashes
+            }
+            CustomHashes._write_table(local_file, custom_table)
+            Storage.custom_hashtables[filename] = custom_table.copy()
             Storage._loaded_signatures.pop(filename, None)
 
     @staticmethod
@@ -765,6 +833,7 @@ class CustomHashes:
     def free_hashes(*filenames):
         for filename in filenames:
             Storage.hashtables[filename] = {}
+            Storage.custom_hashtables.pop(filename, None)
             Storage._loaded_signatures.pop(filename, None)
 
     @staticmethod
@@ -794,6 +863,7 @@ class CustomHashes:
                 os.remove(path)
             Storage._loaded_signatures.pop(filename, None)
             Storage.hashtables[filename] = {}
+            Storage.custom_hashtables.pop(filename, None)
         print('hash_helper: Finish: Clear Custom Hashes.')
 
 

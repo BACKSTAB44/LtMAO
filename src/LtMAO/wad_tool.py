@@ -11,6 +11,9 @@ def unpack(wad_file, raw_dir, hashtables, filter=None):
         chunk for chunk in wad.chunks if chunk.hash in filter
     ]
     hashed_files = {}
+    satellite_redirects = {}
+    satellite_redirect_errors = {}
+    os.makedirs(raw_dir, exist_ok=True)
 
     # Create the directory structure once before workers start. This preserves
     # file-vs-directory collision handling while avoiding a second WAD file pass.
@@ -32,10 +35,33 @@ def unpack(wad_file, raw_dir, hashtables, filter=None):
             worker_local.stream = stream
             with streams_lock:
                 opened_streams.append(stream)
-        chunk.read_data(stream)
-        return chunk
+        try:
+            chunk.read_data(stream)
+        except Exception as error:
+            if chunk.compression_type == pyRitoFile.wad.WADCompressionType.Satellite:
+                return chunk, str(error)
+            raise
+        return chunk, None
 
-    def write_chunk(chunk):
+    def write_chunk(result):
+        chunk, read_error = result
+        if chunk.compression_type == pyRitoFile.wad.WADCompressionType.Satellite:
+            if read_error is None:
+                satellite_redirects[chunk.hash] = chunk.redirect
+            else:
+                satellite_redirect_errors[chunk.hash] = read_error
+            chunk.free_data()
+            return
+
+        if read_error is not None:
+            raise RuntimeError(
+                f'wad_tool: Failed to read chunk {chunk.hash}: {read_error}'
+            )
+        if chunk.data is None:
+            raise ValueError(
+                f'wad_tool: Chunk {chunk.hash} produced no data and is not a redirect.'
+            )
+
         file_path = lepath.join(raw_dir, chunk.hash)
         if pyRitoFile.wad.WADHasher.is_hash(chunk.hash) and chunk.extension is not None:
             ext = f'.{chunk.extension}'
@@ -102,7 +128,17 @@ def unpack(wad_file, raw_dir, hashtables, filter=None):
     if hashed_files:
         with open(lepath.join(raw_dir, 'hashed_files.json'), 'w', encoding='utf-8') as f:
             json.dump(hashed_files, f, indent=4, ensure_ascii=False)
-    print(f'wad_tool: Finish: Unpack WAD: {wad_file} ({completed} chunks)')
+    if satellite_redirects:
+        with open(lepath.join(raw_dir, 'satellite_redirects.json'), 'w', encoding='utf-8') as f:
+            json.dump(satellite_redirects, f, indent=4, ensure_ascii=False)
+    if satellite_redirect_errors:
+        with open(lepath.join(raw_dir, 'satellite_redirect_errors.json'), 'w', encoding='utf-8') as f:
+            json.dump(satellite_redirect_errors, f, indent=4, ensure_ascii=False)
+    print(
+        f'wad_tool: Finish: Unpack WAD: {wad_file} ({completed} chunks, '
+        f'{len(satellite_redirects)} satellite redirects, '
+        f'{len(satellite_redirect_errors)} invalid redirects)'
+    )
 
 
 def pack(raw_dir, wad_file):
@@ -113,7 +149,11 @@ def pack(raw_dir, wad_file):
     for root, dirs, files in os.walk(raw_dir):
         for file in files:
             # skip hashed bins json
-            if file == 'hashed_files.json':
+            if file in (
+                'hashed_files.json',
+                'satellite_redirects.json',
+                'satellite_redirect_errors.json',
+            ):
                 continue
             file_path = lepath.join(root, file)
             chunk_datas.append(file_path)

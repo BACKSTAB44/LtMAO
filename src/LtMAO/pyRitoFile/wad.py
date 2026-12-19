@@ -124,10 +124,10 @@ class WADChunk:
         'id', 'hash', 'offset',
         'compressed_size', 'decompressed_size', 'compression_type',
         'duplicated', 'subchunk_start', 'subchunk_count',
-        'checksum', 'data', 'extension'
+        'checksum', 'data', 'extension', 'redirect'
     )
 
-    def __init__(self, id=None, hash=None, offset=None, compressed_size=None, decompressed_size=None, compression_type=None, duplicated=None, subchunk_start=None, subchunk_count=None, checksum=None, data=None, extension=None):
+    def __init__(self, id=None, hash=None, offset=None, compressed_size=None, decompressed_size=None, compression_type=None, duplicated=None, subchunk_start=None, subchunk_count=None, checksum=None, data=None, extension=None, redirect=None):
         self.id = id
         self.hash = hash
         self.offset = offset
@@ -140,6 +140,7 @@ class WADChunk:
         self.checksum = checksum
         self.data = data
         self.extension = extension
+        self.redirect = redirect
 
     def __json__(self):
         return {key: getattr(self, key) for key in self.__slots__ if key != 'data'}
@@ -163,25 +164,36 @@ class WADChunk:
         self.data = None
 
     def read_data(self, bs):
-        # read data and decompress
+        # Read the chunk payload. Satellite entries are file redirects rather
+        # than compressed assets: u32 byte length followed by a UTF-8 path.
         bs.seek(self.offset)
         raw = bs.read(self.compressed_size)
+        self.redirect = None
         if self.compression_type == WADCompressionType.Raw:
             self.data = raw
         elif self.compression_type == WADCompressionType.Gzip:
             self.data = gzip.decompress(raw)
         elif self.compression_type == WADCompressionType.Satellite:
-            # Satellite is not supported
+            if len(raw) < 4:
+                raise ValueError('Truncated WAD Satellite redirect header.')
+            redirect_length = int.from_bytes(raw[:4], 'little')
+            redirect_end = 4 + redirect_length
+            if redirect_length == 0 or redirect_end > len(raw):
+                raise ValueError('Invalid WAD Satellite redirect length.')
+            try:
+                self.redirect = raw[4:redirect_end].rstrip(bytes([0])).decode('utf-8')
+            except UnicodeDecodeError as error:
+                raise ValueError('WAD Satellite redirect path is not valid UTF-8.') from error
+            if not self.redirect:
+                raise ValueError('WAD Satellite redirect path is empty.')
             self.data = None
         elif self.compression_type == WADCompressionType.Zstd:
             self.data = pyzstd.decompress(raw)
         elif self.compression_type == WADCompressionType.ZstdChunked:
-            if raw[:4] == b'\x28\xb5\x2f\xfd':
+            if raw[:4] == bytes.fromhex('28 b5 2f fd'):
                 self.data = pyzstd.decompress(raw)
             else:
                 self.data = raw
-        # Guess the extension only when decompression produced bytes.
-        # Satellite chunks are unsupported and intentionally have data=None.
         if self.extension is None and self.data is not None:
             self.extension = WADExtensioner.guess_extension(self.data)
 

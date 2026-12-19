@@ -554,7 +554,7 @@ class BIN:
             entry_types = bs.read_u32(entry_count)
             entry_offset = bs.tell()
 
-            def read_entries(legacy):
+            def read_entries(legacy, recover_errors=False):
                 bs.seek(entry_offset)
                 bs.legacy_read = legacy
                 self.entries = [BINEntry() for _ in range(entry_count)]
@@ -562,75 +562,114 @@ class BIN:
                     entry.type = BINHasher.hash_to_hex(entry_types[entry_id])
                     object_size, = bs.read_u32()
                     record_start = bs.tell() - 4
+                    record_end = record_start + 4 + object_size
                     object_body = bs.read(object_size)
                     if len(object_body) != object_size:
                         raise ValueError('Truncated BIN object record.')
                     record = object_size.to_bytes(4, 'little') + object_body
 
+                    def skip_entry():
+                        # A declared object boundary lets extraction continue
+                        # without trusting the malformed property's contents.
+                        entry.hash = (
+                            BINHasher.hash_to_hex(int.from_bytes(object_body[:4], 'little'))
+                            if len(object_body) >= 4 else None
+                        )
+                        entry.data = []
+                        bs.wide_hash_offsets = set()
+                        bs.seek(record_end)
+
                     try:
+                        if object_size < 6:
+                            raise ValueError('BIN object is smaller than its header.')
                         if legacy:
                             wide_offsets = set()
                         else:
                             wide_offsets = resolve_object_hash_widths(record)
+
+                        bs.wide_hash_offsets = {
+                            record_start + offset for offset in wide_offsets
+                        }
+                        bs.seek(record_start + 4)
+                        entry.hash = BINHasher.hash_to_hex(bs.read_u32()[0])
+                        field_count, = bs.read_u16()
+                        entry.data = [
+                            BINReader.read_field(bs) for _ in range(field_count)
+                        ]
+                        if bs.tell() != record_end:
+                            raise ValueError(
+                                'BIN object parser did not consume its declared size.'
+                            )
                     except AmbiguousHashWidthError:
                         if not skip_ambiguous_entries:
                             raise
-                        # Hash extraction can still use the remaining objects
-                        # in this BIN. Keep the entry identity, skip only this
-                        # object's fields, and resume at its declared boundary.
-                        entry.hash = BINHasher.hash_to_hex(
-                            int.from_bytes(object_body[:4], 'little')
-                        )
-                        entry.data = []
-                        bs.wide_hash_offsets = set()
-                        bs.seek(record_start + 4 + object_size)
-                        continue
-
-                    bs.wide_hash_offsets = {record_start + offset for offset in wide_offsets}
-
-                    bs.seek(record_start + 4)
-                    entry.hash = BINHasher.hash_to_hex(bs.read_u32()[0])
-                    field_count, = bs.read_u16()
-                    entry.data = [BINReader.read_field(bs) for _ in range(field_count)]
-                    if bs.tell() != record_start + 4 + object_size:
-                        raise ValueError('BIN object parser did not consume its declared size.')
+                        skip_entry()
+                    except Exception:
+                        if not recover_errors:
+                            raise
+                        skip_entry()
 
             try:
                 read_entries(False)
             except AmbiguousHashWidthError:
-                # Do not reinterpret a genuinely ambiguous current-format BIN as legacy.
-                raise
+                # Never reinterpret an ambiguous current-format object as legacy.
+                if not skip_ambiguous_entries:
+                    raise
+                read_entries(False, recover_errors=True)
             except ValueError:
-                # The legacy property-kind numbering predates WadChunkLink and cannot
-                # contain 8-byte Hash values. Retry it with all Hash values kept narrow.
-                read_entries(True)
-            # patches
+                # The legacy property-kind numbering predates WadChunkLink and
+                # cannot contain 8-byte Hash values. Try it before salvage.
+                try:
+                    read_entries(True)
+                except Exception:
+                    if not skip_ambiguous_entries:
+                        raise
+                    read_entries(True, recover_errors=True)
+            except Exception:
+                if not skip_ambiguous_entries:
+                    raise
+                read_entries(False, recover_errors=True)
+
+            # Patch records are not needed by hash harvesting. Preserve strict
+            # behavior for normal callers, but do not let one malformed patch
+            # discard otherwise recoverable entry hashes.
             if self.is_patch and self.version >= 3:
-                patch_count, = bs.read_u32()
-                self.patches = [BINPatch() for i in range(patch_count)]
-                for patch in self.patches:
-                    patch.hash = BINHasher.hash_to_hex(bs.read_u32()[0])
-                    patch_size, = bs.read_u32()
-                    payload_start = bs.tell()
-                    payload_end = payload_start + patch_size
-                    if payload_end > bs.end():
-                        raise ValueError('Truncated PTCH record.')
-                    patch.type = BINType.fix(bs, bs.read_u8()[0])
-                    patch.path, = bs.read_s_sized16(encoding='utf-8')
-                    value_start = bs.tell()
-                    value_size = payload_end - value_start
-                    if value_size < 0:
-                        raise ValueError('Invalid PTCH record size.')
-                    value_bytes = bs.read(value_size)
-                    if bs.legacy_read:
-                        wide_offsets = set()
-                    else:
-                        wide_offsets = resolve_value_hash_widths(value_bytes, patch.type.value)
-                    bs.wide_hash_offsets = {value_start + offset for offset in wide_offsets}
-                    bs.seek(value_start)
-                    patch.data = BINReader.read_value(bs, patch.type)
-                    if bs.tell() != payload_end:
-                        raise ValueError('PTCH value parser did not consume its declared size.')
+                try:
+                    patch_count, = bs.read_u32()
+                    self.patches = [BINPatch() for i in range(patch_count)]
+                    for patch in self.patches:
+                        patch.hash = BINHasher.hash_to_hex(bs.read_u32()[0])
+                        patch_size, = bs.read_u32()
+                        payload_start = bs.tell()
+                        payload_end = payload_start + patch_size
+                        if payload_end > bs.end():
+                            raise ValueError('Truncated PTCH record.')
+                        patch.type = BINType.fix(bs, bs.read_u8()[0])
+                        patch.path, = bs.read_s_sized16(encoding='utf-8')
+                        value_start = bs.tell()
+                        value_size = payload_end - value_start
+                        if value_size < 0:
+                            raise ValueError('Invalid PTCH record size.')
+                        value_bytes = bs.read(value_size)
+                        if bs.legacy_read:
+                            wide_offsets = set()
+                        else:
+                            wide_offsets = resolve_value_hash_widths(
+                                value_bytes, patch.type.value
+                            )
+                        bs.wide_hash_offsets = {
+                            value_start + offset for offset in wide_offsets
+                        }
+                        bs.seek(value_start)
+                        patch.data = BINReader.read_value(bs, patch.type)
+                        if bs.tell() != payload_end:
+                            raise ValueError(
+                                'PTCH value parser did not consume its declared size.'
+                            )
+                except Exception:
+                    if not skip_ambiguous_entries:
+                        raise
+                    self.patches = []
 
             return self
         

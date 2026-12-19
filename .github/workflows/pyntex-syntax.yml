@@ -28,6 +28,9 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Install WAD hash/decompression dependencies
+        run: python -m pip install xxhash pyzstd
+
       - name: Compile modified Python modules
         run: |
           python -m py_compile \

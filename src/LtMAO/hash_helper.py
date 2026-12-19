@@ -383,18 +383,64 @@ class ExtractedHashes:
                         stream.close()
                     except Exception:
                         pass
-        # Direct asset inputs can be parsed without going through WAD decoding.
+        # WAD archives use the parallel chunk path above. For extracted WAD
+        # directories/folder selections, parse direct BIN/SKN/SKL files in
+        # bounded batches instead of processing every file serially.
+        direct_assets = []
         for file_path in file_paths:
             lower_path = file_path.lower()
             if lower_path.endswith('.wad.client'):
                 extract_wad(file_path)
-            elif lower_path.endswith('.skn'):
-                extract_skn(file_path)
-            elif lower_path.endswith('.skl'):
-                extract_skl(file_path)
-            elif lower_path.endswith('.bin'):
-                extract_bin(file_path)
+            elif lower_path.endswith(('.bin', '.skn', '.skl')):
+                direct_assets.append(file_path)
 
+        def process_direct_batch(batch):
+            target = new_tables()
+            for file_path in batch:
+                lower_path = file_path.lower()
+                if lower_path.endswith('.bin'):
+                    extract_bin(file_path, target=target)
+                elif lower_path.endswith('.skn'):
+                    extract_skn(file_path, target=target)
+                elif lower_path.endswith('.skl'):
+                    extract_skl(file_path, target=target)
+            return target
+
+        if len(direct_assets) == 1:
+            extracted = process_direct_batch(direct_assets)
+            for filename, entries in extracted.items():
+                hashtables[filename].update(entries)
+        elif direct_assets:
+            workers = max(1, min(8, os.cpu_count() or 1, (len(direct_assets) + 7) // 8))
+            batch_size = 8
+            batch_count = (len(direct_assets) + batch_size - 1) // batch_size
+            batch_iterator = (
+                direct_assets[index:index + batch_size]
+                for index in range(0, len(direct_assets), batch_size)
+            )
+            pending = set()
+            max_pending = workers * 2
+
+            with ThreadPoolExecutor(
+                max_workers=workers,
+                thread_name_prefix='hash-files'
+            ) as pool:
+                for _ in range(min(max_pending, batch_count)):
+                    try:
+                        pending.add(pool.submit(process_direct_batch, next(batch_iterator)))
+                    except StopIteration:
+                        break
+
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        extracted = future.result()
+                        for filename, entries in extracted.items():
+                            hashtables[filename].update(entries)
+                        try:
+                            pending.add(pool.submit(process_direct_batch, next(batch_iterator)))
+                        except StopIteration:
+                            pass
         # Persist only newly discovered mappings. Keep older unique extracted
         # mappings, but do not duplicate anything already supplied by CDTB/custom.
         for filename, hashtable in hashtables.items():

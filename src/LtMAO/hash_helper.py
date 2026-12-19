@@ -306,27 +306,35 @@ class ExtractedHashes:
         for filename, hashtable in hashtables.items():
             local_file = ExtractedHashes.local_file(filename)
             sep = get_hash_separator(filename)
-            # read existed extracted hashes
-            if os.path.exists(local_file):
-                with open(local_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        line = line.rstrip('\r\n')
-                        if len(line) <= sep:
-                            continue
-                        key, value = line[:sep], line[sep + 1:]
-                        if key and value:
-                            hashtable[key] = value
-            # Write one mapping per line. Skip any malformed/empty entries
-            # left by older extracted-hash files.
+            # Merge prior extracted mappings, then remove hashes already
+            # provided by CDTB or the user's custom store.
+            existing_extracted = CustomHashes._read_table(local_file, filename)
+            hashtable.update(existing_extracted)
+            cdtb_table = CustomHashes._read_table(
+                CDTBHashes.local_file(filename), filename
+            )
+            custom_table = CustomHashes._read_table(
+                CustomHashes.local_file(filename), filename
+            )
+            blocked_hashes = set(cdtb_table) | set(custom_table)
+            before_filter = len(hashtable)
+            hashtable = {
+                key: value for key, value in hashtable.items()
+                if key and value and key not in blocked_hashes
+            }
+            skipped_known = before_filter - len(hashtable)
+            os.makedirs(os.path.dirname(local_file), exist_ok=True)
             with open(local_file, 'w', encoding='utf-8', newline='\n') as f:
                 f.writelines(
                     f'{key} {value}\n'
                     for key, value in sorted(
                         hashtable.items(), key=lambda item: item[1]
                     )
-                    if key and value
                 )
-            print(f'hash_helper: Finish: Extract: {local_file}')
+            print(
+                f'hash_helper: Finish: Extract: {local_file}: '
+                f'{len(hashtable)} stored, {skipped_known} already in CDTB/custom.'
+            )
             Storage._loaded_signatures.pop(filename, None)
 
 
@@ -392,6 +400,70 @@ class CustomHashes:
             Storage._loaded_signatures.pop(filename, None)
 
     @staticmethod
+    @staticmethod
+    def add_hashes(filename, entries):
+        """Add only unique user-owned hashes to the custom store."""
+        os.makedirs(CustomHashes.local_dir, exist_ok=True)
+        local_file = CustomHashes.local_file(filename)
+        cdtb_table = CustomHashes._read_table(
+            CDTBHashes.local_file(filename), filename
+        )
+        extracted_table = CustomHashes._read_table(
+            ExtractedHashes.local_file(filename), filename
+        )
+        custom_table = CustomHashes._read_table(local_file, filename)
+        blocked_hashes = set(cdtb_table) | set(extracted_table)
+
+        # Remove old merged rows left by versions that combined the stores.
+        polluted_custom = {key for key in custom_table if key in blocked_hashes}
+        custom_table = {
+            key: value for key, value in custom_table.items()
+            if key not in blocked_hashes
+        }
+
+        added = updated = skipped_known = skipped_custom = 0
+        for key, value in entries:
+            if not key or not value:
+                continue
+            if key in blocked_hashes:
+                skipped_known += 1
+                continue
+            previous = custom_table.get(key)
+            if previous is None:
+                custom_table[key] = value
+                added += 1
+            elif previous == value:
+                skipped_custom += 1
+            else:
+                custom_table[key] = value
+                updated += 1
+
+        if custom_table:
+            temporary_file = local_file + '.tmp'
+            with open(temporary_file, 'w', encoding='utf-8', newline='\n') as f:
+                f.writelines(
+                    f'{key} {value}\n'
+                    for key, value in sorted(
+                        custom_table.items(), key=lambda item: item[1]
+                    )
+                )
+            os.replace(temporary_file, local_file)
+        elif os.path.exists(local_file):
+            os.remove(local_file)
+
+        Storage._loaded_signatures.pop(filename, None)
+        Storage.hashtables[filename] = {}
+        return {
+            'added': added,
+            'updated': updated,
+            'skipped_known': skipped_known,
+            'skipped_custom': skipped_custom,
+            'removed_pollution': len(polluted_custom),
+            'path': os.path.abspath(local_file),
+            'exists': os.path.isfile(local_file),
+            'stored': len(custom_table),
+        }
+
     def write_hashes(*filenames):
         # Persist only the user-maintained custom layer.
         os.makedirs(CustomHashes.local_dir, exist_ok=True)

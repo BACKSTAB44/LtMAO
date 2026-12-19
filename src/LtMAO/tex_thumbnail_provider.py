@@ -6,6 +6,7 @@ import platform
 import subprocess
 import sys
 import urllib.request
+import uuid
 from pathlib import Path
 
 
@@ -46,6 +47,13 @@ def _install_directory():
 
 
 def _target_dll():
+    # Keep each release in its own directory. Explorer/DllHost may keep an older
+    # DLL loaded for a long time, so never overwrite a DLL that may be in use.
+    return _install_directory() / VERSION / DLL_NAME
+
+
+def _legacy_target_dll():
+    # Previous LtMAO builds installed directly in INSTALL_SUBDIR.
     return _install_directory() / DLL_NAME
 
 
@@ -109,16 +117,11 @@ def _verify_sha256(path, expected=EXPECTED_SHA256):
     return actual
 
 
-def is_enabled():
-    """Return True only when the pinned DLL is present and registered for this user."""
+def _registered_dll_path():
     if os.name != "nt":
-        return False
+        return None
 
     try:
-        dll_path = _target_dll()
-        if not dll_path.is_file() or _file_sha256(dll_path).lower() != EXPECTED_SHA256:
-            return False
-
         import winreg
 
         with winreg.OpenKey(
@@ -126,10 +129,40 @@ def is_enabled():
             REGISTRY_CLSID_KEY + r"\InprocServer32",
         ) as key:
             registered_path, _ = winreg.QueryValueEx(key, "")
+        return Path(str(registered_path).strip('"'))
+    except (OSError, ValueError):
+        return None
 
-        return os.path.normcase(os.path.abspath(registered_path)) == os.path.normcase(
-            os.path.abspath(dll_path)
-        )
+
+def _is_inside_install_directory(path):
+    try:
+        root = os.path.normcase(os.path.abspath(_install_directory()))
+        candidate = os.path.normcase(os.path.abspath(path))
+        return os.path.commonpath((root, candidate)) == root
+    except (OSError, ValueError):
+        return False
+
+
+def _same_path(first, second):
+    return os.path.normcase(os.path.abspath(first)) == os.path.normcase(
+        os.path.abspath(second)
+    )
+
+
+def is_enabled():
+    """Return True only when our verified DLL is registered for this user."""
+    if os.name != "nt":
+        return False
+
+    try:
+        registered_path = _registered_dll_path()
+        if (
+            registered_path is None
+            or not _is_inside_install_directory(registered_path)
+            or not registered_path.is_file()
+        ):
+            return False
+        return _file_sha256(registered_path).lower() == EXPECTED_SHA256
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -138,10 +171,16 @@ def enable():
     """Download the pinned release, verify it, and register it per-user."""
     _require_supported_windows()
 
+    # Avoid downloading or replacing anything when the correct provider is
+    # already enabled. This also makes repeated clicks safe.
+    if is_enabled():
+        return f"TexThumbnailProvider {VERSION} is already enabled."
+
     install_dir = _install_directory()
     install_dir.mkdir(parents=True, exist_ok=True)
-    dll_path = install_dir / DLL_NAME
-    temporary_path = install_dir / (DLL_NAME + ".download")
+    temporary_path = install_dir / (
+        f".{DLL_NAME}.{uuid.uuid4().hex}.download"
+    )
 
     request = urllib.request.Request(
         DOWNLOAD_URL,
@@ -159,17 +198,65 @@ def enable():
 
         _verify_sha256(temporary_path)
 
-        # Remove the previous registration before replacing an older DLL.
+        # Prefer the clean version-specific path. If a damaged copy already
+        # exists there, use a fresh unique directory instead of overwriting it.
+        version_directory = install_dir / VERSION
+        version_directory.mkdir(parents=True, exist_ok=True)
+        dll_path = version_directory / DLL_NAME
+
         if dll_path.is_file():
             try:
-                _run_regsvr32(True, dll_path)
-            except RuntimeError:
-                # If a previous DLL is damaged or no longer loadable, remove only
-                # this provider's per-user registrations before replacing it.
-                _remove_registry_entries_without_dll()
+                existing_is_valid = _file_sha256(dll_path).lower() == EXPECTED_SHA256
+            except OSError:
+                existing_is_valid = False
 
-        os.replace(temporary_path, dll_path)
-        _run_regsvr32(False, dll_path)
+            if existing_is_valid:
+                temporary_path.unlink()
+            else:
+                version_directory = install_dir / (
+                    f"{VERSION}-{uuid.uuid4().hex[:8]}"
+                )
+                version_directory.mkdir(parents=True, exist_ok=False)
+                dll_path = version_directory / DLL_NAME
+                os.replace(temporary_path, dll_path)
+        else:
+            # Destination does not exist, so this never replaces a DLL that
+            # Explorer may have loaded from an earlier installation.
+            os.replace(temporary_path, dll_path)
+
+        previous_path = _registered_dll_path()
+        if previous_path is not None and not _same_path(previous_path, dll_path):
+            if _is_inside_install_directory(previous_path) and previous_path.is_file():
+                try:
+                    _run_regsvr32(True, previous_path)
+                except RuntimeError:
+                    _remove_registry_entries_without_dll()
+            else:
+                _remove_registry_entries_without_dll()
+        else:
+            # Clean up the fixed-path registration used by older LtMAO builds.
+            legacy_path = _legacy_target_dll()
+            if legacy_path.is_file() and not _same_path(legacy_path, dll_path):
+                try:
+                    _run_regsvr32(True, legacy_path)
+                except RuntimeError:
+                    _remove_registry_entries_without_dll()
+
+        try:
+            _run_regsvr32(False, dll_path)
+        except Exception:
+            # Restore a previous managed handler when registration of the new
+            # DLL fails, rather than leaving the user with no working handler.
+            if (
+                previous_path is not None
+                and _is_inside_install_directory(previous_path)
+                and previous_path.is_file()
+            ):
+                try:
+                    _run_regsvr32(False, previous_path)
+                except RuntimeError:
+                    _remove_registry_entries_without_dll()
+            raise
 
         if not is_enabled():
             raise RuntimeError(
@@ -256,27 +343,60 @@ def _remove_registry_entries_without_dll():
 
 
 def disable():
-    """Unregister the provider and remove its per-user DLL."""
+    """Unregister the provider and remove its installed per-user DLL."""
     _require_supported_windows()
 
-    dll_path = _target_dll()
-    if dll_path.is_file():
-        # Use the provider's COM uninstaller first. Fall back to its known
-        # per-user keys if the DLL is present but cannot be loaded.
+    install_dir = _install_directory()
+    registered_path = _registered_dll_path()
+    paths_to_remove = []
+
+    if (
+        registered_path is not None
+        and _is_inside_install_directory(registered_path)
+    ):
+        paths_to_remove.append(registered_path)
+    else:
+        # Cover both the current layout and the pre-versioned LtMAO layout.
+        for candidate in (_target_dll(), _legacy_target_dll()):
+            if candidate.is_file():
+                paths_to_remove.append(candidate)
+
+    unregister_path = paths_to_remove[0] if paths_to_remove else None
+    if unregister_path is not None and unregister_path.is_file():
         try:
-            _run_regsvr32(True, dll_path)
+            _run_regsvr32(True, unregister_path)
         except RuntimeError:
             _remove_registry_entries_without_dll()
-        dll_path.unlink()
     else:
         _remove_registry_entries_without_dll()
 
-    try:
-        dll_path.parent.rmdir()
-    except OSError:
-        pass
+    locked_paths = []
+    for candidate in paths_to_remove:
+        try:
+            candidate.unlink(missing_ok=True)
+        except PermissionError:
+            # Windows may still have the module loaded in a thumbnail host.
+            locked_paths.append(candidate)
+
+        try:
+            candidate.parent.rmdir()
+        except OSError:
+            pass
 
     if is_enabled():
         raise RuntimeError("TexThumbnailProvider is still registered after disabling.")
+
+    try:
+        install_dir.rmdir()
+    except OSError:
+        pass
+
+    if locked_paths:
+        return (
+            "TexThumbnailProvider has been disabled and unregistered. Windows "
+            "still has the DLL loaded, so its file could not be deleted yet: "
+            + ", ".join(str(path) for path in locked_paths)
+            + ". It can be removed after Explorer releases it."
+        )
 
     return "TexThumbnailProvider has been disabled and its installed DLL removed."

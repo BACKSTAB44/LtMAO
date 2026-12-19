@@ -840,7 +840,7 @@ def build_hash_helper(widget: QWidget):
 
     layout2 = QHBoxLayout()
     button = QToolButton()
-    button.setText('❌ Reset Custom hash to CDTB hash')
+    button.setText('❌ Clear Custom hashes')
     button.clicked.connect(lambda event: hash_helper.CustomHashes.reset_custom_hashes(*hash_helper.ALL_HASHES))
     layout2.addWidget(button)
     button = QToolButton()
@@ -910,7 +910,7 @@ def build_hash_helper(widget: QWidget):
         raw_count = len(raws)
         if raw_count > 0:
             filename = f'hashes.bin{binhash_name.lower()}.txt'
-            hash_helper.CustomHashes.read_hashes(filename)
+            hash_helper.CustomHashes.read_custom_hashes(filename)
             for i in range(len(raws)):
                 hash_helper.Storage.hashtables[filename][hashes[i]] = raws[i]
             hash_helper.CustomHashes.write_hashes(filename)

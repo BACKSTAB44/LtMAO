@@ -1,2 +1,1 @@
-@echo off
 start "" "%~dp0cpy\pythonw.exe" "%~dp0src\gui.py"

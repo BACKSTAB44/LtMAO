@@ -35,6 +35,25 @@ class _BytesViewReader:
         self._position = end
         return result
 
+    def read_view(self, size=-1):
+        """Return a view over the next bytes without materializing a copy."""
+        self._check_open()
+        start = self._position
+        if start >= len(self._view):
+            return self._view[0:0]
+        end = len(self._view) if size is None or size < 0 else min(
+            len(self._view), start + size
+        )
+        self._position = end
+        return self._view[start:end]
+
+    def unpack(self, compiled):
+        """Unpack directly from the backing buffer without allocating bytes."""
+        self._check_open()
+        result = compiled.unpack_from(self._view, self._position)
+        self._position += compiled.size
+        return result
+
     def seek(self, offset, whence=0):
         self._check_open()
         if whence == 0:
@@ -122,62 +141,80 @@ class BytesStream:
     # read
 
     def read_fmt(self, fmt, fmt_size):
-        return _get_struct(fmt).unpack(self.stream.read(fmt_size))
+        compiled = _get_struct(fmt)
+        if fmt_size == compiled.size:
+            unpacker = getattr(self.stream, 'unpack', None)
+            if unpacker is not None:
+                return unpacker(compiled)
+        return compiled.unpack(self.stream.read(fmt_size))
 
     def read(self, length):
         return self.stream.read(length)
 
+    def read_view(self, length):
+        reader = getattr(self.stream, 'read_view', None)
+        if reader is not None:
+            return reader(length)
+        return memoryview(self.stream.read(length))
+
+    def _unpack(self, fmt):
+        compiled = _get_struct(fmt)
+        unpacker = getattr(self.stream, 'unpack', None)
+        if unpacker is not None:
+            return unpacker(compiled)
+        return compiled.unpack(self.stream.read(compiled.size))
+
     def read_b(self, count=1):
-        return _get_struct(f'<{count}?').unpack(self.stream.read(count))
+        return self._unpack(f'<{count}?')
 
     def read_i8(self, count=1):
-        return _get_struct(f'<{count}b').unpack(self.stream.read(count))
+        return self._unpack(f'<{count}b')
 
     def read_u8(self, count=1):
-        return _get_struct(f'<{count}B').unpack(self.stream.read(count))
+        return self._unpack(f'<{count}B')
 
     def read_i16(self, count=1):
-        return _get_struct(f'<{count}h').unpack(self.stream.read(count*2))
+        return self._unpack(f'<{count}h')
 
     def read_u16(self, count=1):
-        return _get_struct(f'<{count}H').unpack(self.stream.read(count*2))
+        return self._unpack(f'<{count}H')
 
     def read_i32(self, count=1):
-        return _get_struct(f'<{count}i').unpack(self.stream.read(count*4))
+        return self._unpack(f'<{count}i')
 
     def read_u32(self, count=1):
-        return _get_struct(f'<{count}I').unpack(self.stream.read(count*4))
+        return self._unpack(f'<{count}I')
 
     def read_i64(self, count=1):
-        return _get_struct(f'<{count}q').unpack(self.stream.read(count*8))
+        return self._unpack(f'<{count}q')
 
     def read_u64(self, count=1):
-        return _get_struct(f'<{count}Q').unpack(self.stream.read(count*8))
+        return self._unpack(f'<{count}Q')
 
     def read_f32(self, count=1):
-        return _get_struct(f'<{count}f').unpack(self.stream.read(count*4))
+        return self._unpack(f'<{count}f')
 
     def read_f64(self, count=1):
         return _get_struct(f'<{count}d').unpack(self.stream.read(count*8))
 
     def read_vec2(self, count=1):
-        floats = _get_struct(f'<{count*2}f').unpack(self.stream.read(count*8))
+        floats = self._unpack(f'<{count*2}f')
         return [Vector(floats[i], floats[i+1]) for i in range(0, len(floats), 2)]
 
     def read_vec3(self, count=1):
-        floats = _get_struct(f'<{count*3}f').unpack(self.stream.read(count*12))
+        floats = self._unpack(f'<{count*3}f')
         return [Vector(floats[i], floats[i+1], floats[i+2]) for i in range(0, len(floats), 3)]
 
     def read_vec4(self, count=1):
-        floats = _get_struct(f'<{count*4}f').unpack(self.stream.read(count*16))
+        floats = self._unpack(f'<{count*4}f')
         return [Vector(floats[i], floats[i+1], floats[i+2], floats[i+3]) for i in range(0, len(floats), 4)]
 
     def read_quat(self, count=1):
-        floats = _get_struct(f'<{count*4}f').unpack(self.stream.read(count*16))
+        floats = self._unpack(f'<{count*4}f')
         return [Quaternion(floats[i], floats[i+1], floats[i+2], floats[i+3]) for i in range(0, len(floats), 4)]
 
     def read_mtx4(self):
-        return Matrix4(*_get_struct('16f').unpack(self.stream.read(64))),
+        return Matrix4(*self._unpack('16f')),
         
     def read_s(self, length, encoding='ascii'):
         return self.stream.read(length).decode(encoding),
@@ -186,10 +223,10 @@ class BytesStream:
         return bytes(b for b in self.stream.read(length) if b != 0).decode(encoding),
 
     def read_s_sized16(self, encoding='ascii'):
-        return self.stream.read(_get_struct('H').unpack(self.stream.read(2))[0]).decode(encoding),
+        return self.stream.read(self._unpack('H')[0]).decode(encoding),
 
     def read_s_sized32(self, encoding='ascii'):
-        return self.stream.read(_get_struct('I').unpack(self.stream.read(4))[0]).decode(encoding),
+        return self.stream.read(self._unpack('I')[0]).decode(encoding),
 
     def read_c_until0(self):
         s = ''

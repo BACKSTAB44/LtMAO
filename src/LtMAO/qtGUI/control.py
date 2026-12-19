@@ -23,10 +23,10 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel, QPixmap, QMovie, QShortcut, QKeySequence
-from PySide6.QtCore import Qt, QObject, Signal, QTimer
+from PySide6.QtCore import Qt, QObject, Signal
 
 
-import os, os.path, time
+import os, os.path
 from threading import Thread
 
 from . import helper
@@ -1978,51 +1978,17 @@ def build_winLT(widget: QWidget):
 
     layout2.addWidget(treewidget)
     layout.addLayout(layout2, stretch=1)
-    # Relay completion from the UAC-elevated helper back into the GUI log.
-    def watch_elevated_context_result(status_file):
-        if not status_file:
-            return
-
-        timers = getattr(qtwidgets, 'winlt_status_timers', [])
-        timer = QTimer(widget)
-        timer.setInterval(250)
-        started = time.monotonic()
-
-        def finish_timer():
-            timer.stop()
-            if timer in timers:
-                timers.remove(timer)
-            timer.deleteLater()
-
-        def check_result():
-            if os.path.isfile(status_file):
-                try:
-                    with open(status_file, 'r', encoding='utf-8') as source:
-                        message = source.read().strip()
-                    os.remove(status_file)
-                except Exception as error:
-                    message = f'winLT: Error: Could not read Explorer context result: {error}'
-                finish_timer()
-                if message:
-                    print(message)
-            elif time.monotonic() - started > 120:
-                finish_timer()
-                print('winLT: Error: Timed out waiting for the elevated Explorer-context operation.')
-
-        timer.timeout.connect(check_result)
-        timers.append(timer)
-        qtwidgets.winlt_status_timers = timers
-        timer.start()
-
     def set_explorer_contexts():
-        winLT.Context.pending_status_file = None
-        winLT.Context.request_create_contexts(qtwidgets.theme_paths['appicon'])
-        watch_elevated_context_result(winLT.Context.pending_status_file)
+        try:
+            winLT.Context.create_contexts(qtwidgets.theme_paths['appicon'])
+        except Exception as error:
+            print(f'winLT: Error: Could not set Explorer context menus: {error}')
 
     def remove_explorer_contexts():
-        winLT.Context.pending_status_file = None
-        winLT.Context.request_remove_contexts()
-        watch_elevated_context_result(winLT.Context.pending_status_file)
+        try:
+            winLT.Context.remove_contexts()
+        except Exception as error:
+            print(f'winLT: Error: Could not remove Explorer context menus: {error}')
 
     # buttons
     layout2 = QHBoxLayout()

@@ -183,11 +183,20 @@ jobs:
           from PySide6.QtGui import QIcon, QPixmap
           from PySide6.QtSvg import QSvgRenderer
           from PySide6.QtWidgets import QApplication, QMainWindow, QSystemTrayIcon, QWidget
+          from PIL import Image, ImageDraw
+          import pythoncom
+          import win32com.client
           import qdarktheme
           from LtMAO.qtGUI import load_theme_pixmap
 
           app = QApplication([])
           qdarktheme.setup_theme("dark", corner_shape="sharp")
+
+          # Pillow's optional FreeType extension is deliberately excluded.
+          # Actual LtMAO uses Pillow for texture I/O and UV line drawing.
+          uv_test = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+          ImageDraw.Draw(uv_test).line((0, 0, 31, 31), fill=(255, 255, 255, 255))
+          assert uv_test.getpixel((16, 16))[3] == 255
 
           icon_path = "res/themes/raora/appicon.ico"
           icon = QIcon(icon_path)

@@ -45,8 +45,15 @@ def start_hash_sync():
     def sync_hashes():
         try:
             from LtMAO import hash_helper
+
+            # The GUI and this worker start concurrently. Once this import
+            # returns, hash_helper is fully initialized and its public flush
+            # function is guaranteed to exist. If the GUI logger is not ready
+            # yet, the buffered messages remain queued for log.link_main_window.
+            hash_helper.flush_startup_log()
             hash_helper.init()
             hash_helper.CDTBHashes.sync_all()
+            hash_helper.flush_startup_log()
         except Exception:
             log_file = os.path.join(ROOT_DIR, 'pref', 'hash_sync_error.log')
             try:

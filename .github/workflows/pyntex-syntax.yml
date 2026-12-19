@@ -182,7 +182,7 @@ jobs:
           @'
           from PySide6.QtGui import QIcon, QPixmap
           from PySide6.QtSvg import QSvgRenderer
-          from PySide6.QtWidgets import QApplication, QMainWindow, QSystemTrayIcon, QWidget
+          from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit, QStatusBar, QSystemTrayIcon, QWidget
           from PIL import Image, ImageDraw
           import pythoncom
           import win32com.client
@@ -212,7 +212,27 @@ jobs:
           tray = QSystemTrayIcon()
           tray.setIcon(icon)
           QWidget()
-          print("Qt ICO/WebP loading, window icon, tray icon, and theme runtime OK.")
+
+          # Reproduce the startup race: sys.modules already contains a module
+          # object, but its public flush function has not been defined yet.
+          import sys
+          import types
+          from LtMAO.qtGUI import log
+
+          module_name = "LtMAO.hash_helper"
+          original_module = sys.modules.get(module_name)
+          previous_stdout, previous_stderr = sys.stdout, sys.stderr
+          sys.modules[module_name] = types.ModuleType(module_name)
+          try:
+              log.link_main_window(QPlainTextEdit(), QStatusBar())
+          finally:
+              sys.stdout, sys.stderr = previous_stdout, previous_stderr
+              if original_module is None:
+                  sys.modules.pop(module_name, None)
+              else:
+                  sys.modules[module_name] = original_module
+
+          print("Qt ICO/WebP, Pillow UV drawing, COM, and partial-import startup logging OK.")
           '@ | & ".\cpy\python.exe" -
           if ($LASTEXITCODE -ne 0) { throw "Qt runtime verification failed." }
 

@@ -26,11 +26,14 @@ class _BytesViewReader:
 
     def read(self, size=-1):
         self._check_open()
+        start = self._position
+        if start >= len(self._view):
+            return b''
         if size is None or size < 0:
             end = len(self._view)
         else:
-            end = min(len(self._view), self._position + size)
-        result = self._view[self._position:end].tobytes()
+            end = min(len(self._view), start + size)
+        result = self._view[start:end].tobytes()
         self._position = end
         return result
 

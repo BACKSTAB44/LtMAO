@@ -305,7 +305,6 @@ class ExtractedHashes:
         # write out hashes txt
         for filename, hashtable in hashtables.items():
             local_file = ExtractedHashes.local_file(filename)
-            sep = get_hash_separator(filename)
             # Merge prior extracted mappings, then remove hashes already
             # provided by CDTB or the user's custom store.
             existing_extracted = CustomHashes._read_table(local_file, filename)
@@ -400,7 +399,6 @@ class CustomHashes:
             Storage._loaded_signatures.pop(filename, None)
 
     @staticmethod
-    @staticmethod
     def add_hashes(filename, entries):
         """Add only unique user-owned hashes to the custom store."""
         os.makedirs(CustomHashes.local_dir, exist_ok=True)
@@ -464,6 +462,7 @@ class CustomHashes:
             'stored': len(custom_table),
         }
 
+    @staticmethod
     def write_hashes(*filenames):
         # Persist only the user-maintained custom layer.
         os.makedirs(CustomHashes.local_dir, exist_ok=True)

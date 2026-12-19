@@ -91,7 +91,7 @@ class StartupRegressionTests(unittest.TestCase):
         self.assertEqual(hash_helper._extract_worker_count(1), 1)
         self.assertEqual(hash_helper._extract_worker_count(0), 0)
 
-    def test_theme_import_is_unconditional(self):
+    def test_theme_color_is_cached_after_first_launch(self):
         import ast
 
         source_path = SRC / 'LtMAO' / 'qtGUI' / '__init__.py'
@@ -106,7 +106,17 @@ class StartupRegressionTests(unittest.TestCase):
             and any(alias.name == 'colorthief' for alias in node.names)
         ]
         self.assertEqual(len(imports), 1)
-        self.assertIn(imports[0], init_theme.body)
+        cache_miss_branch = next(
+            node for node in init_theme.body
+            if isinstance(node, ast.If) and imports[0] in node.orelse
+        )
+        self.assertIn(imports[0], cache_miss_branch.orelse)
+        self.assertTrue(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == 'set'
+            for node in ast.walk(cache_miss_branch)
+        ))
 
 
     def test_elevated_explorer_success_is_written_to_status_file(self):

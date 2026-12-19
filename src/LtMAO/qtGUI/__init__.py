@@ -491,7 +491,6 @@ def build_main_window(window: QMainWindow):
     #window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) this fuck up f3d for some reason
     window.setContentsMargins(0, 0, 0, 0)
     window.setStyleSheet(qtwidgets.window_stylesheet)
-    build_grips(window)
     # Decode and attach the current theme background before showing the
     # window. The splash remains visible throughout this short operation.
     background_pixmap = load_theme_pixmap(qtwidgets.theme_paths['background'])
@@ -507,6 +506,8 @@ def build_main_window(window: QMainWindow):
     build_main_layout(background_widget, layout)
     background_widget.setLayout(layout)
     window.setCentralWidget(background_widget)
+    # Create grips after the central widget so their hitboxes stay on top.
+    build_grips(window)
 
     # events
     def changeEvent(event):

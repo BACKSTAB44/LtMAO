@@ -95,12 +95,12 @@ class WADHasher:
     
     @staticmethod
     def raw_to_hex(raw):
-        return f'{xxh64(raw.lower().encode('utf-8')).intdigest():016x}'
+        return f'{xxh64(raw.lower().encode("utf-8")).intdigest():016x}'
 
     @staticmethod
     def normalized_path_to_hex(path):
         """Hash a path already normalized to lowercase by the caller."""
-        return f'{xxh64(path.encode('utf-8')).intdigest():016x}'
+        return f'{xxh64(path.encode("utf-8")).intdigest():016x}'
 
     @staticmethod
     def hash_to_hex(hash):
@@ -117,11 +117,11 @@ class WADHasher:
 
     @staticmethod
     def raw_or_hex_to_hash(raw_or_hex):
-        if len(raw_or_hex) != 16: return xxh64(raw_or_hex.lower().encode('utf-8')).intdigest()
+        if len(raw_or_hex) != 16: return xxh64(raw_or_hex.lower().encode("utf-8")).intdigest()
         try:
             return int(raw_or_hex, 16)
         except:
-            return xxh64(raw_or_hex.lower().encode('utf-8')).intdigest()
+            return xxh64(raw_or_hex.lower().encode("utf-8")).intdigest()
         
 
 class WADCompressionType(Enum):

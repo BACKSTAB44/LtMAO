@@ -32,7 +32,7 @@ def _require_supported_windows():
         or os.environ.get("PROCESSOR_ARCHITECTURE")
         or platform.machine()
     ).lower()
-    if architecture not in {"amd64", "x86_64", "arm64"}:
+    if architecture not in {"amd64", "x86_64"}:
         raise RuntimeError(
             "TexThumbnailProvider v1.1.0 requires 64-bit Windows (x64)."
         )
@@ -164,8 +164,9 @@ def enable():
             try:
                 _run_regsvr32(True, dll_path)
             except RuntimeError:
-                # A stale or not-yet-registered copy may have no COM registration.
-                pass
+                # If a previous DLL is damaged or no longer loadable, remove only
+                # this provider's per-user registrations before replacing it.
+                _remove_registry_entries_without_dll()
 
         os.replace(temporary_path, dll_path)
         _run_regsvr32(False, dll_path)
@@ -210,20 +211,65 @@ def _delete_registry_tree(root, subkey):
         pass
 
 
+def _remove_registry_entries_without_dll():
+    """Remove only the HKCU handler keys owned by this provider."""
+    import winreg
+
+    shell_extension = r"ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"
+    classes_key = r"Software\Classes"
+
+    # CLSID belongs exclusively to TexThumbnailProvider.
+    _delete_registry_tree(winreg.HKEY_CURRENT_USER, REGISTRY_CLSID_KEY)
+
+    def delete_ours(key_path):
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                key_path,
+                0,
+                winreg.KEY_READ,
+            ) as key:
+                value, _ = winreg.QueryValueEx(key, "")
+            if str(value).strip("{}").lower() == CLSID.strip("{}").lower():
+                _delete_registry_tree(winreg.HKEY_CURRENT_USER, key_path)
+        except OSError:
+            pass
+
+    delete_ours(classes_key + r"\.tex\" + shell_extension)
+    delete_ours(classes_key + r"\SystemFileAssociations\.tex\" + shell_extension)
+
+    # The upstream DLL also installs under the .tex ProgID to override
+    # other thumbnail handlers. Resolve it the same way the DLL does:
+    # per-user registration first, then machine registration.
+    prog_id = None
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, classes_key + r"\.tex") as key:
+                prog_id, _ = winreg.QueryValueEx(key, "")
+            if prog_id:
+                break
+        except OSError:
+            continue
+
+    if prog_id and str(prog_id).strip("{}").lower() != CLSID.strip("{}").lower():
+        delete_ours(classes_key + "\\" + str(prog_id) + "\\" + shell_extension)
+
+
 def disable():
     """Unregister the provider and remove its per-user DLL."""
     _require_supported_windows()
 
     dll_path = _target_dll()
     if dll_path.is_file():
-        # Call DllUnregisterServer before deleting the binary. This removes
-        # the .tex handler registrations created by DllRegisterServer.
-        _run_regsvr32(True, dll_path)
+        # Use the provider's COM uninstaller first. Fall back to its known
+        # per-user keys if the DLL is present but cannot be loaded.
+        try:
+            _run_regsvr32(True, dll_path)
+        except RuntimeError:
+            _remove_registry_entries_without_dll()
         dll_path.unlink()
     else:
-        import winreg
-
-        _delete_registry_tree(winreg.HKEY_CURRENT_USER, REGISTRY_CLSID_KEY)
+        _remove_registry_entries_without_dll()
 
     try:
         dll_path.parent.rmdir()

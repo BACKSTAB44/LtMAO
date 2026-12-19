@@ -872,7 +872,8 @@ def build_hash_helper(widget: QWidget):
             if dirpath != '':
                 for root, dirs, files in os.walk(dirpath):
                     for file in files:
-                        final_paths.append(lepath.join(root, file))
+                        if file.lower().endswith(('.bin', '.skn', '.skl', '.wad.client')):
+                            final_paths.append(lepath.join(root, file))
         final_path_count = len(final_paths)
         if  final_path_count > 0:
             def extract_thrd():
@@ -998,8 +999,11 @@ def build_hash_helper(widget: QWidget):
         files = [] 
         for path in paths:
             if os.path.isdir(path):
-                files += lepath.walk(path, lambda f: True)
-            else:
+                files.extend(
+                    file for file in lepath.walk(path, lambda f: True)
+                    if file.lower().endswith(('.bin', '.skn', '.skl', '.wad.client'))
+                )
+            elif path.lower().endswith(('.bin', '.skn', '.skl', '.wad.client')):
                 files.append(path)
         def extract_thrd():
             hash_helper.ExtractedHashes.extract(*files)

@@ -64,12 +64,19 @@ class BINHasher:
         # Ordinary BIN identifiers and HASH property values remain restricted
         # to 32-bit name lookup. FILE values are 64-bit WAD hashes and may be
         # resolved against the 16-digit hashes.game/hash.lcu tables.
-        if isinstance(hex, str) and (
-            len(hex) == 8 or (allow_wide and len(hex) == 16)
-        ):
-            for table_name in reversed(BINHasher.HASHTABLE_NAMES):
-                if table_name in hashtables and hex in hashtables[table_name]:
-                    return hashtables[table_name][hex]
+        if isinstance(hex, str):
+            if len(hex) == 8:
+                table_names = reversed(BINHasher.HASHTABLE_NAMES[:4])
+            elif allow_wide and len(hex) == 16:
+                table_names = reversed(BINHasher.HASHTABLE_NAMES[4:])
+            else:
+                return hex
+            for table_name in table_names:
+                table = hashtables.get(table_name)
+                if table is not None:
+                    value = table.get(hex)
+                    if value is not None:
+                        return value
         return hex
     
     @staticmethod

@@ -1,0 +1,63 @@
+name: Build native BIN-to-PY converter
+
+on:
+  push:
+    branches:
+      - bintopy
+    paths:
+      - ".github/workflows/build-ritoshark-bin2py.yml"
+      - "res/tools/ritoshark-bin2py/Cargo.toml"
+      - "res/tools/ritoshark-bin2py/src/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run native converter regression tests
+        run: cargo test --manifest-path res/tools/ritoshark-bin2py/Cargo.toml
+
+      - name: Build optimized Windows executable
+        run: cargo build --release --manifest-path res/tools/ritoshark-bin2py/Cargo.toml
+
+      - name: Copy executable into LtMAO
+        shell: pwsh
+        run: |
+          Copy-Item "res/tools/ritoshark-bin2py/target/release/ltmao-ritoshark-bin2py.exe" "res/tools/ritoshark-bin2py.exe" -Force
+
+      - name: Commit executable and dependency lockfile
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # The branch may advance while Cargo is compiling. Rebase the generated
+          # files onto its latest head instead of pushing from the event's stale SHA.
+          git fetch origin bintopy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout -B bintopy origin/bintopy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          git add -- "res/tools/ritoshark-bin2py.exe" "res/tools/ritoshark-bin2py/Cargo.lock"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --quiet
+          $diffExit = $LASTEXITCODE
+          if ($diffExit -eq 1) {
+            git commit -m "Build native RitoShark BIN-to-PY helper"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push origin HEAD:bintopy
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($diffExit -ne 0) {
+            exit $diffExit
+          } else {
+            Write-Host "Native BIN-to-PY executable is already up to date."
+          }

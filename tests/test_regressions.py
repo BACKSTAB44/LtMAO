@@ -62,6 +62,35 @@ class StartupRegressionTests(unittest.TestCase):
         ]
         self.assertTrue(calls, 'Changelog result should be sent through the Qt signal bridge')
 
+    def test_parser_package_uses_lazy_exports(self):
+        import ast
+
+        source_path = SRC / 'LtMAO' / 'pyRitoFile' / '__init__.py'
+        tree = ast.parse(source_path.read_text(encoding='utf-8'))
+        eager_parser_imports = [
+            node for node in tree.body
+            if isinstance(node, ast.ImportFrom)
+            and node.module not in ('importlib',)
+        ]
+        self.assertEqual(eager_parser_imports, [])
+        self.assertTrue(any(
+            isinstance(node, ast.FunctionDef) and node.name == '__getattr__'
+            for node in tree.body
+        ))
+
+    def test_extractor_worker_budget_leaves_cpu_capacity_available(self):
+        from unittest.mock import patch
+        from LtMAO import hash_helper
+
+        with patch.object(hash_helper.os, 'cpu_count', return_value=8):
+            self.assertEqual(hash_helper._extract_worker_count(20), 3)
+        with patch.object(hash_helper.os, 'cpu_count', return_value=4):
+            self.assertEqual(hash_helper._extract_worker_count(20), 2)
+        with patch.object(hash_helper.os, 'cpu_count', return_value=2):
+            self.assertEqual(hash_helper._extract_worker_count(20), 1)
+        self.assertEqual(hash_helper._extract_worker_count(1), 1)
+        self.assertEqual(hash_helper._extract_worker_count(0), 0)
+
     def test_theme_import_is_unconditional(self):
         import ast
 

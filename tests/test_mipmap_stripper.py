@@ -12,7 +12,7 @@ from LtMAO import mipmap_stripper
 
 def make_tex(width, height, format_code, levels, resource_type=0, unknown1=7, flag=1):
     header = bytearray(12)
-    header[:4] = b"TEX\\0"
+    header[:4] = b"TEX" + bytes([0])
     struct.pack_into("<HH", header, 4, width, height)
     header[8] = unknown1
     header[9] = format_code
@@ -31,10 +31,10 @@ def tex_level_sizes(width, height, format_code):
     ]
 
 
-def make_dds(width, height, fourcc=b"DXT1", mip_count=2, caps2=0, depth=0,
+def make_dds(width, height, fourcc=bytes(4), mip_count=2, caps2=0, depth=0,
              flags=0x00021007, rgb_bit_count=0, payload=None):
     header = bytearray(128)
-    header[:4] = b"DDS "
+    header[:4] = b"TEX" + bytes([0])
     struct.pack_into("<I", header, 4, 124)
     struct.pack_into("<I", header, 0x08, flags)
     struct.pack_into("<I", header, 0x0C, height)
@@ -74,7 +74,7 @@ class DdsStripTests(unittest.TestCase):
     def test_uncompressed_uses_declared_row_pitch(self):
         payload = b"P" * (12 * 3) + b"MIPS"
         original = make_dds(
-            3, 3, fourcc=b"\\0\\0\\0\\0", mip_count=2,
+            3, 3, fourcc=bytes(4), mip_count=2,
             flags=0x0002100F, rgb_bit_count=24, payload=payload,
         )
         header = bytearray(original[:128])
@@ -212,7 +212,7 @@ class FileAndFolderTests(unittest.TestCase):
     def test_invalid_file_is_reported_without_overwriting(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "bad.tex"
-            original = b"TEX\\0" + b"bad data"
+            original = b"TEX" + bytes([0]) + b"bad data"
             path.write_bytes(original)
             report = mipmap_stripper.strip_path(path)
             self.assertEqual(len(report["errors"]), 0)

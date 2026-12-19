@@ -20,7 +20,7 @@ DDSCAPS_MIPMAP = 0x00400000
 DDSCAPS2_CUBEMAP = 0x00000200
 DDSCAPS2_VOLUME = 0x00200000
 
-TEX_MAGIC = b"TEX\\0"
+TEX_MAGIC = b"TEX" + bytes([0])
 TEX_HEADER_SIZE = 12
 
 # FourCC values supported by the original MipMap-Stripper format handling.
@@ -54,7 +54,7 @@ def _dds_base_level_size(width, height, fourcc, rgb_bit_count, flags, pitch):
         return blocks_w * blocks_h * block_bytes
 
     # Only treat a texture as uncompressed when the FourCC is actually empty.
-    if fourcc != b"\\0\\0\\0\\0":
+    if fourcc != bytes(4):
         return None
     if rgb_bit_count <= 0 or rgb_bit_count % 8:
         return None

@@ -45,6 +45,12 @@ def link_main_window(logbox, statusbar):
     sys.stdout = writer
     sys.stderr = writer
 
+    # Hash sync starts before Qt, so replay its in-memory startup messages now
+    # that stdout is connected to the GUI log. No startup log file is needed.
+    hash_helper = sys.modules.get('LtMAO.hash_helper')
+    if hash_helper is not None:
+        hash_helper.flush_startup_log()
+
 def link_splash(label):
     class SplashLogBridge(QObject):
         message_signal = Signal(str)

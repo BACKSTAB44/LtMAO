@@ -201,6 +201,7 @@ class ExtractedHashes:
         persistence_elapsed = 0.0
         wad_count = 0
         wad_candidate_count = 0
+        raw_scan_fallback_count = 0
 
         wad_hash = pyRitoFile.wad.WADHasher.raw_to_hex
         start_game_path = (
@@ -320,113 +321,143 @@ class ExtractedHashes:
 
             binentries = target['hashes.binentries.txt']
 
-            def read_u16(offset):
-                if offset < 0 or offset + 2 > len(data):
-                    return None
-                return int.from_bytes(data[offset:offset + 2], 'little')
+            def recover_raw_mappings():
+                # This scan is intentionally a fallback. A successful full parse
+                # already extracts BIN links and VFX/material entry names, so
+                # scanning every BIN a second time only wastes CPU and memory.
+                nonlocal raw_scan_fallback_count
+                raw_scan_fallback_count += 1
 
-            def read_u32(offset):
-                if offset < 0 or offset + 4 > len(data):
-                    return None
-                return int.from_bytes(data[offset:offset + 4], 'little')
+                def read_u16(offset):
+                    if offset < 0 or offset + 2 > len(data):
+                        return None
+                    return int.from_bytes(data[offset:offset + 2], 'little')
 
-            # Extract BIN links and top-level entry mappings without recursively
-            # parsing nested containers. Field signatures are (u32 hash, u8 type).
-            try:
-                offset = 16 if data[:4] == b'PTCH' else 4
-                if data[offset - 4:offset] != b'PROP':
-                    raise ValueError('Not a PROP/PTCH BIN')
-                version = read_u32(offset)
-                offset += 4
-                if version not in (1, 2, 3):
-                    raise ValueError('Unsupported BIN version')
+                def read_u32(offset):
+                    if offset < 0 or offset + 4 > len(data):
+                        return None
+                    return int.from_bytes(data[offset:offset + 4], 'little')
 
-                if version >= 2:
-                    link_count = read_u32(offset)
+                # Extract links and top-level VFX/StaticMaterialDef names from
+                # their raw records when the full parser cannot recover them.
+                try:
+                    offset = 16 if data[:4] == b'PTCH' else 4
+                    if data[offset - 4:offset] != b'PROP':
+                        raise ValueError('Not a PROP/PTCH BIN')
+                    version = read_u32(offset)
                     offset += 4
-                    if link_count is None or link_count > (len(data) - offset) // 2:
-                        raise ValueError('Invalid BIN link count')
-                    for _ in range(link_count):
-                        link_length = read_u16(offset)
-                        offset += 2
-                        if link_length is None or offset + link_length > len(data):
-                            raise ValueError('Invalid BIN link')
-                        try:
-                            link = data[offset:offset + link_length].decode('utf-8')
-                            extract_file_value(link, pyRitoFile.bin.BINType.STRING)
-                        except Exception:
-                            pass
-                        offset += link_length
+                    if version not in (1, 2, 3):
+                        raise ValueError('Unsupported BIN version')
 
-                entry_count = read_u32(offset)
-                offset += 4
-                if entry_count is None or entry_count > (len(data) - offset) // 4:
-                    raise ValueError('Invalid BIN entry count')
-                entry_types = [read_u32(offset + index * 4) for index in range(entry_count)]
-                offset += entry_count * 4
+                    if version >= 2:
+                        link_count = read_u32(offset)
+                        offset += 4
+                        if link_count is None or link_count > (len(data) - offset) // 2:
+                            raise ValueError('Invalid BIN link count')
+                        for _ in range(link_count):
+                            link_length = read_u16(offset)
+                            offset += 2
+                            if link_length is None or offset + link_length > len(data):
+                                raise ValueError('Invalid BIN link')
+                            try:
+                                link = data[offset:offset + link_length].decode('utf-8')
+                                extract_file_value(link, pyRitoFile.bin.BINType.STRING)
+                            except Exception:
+                                pass
+                            offset += link_length
 
-                vfx_type = int(bin_hashes['VfxSystemDefinitionData'], 16)
-                static_material_type = int(bin_hashes['StaticMaterialDef'], 16)
-                particle_path_hash = int(bin_hashes['particlePath'], 16).to_bytes(4, 'little')
-                name_hash = int(bin_hashes['name'], 16).to_bytes(4, 'little')
-
-                for entry_type in entry_types:
-                    object_size = read_u32(offset)
+                    entry_count = read_u32(offset)
                     offset += 4
-                    if object_size is None:
-                        break
-                    body_start = offset
-                    body_end = body_start + object_size
-                    if body_end > len(data) or object_size < 6:
-                        break
+                    if entry_count is None or entry_count > (len(data) - offset) // 4:
+                        raise ValueError('Invalid BIN entry count')
+                    entry_types = [
+                        read_u32(offset + index * 4)
+                        for index in range(entry_count)
+                    ]
+                    offset += entry_count * 4
 
-                    if entry_type in (vfx_type, static_material_type):
-                        entry_hash = f'{read_u32(body_start):08x}'
-                        field_hash = particle_path_hash if entry_type == vfx_type else name_hash
-                        field_offset = data.find(field_hash, body_start + 6, body_end - 6)
-                        while field_offset >= 0:
-                            if data[field_offset + 4] == pyRitoFile.bin.BINType.STRING.value:
-                                value_length = read_u16(field_offset + 5)
-                                value_start = field_offset + 7
-                                if value_length is not None and value_start + value_length <= body_end:
-                                    try:
-                                        value = data[value_start:value_start + value_length].decode('utf-8')
-                                    except UnicodeDecodeError:
-                                        value = ''
-                                    if value:
-                                        if entry_type == vfx_type:
-                                            binentries[entry_hash] = value
-                                        else:
-                                            is_wide_hash = (
-                                                pyRitoFile.bin.BINHasher.is_hash(value)
-                                                and len(value) == 16
-                                            )
-                                            if not is_wide_hash:
+                    vfx_type = int(bin_hashes['VfxSystemDefinitionData'], 16)
+                    static_material_type = int(bin_hashes['StaticMaterialDef'], 16)
+                    particle_path_hash = int(bin_hashes['particlePath'], 16).to_bytes(4, 'little')
+                    name_hash = int(bin_hashes['name'], 16).to_bytes(4, 'little')
+
+                    for entry_type in entry_types:
+                        object_size = read_u32(offset)
+                        offset += 4
+                        if object_size is None:
+                            break
+                        body_start = offset
+                        body_end = body_start + object_size
+                        if body_end > len(data) or object_size < 6:
+                            break
+
+                        if entry_type in (vfx_type, static_material_type):
+                            entry_hash = f'{read_u32(body_start):08x}'
+                            field_hash = (
+                                particle_path_hash if entry_type == vfx_type
+                                else name_hash
+                            )
+                            field_offset = data.find(
+                                field_hash, body_start + 6, body_end - 6
+                            )
+                            while field_offset >= 0:
+                                if data[field_offset + 4] == pyRitoFile.bin.BINType.STRING.value:
+                                    value_length = read_u16(field_offset + 5)
+                                    value_start = field_offset + 7
+                                    if (
+                                        value_length is not None
+                                        and value_start + value_length <= body_end
+                                    ):
+                                        try:
+                                            value = data[
+                                                value_start:value_start + value_length
+                                            ].decode('utf-8')
+                                        except UnicodeDecodeError:
+                                            value = ''
+                                        if value:
+                                            if entry_type == vfx_type:
                                                 binentries[entry_hash] = value
-                                        break
-                            field_offset = data.find(field_hash, field_offset + 1, body_end - 6)
+                                            else:
+                                                is_wide_hash = (
+                                                    pyRitoFile.bin.BINHasher.is_hash(value)
+                                                    and len(value) == 16
+                                                )
+                                                if not is_wide_hash:
+                                                    binentries[entry_hash] = value
+                                            break
+                                field_offset = data.find(
+                                    field_hash, field_offset + 1, body_end - 6
+                                )
 
-                    offset = body_end
-            except Exception:
-                # The normal parser below remains the authoritative fallback
-                # for non-standard headers and file layouts.
-                pass
+                        offset = body_end
+                except Exception:
+                    # Keep every mapping recovered before the malformed region.
+                    pass
 
             try:
                 bin_file = pyRitoFile.bin.BIN().read(
                     data, True, skip_ambiguous_entries=True
                 )
             except Exception:
+                recover_raw_mappings()
                 return
 
             # A single malformed field should not prevent extraction from
-            # other entries in this BIN.
+            # other entries in this BIN. The raw scanner is only needed if a
+            # relevant top-level record was skipped or lacked its key field.
+            needs_raw_recovery = False
             for entry in bin_file.entries or []:
+                relevant_entry = entry.type in (
+                    bin_hashes['VfxSystemDefinitionData'],
+                    bin_hashes['StaticMaterialDef'],
+                )
+                mapping_found = False
                 try:
                     if entry.type == bin_hashes['VfxSystemDefinitionData']:
                         for field in entry.data or []:
                             if field.hash == bin_hashes['particlePath']:
                                 binentries[entry.hash] = field.data
+                                mapping_found = True
                                 break
                     elif entry.type == bin_hashes['StaticMaterialDef']:
                         for field in entry.data or []:
@@ -439,9 +470,13 @@ class ExtractedHashes:
                                 )
                                 if material_name is not None and not is_wide_hash:
                                     binentries[entry.hash] = material_name
+                                mapping_found = True
                                 break
                 except Exception:
                     pass
+
+                if relevant_entry and not mapping_found:
+                    needs_raw_recovery = True
 
                 for field in entry.data or []:
                     try:
@@ -454,6 +489,9 @@ class ExtractedHashes:
                     extract_file_value(link, pyRitoFile.bin.BINType.STRING)
                 except Exception:
                     pass
+
+            if needs_raw_recovery:
+                recover_raw_mappings()
 
         def extract_wad(path):
             nonlocal wad_candidate_count
@@ -664,7 +702,8 @@ class ExtractedHashes:
         print(
             f'hash_helper: Finish: Extract: {len(file_paths)} input(s), '
             f'{wad_count} WAD(s), {wad_candidate_count} candidate WAD chunks, '
-            f'{len(direct_assets)} direct assets; '
+            f'{len(direct_assets)} direct assets, '
+            f'{raw_scan_fallback_count} BIN recovery scans; '
             f'WAD {wad_elapsed:.2f}s, direct {direct_elapsed:.2f}s, '
             f'save {persistence_elapsed:.2f}s, total {total_elapsed:.2f}s.'
         )

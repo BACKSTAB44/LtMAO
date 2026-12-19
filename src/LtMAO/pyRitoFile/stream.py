@@ -1,14 +1,12 @@
 from io import BytesIO, StringIO
 from struct import Struct
 from functools import lru_cache
+from .structs import Vector, Quaternion, Matrix4
 
 
 @lru_cache(maxsize=128)
 def _get_struct(fmt):
     return Struct(fmt)
-
-
-from .structs import Vector, Quaternion, Matrix4
 
 class _BytesViewReader:
     """Small read/seek adapter over an existing buffer without copying it."""

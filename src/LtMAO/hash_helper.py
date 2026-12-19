@@ -224,7 +224,7 @@ class ExtractedHashes:
         raw_scan_fallback_count = 0
         raw_scan_fallback_lock = threading.Lock()
 
-        wad_hash = pyRitoFile.wad.WADHasher.raw_to_hex
+        wad_hash = pyRitoFile.wad.WADHasher.normalized_path_to_hex
         start_game_path = (
             'assets/',
             'clientstates/',

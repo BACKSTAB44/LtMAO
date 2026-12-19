@@ -125,7 +125,7 @@ def is_enabled():
             winreg.HKEY_CURRENT_USER,
             REGISTRY_CLSID_KEY + r"\InprocServer32",
         ) as key:
-            registered_path, _ = winreg.QueryValueEx(key, None)
+            registered_path, _ = winreg.QueryValueEx(key, "")
 
         return os.path.normcase(os.path.abspath(registered_path)) == os.path.normcase(
             os.path.abspath(dll_path)
@@ -235,8 +235,8 @@ def _remove_registry_entries_without_dll():
         except OSError:
             pass
 
-    delete_ours(classes_key + r"\.tex\" + shell_extension)
-    delete_ours(classes_key + r"\SystemFileAssociations\.tex\" + shell_extension)
+    delete_ours(classes_key + "\\.tex\\" + shell_extension)
+    delete_ours(classes_key + "\\SystemFileAssociations\\.tex\\" + shell_extension)
 
     # The upstream DLL also installs under the .tex ProgID to override
     # other thumbnail handlers. Resolve it the same way the DLL does:
@@ -244,7 +244,7 @@ def _remove_registry_entries_without_dll():
     prog_id = None
     for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try:
-            with winreg.OpenKey(root, classes_key + r"\.tex") as key:
+            with winreg.OpenKey(root, classes_key + "\\.tex") as key:
                 prog_id, _ = winreg.QueryValueEx(key, "")
             if prog_id:
                 break

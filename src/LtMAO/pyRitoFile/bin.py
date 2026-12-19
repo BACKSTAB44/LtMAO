@@ -173,7 +173,7 @@ class BINReader:
         # The resolver records absolute stream offsets for 8-byte Hash payloads.
         # Class hashes, property hashes and LINK values remain 32-bit.
         offset = bs.tell()
-        if offset in getattr(bs, 'wide_hash_offsets', set()):
+        if offset in getattr(bs, 'wide_hash_offsets', ()):
             return BINHasher.hash_to_hex(bs.read_u64()[0], width=8)
         return BINHasher.hash_to_hex(bs.read_u32()[0])
 
@@ -563,7 +563,7 @@ class BIN:
                     object_size, = bs.read_u32()
                     record_start = bs.tell() - 4
                     record_end = record_start + 4 + object_size
-                    object_body = bs.read(object_size)
+                    object_body = bs.read_view(object_size)
                     if len(object_body) != object_size:
                         raise ValueError('Truncated BIN object record.')
                     def skip_entry():

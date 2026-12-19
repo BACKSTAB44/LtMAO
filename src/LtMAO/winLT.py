@@ -405,12 +405,17 @@ class Context:
                         verb_key, 'Icon', 0, winreg.REG_SZ, icon_file
                     )
 
+                command_value = command_info['value']
+                if shell_id != 'Directory':
+                    # File associations receive the selected file (%1);
+                    # Directory verbs receive the selected folder (%V).
+                    command_value = command_value.replace('"%V"', '"%1"')
+
                 with winreg.CreateKeyEx(
                     hkcu, f'{verb_key_path}\\command', 0, winreg.KEY_WRITE
                 ) as command_key:
                     winreg.SetValue(
-                        command_key, None, winreg.REG_SZ,
-                        command_info['value']
+                        command_key, None, winreg.REG_SZ, command_value
                     )
 
         Context._notify_shell()

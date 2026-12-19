@@ -331,13 +331,14 @@ class ExtractedHashes:
                 # future scheduling and temporary-dictionary overhead on large WADs.
                 target = new_tables()
                 for chunk in batch:
-                    chunk.read_data(stream)
-                    if chunk.extension == 'bin':
-                        extract_bin(chunk.data, raw=True, target=target)
-                    elif chunk.extension == 'skn':
-                        extract_skn(chunk.data, raw=True, target=target)
-                    elif chunk.extension == 'skl':
-                        extract_skl(chunk.data, raw=True, target=target)
+                    try:
+                        chunk.read_data(stream)
+                        if chunk.extension == 'bin':
+                            extract_bin(chunk.data, raw=True, target=target)
+                        elif chunk.extension == 'skn':
+                            extract_skn(chunk.data, raw=True, target=target)
+                        elif chunk.extension == 'skl':
+                            extract_skl(chunk.data, raw=True, target=target)
                 except Exception:
                     # Continue with other assets if one chunk is unsupported.
                     pass
@@ -361,29 +362,28 @@ class ExtractedHashes:
                 )
                 pending = set()
 
-                try:
-                    with ThreadPoolExecutor(
-                        max_workers=workers,
-                        thread_name_prefix='hash-extract'
-                    ) as pool:
-                        for _ in range(min(max_pending, batch_count)):
+                with ThreadPoolExecutor(
+                    max_workers=workers,
+                    thread_name_prefix='hash-extract'
+                ) as pool:
+                    for _ in range(min(max_pending, batch_count)):
+                        try:
+                            pending.add(pool.submit(process_batch, next(batch_iterator)))
+                        except StopIteration:
+                            break
+
+                    while pending:
+                        done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                        for future in done:
+                            extracted = future.result()
+                            for filename, entries in extracted.items():
+                                hashtables[filename].update(entries)
                             try:
                                 pending.add(pool.submit(process_batch, next(batch_iterator)))
                             except StopIteration:
-                                break
+                                pass
 
-                        while pending:
-                            done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                            for future in done:
-                                extracted = future.result()
-                                for filename, entries in extracted.items():
-                                    hashtables[filename].update(entries)
-                                try:
-                                    pending.add(pool.submit(process_batch, next(batch_iterator)))
-                                except StopIteration:
-                                    pass
-
-            finally:
+        finally:
                 for stream in opened_streams:
                     try:
                         stream.close()

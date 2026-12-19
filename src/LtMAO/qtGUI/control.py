@@ -31,9 +31,7 @@ from threading import Thread
 
 from . import helper
 from .. import (
-    setting, 
-    hash_helper, 
-    pyRitoFile, 
+    setting,
     lepath,
 )
 
@@ -90,6 +88,7 @@ all = [
 ]
 
 def build_hash_helper(widget: QWidget):
+    from .. import hash_helper, pyRitoFile
 
     layout = QVBoxLayout()
 
@@ -331,7 +330,7 @@ def build_hash_helper(widget: QWidget):
     helper.link_dnd_cmd(widget, dnd_cmd)
 
 def build_mask_viewer(widget: QWidget):
-    from .. import mask_viewer
+    from .. import hash_helper, mask_viewer, pyRitoFile
     layout = QVBoxLayout()
     
     # browse layout
@@ -755,7 +754,7 @@ def build_bumpath(widget: QWidget):
     helper.link_dnd_cmd(widget, dnd_cmd)
     
 def build_wad_tool(widget: QWidget):
-    from .. import wad_tool
+    from .. import hash_helper, pyRitoFile, wad_tool
     layout = QVBoxLayout()
 
     qtwidgets.text_wad_paths = []

@@ -182,7 +182,7 @@ jobs:
           @'
           from PySide6.QtGui import QIcon, QPixmap, QImage, QPalette
           from PySide6.QtSvg import QSvgRenderer
-          from PySide6.QtWidgets import QApplication, QMainWindow, QLabel, QPlainTextEdit, QStatusBar, QSystemTrayIcon, QWidget, QGroupBox, QHBoxLayout, QToolButton
+          from PySide6.QtWidgets import QApplication, QMainWindow, QLabel, QPlainTextEdit, QStatusBar, QSystemTrayIcon, QWidget, QHBoxLayout, QToolButton
           from PIL import Image, ImageDraw
           import pythoncom
           import win32com.client
@@ -204,22 +204,40 @@ jobs:
           control = sys.modules["LtMAO.qtGUI.control"]
 
           # The thumbnail provider must stay lazy and live on the WinLT page.
+          qtGUI.before_splash()
+          assert "QCheckBox#winLTContextCheckBox:hover" in qtGUI.qtwidgets.window_stylesheet
+
           texsmart_page = QWidget()
           control.build_texsmart(texsmart_page)
           assert not any(
-              "thumbnail" in group.title().lower()
-              for group in texsmart_page.findChildren(QGroupBox)
+              button.text() in {"Enable TEX Thumbnails", "Disable TEX Thumbnails"}
+              for button in texsmart_page.findChildren(QToolButton)
           )
           assert "LtMAO.tex_thumbnail_provider" not in sys.modules
 
           winlt_page = QWidget()
           control.build_winLT(winlt_page)
-          thumbnail_groups = [
-              group for group in winlt_page.findChildren(QGroupBox)
-              if "TEX thumbnail provider" in group.title()
+          winlt_buttons = {
+              button.text() for button in winlt_page.findChildren(QToolButton)
+          }
+          assert "Enable TEX Thumbnails" in winlt_buttons
+          assert "Disable TEX Thumbnails" in winlt_buttons
+          assert "TEX thumbnails: Enabled" in [
+              label.text() for label in winlt_page.findChildren(QLabel)
+          ] or "TEX thumbnails: Disabled" in [
+              label.text() for label in winlt_page.findChildren(QLabel)
           ]
-          assert len(thumbnail_groups) == 1
-          assert len(thumbnail_groups[0].findChildren(QToolButton)) == 2
+          context_checkboxes = [
+              checkbox for checkbox in winlt_page.findChildren(control.QCheckBox)
+              if checkbox.objectName() == "winLTContextCheckBox"
+          ]
+          assert context_checkboxes
+          assert all(
+              checkbox.height() == 30
+              and checkbox.sizePolicy().horizontalPolicy()
+                  == control.QSizePolicy.Policy.Expanding
+              for checkbox in context_checkboxes
+          )
 
           # All title-bar controls must fill the full 40px hitbox.
           qtGUI.qtwidgets.app = app
@@ -280,7 +298,7 @@ jobs:
               else:
                   sys.modules[module_name] = original_module
 
-          print("Qt Fusion palette, deferred controls, WebP background, WinLT thumbnail settings, title-bar hitboxes, ICO, Pillow UV drawing, COM, and startup logging OK.")
+          print("Qt Fusion palette, deferred controls, WebP background, WinLT settings hover, thumbnail controls, title-bar hitboxes, ICO, Pillow UV drawing, COM, and startup logging OK.")
           '@ | & ".\cpy\python.exe" -
           if ($LASTEXITCODE -ne 0) { throw "Qt runtime verification failed." }
 

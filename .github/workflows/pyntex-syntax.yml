@@ -167,7 +167,7 @@ jobs:
           source = Path(os.environ["LTMAO_TITLEBAR_SOURCE"])
           output = Path("res/themes/raora/titlebaricon.png")
           with Image.open(source) as image:
-              if image.size != (1000, 500):
+              if image.size != (1000, 400):
                   raise SystemExit(f"Unexpected titlebar image dimensions: {image.size}")
               image = image.convert("RGBA").resize((236, 80), Image.Resampling.LANCZOS)
               image.save(output, format="PNG", optimize=True, compress_level=9)

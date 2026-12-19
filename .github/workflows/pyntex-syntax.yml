@@ -76,6 +76,12 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+      - name: Verify trimmed bundled Qt runtime
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Resolve-Path "src").Path
+          & ".\\cpy\\python.exe" -c "from PySide6.QtCore import Qt; from PySide6.QtGui import QPixmap; from PySide6.QtSvg import QSvgRenderer; from PySide6.QtWidgets import QApplication, QWidget; import qdarktheme; app = QApplication([]); qdarktheme.setup_theme('dark', corner_shape='sharp'); assert QSvgRenderer(b'<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>').isValid(); QWidget(); print('Trimmed PySide6 runtime OK.')"
+
 
       - name: Generate lockfile and build official modpkg helper
         shell: pwsh

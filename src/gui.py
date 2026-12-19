@@ -46,14 +46,17 @@ def run_winlt_admin_action(action, status_file=None):
 
     if status_file:
         try:
-            status_directory = os.path.dirname(status_file)\n            if status_directory:\n                os.makedirs(status_directory, exist_ok=True)
+            status_directory = os.path.dirname(status_file)
+            if status_directory:
+                os.makedirs(status_directory, exist_ok=True)
             temporary_file = status_file + '.tmp'
             with open(temporary_file, 'w', encoding='utf-8') as output:
                 output.write(message)
             os.replace(temporary_file, status_file)
             return
         except Exception as error:
-            message = f'{message}\nCould not report the result to LtMAO: {error}'\n            succeeded = False
+            message = f'{message}\nCould not report the result to LtMAO: {error}'
+            succeeded = False
 
     # Success is reported in LtMAO's log, not in a modal Windows dialog.
     if succeeded:

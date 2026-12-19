@@ -44,6 +44,24 @@ class StartupRegressionTests(unittest.TestCase):
         self.assertTrue(thread_factory.call_args.kwargs['daemon'])
         self.assertTrue(callable(thread_factory.call_args.kwargs['target']))
 
+    def test_changelog_sync_does_not_require_the_lazy_widget(self):
+        import ast
+
+        source_path = SRC / 'LtMAO' / 'qtGUI' / '__init__.py'
+        tree = ast.parse(source_path.read_text(encoding='utf-8'))
+        sync = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == 'sync_changelog'
+        )
+        self.assertEqual(len(sync.args.args), 0)
+        calls = [
+            node for node in ast.walk(sync)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == 'emit'
+        ]
+        self.assertTrue(calls, 'Changelog result should be sent through the Qt signal bridge')
+
     def test_theme_import_is_unconditional(self):
         import ast
 
@@ -60,6 +78,47 @@ class StartupRegressionTests(unittest.TestCase):
         ]
         self.assertEqual(len(imports), 1)
         self.assertIn(imports[0], init_theme.body)
+
+
+    def test_elevated_explorer_success_is_written_to_status_file(self):
+        import ctypes
+        import types
+        from unittest.mock import Mock, patch
+
+        import LtMAO
+        from LtMAO import setting
+
+        entry_path = SRC / 'gui.py'
+        spec = importlib.util.spec_from_file_location('ltmao_gui_winlt_test', entry_path)
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+
+        fake_context = types.SimpleNamespace(
+            submenus={},
+            create_contexts=Mock(),
+            remove_contexts=Mock(),
+        )
+        fake_winlt = types.SimpleNamespace(Context=fake_context)
+        fake_user32 = types.SimpleNamespace(MessageBoxW=Mock())
+        fake_windll = types.SimpleNamespace(user32=fake_user32)
+
+        with tempfile.TemporaryDirectory() as directory:
+            status_file = os.path.join(directory, 'result.status')
+            with (
+                patch.object(setting, 'init'),
+                patch.object(LtMAO, 'winLT', fake_winlt, create=True),
+                patch.object(ctypes, 'windll', fake_windll, create=True),
+            ):
+                entry.run_winlt_admin_action('set', status_file)
+
+            with open(status_file, 'r', encoding='utf-8') as source:
+                result = source.read()
+            self.assertEqual(
+                result,
+                'winLT: Finish: Set Explorer Contexts (administrator)',
+            )
+            fake_context.create_contexts.assert_called_once()
+            fake_user32.MessageBoxW.assert_not_called()
 
 
 class HashStorageRegressionTests(unittest.TestCase):

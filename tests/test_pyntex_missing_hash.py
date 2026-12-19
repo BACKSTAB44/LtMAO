@@ -120,6 +120,13 @@ class PyntexMissingFileHashTests(unittest.TestCase):
         self.assertNotIn("missing_files", result[0])
         self.assertFalse(existing_files[self.FILE_PATH])
 
+    def test_normalized_path_hash_matches_regular_path_hash(self):
+        path = self.FILE_PATH
+        self.assertEqual(
+            pyntex.pyRitoFile.wad.WADHasher.normalized_path_to_hex(path),
+            pyntex.pyRitoFile.wad.WADHasher.raw_to_hex(path),
+        )
+
     def test_non_file_hash_is_not_reported_as_a_file_dependency(self):
         field = bin_format.BINField(
             hash="mAnimationFilePath",

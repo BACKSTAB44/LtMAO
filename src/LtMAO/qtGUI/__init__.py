@@ -8,13 +8,13 @@ from PySide6.QtCore import (
     Slot,
 )
 from PySide6.QtGui import (
-    QFontDatabase,
     QFont,
     QPixmap,
     QImage,
     QIcon,
     QColor,
     QBrush,
+    QPalette,
     QShortcut,
     QKeySequence
 )
@@ -34,9 +34,14 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
     QScrollArea,
     QSizePolicy,
+    QMessageBox,
 )
 
-from . import control, helper, log
+from . import helper, log
+
+# The control module imports every tool page's widget classes. Load it only
+# after QApplication exists and the splash has been painted.
+control = None
 from .. import setting
 import os.path
 
@@ -77,35 +82,83 @@ def show():
     build_app()
 
 # utils
-def load_theme_pixmap(path):
-    """Load a theme image, including WebP when Qt has no WebP image plugin."""
-    pixmap = QPixmap(path)
-    if not pixmap.isNull():
-        return pixmap
-
-    if os.path.splitext(path)[1].lower() != '.webp':
-        return pixmap
-
-    # Pillow is already bundled for texture/image tooling. Use it only when
-    # Qt cannot decode WebP natively, then copy the QImage off the byte buffer.
+def read_background_rgba(path):
+    """Decode the WebP in a worker so Pillow imports never delay first display."""
     from PIL import Image
 
     with Image.open(path) as source:
         rgba = source.convert('RGBA')
+        return rgba.width, rgba.height, rgba.tobytes()
+
+
+class BackgroundBridge(QObject):
+    image_ready = Signal(int, int, bytes)
+
+    def __init__(self):
+        super().__init__()
+        self.image_ready.connect(
+            self.apply_background,
+            Qt.ConnectionType.QueuedConnection,
+        )
+
+    @Slot(int, int, bytes)
+    def apply_background(self, width, height, pixels):
+        widget = getattr(qtwidgets, 'background_widget', None)
+        if widget is None:
+            return
+
         image = QImage(
-            rgba.tobytes(),
-            rgba.width,
-            rgba.height,
-            rgba.width * 4,
+            pixels,
+            width,
+            height,
+            width * 4,
             QImage.Format.Format_RGBA8888,
         ).copy()
-    return QPixmap.fromImage(image)
+        widget.setPixmap(QPixmap.fromImage(image))
+
+
+def setup_application_style(app):
+    """Use Qt's built-in Fusion style and a fixed dark palette instead of QDarkTheme."""
+    app.setStyle('Fusion')
+
+    accent = QColor(178, 62, 128)
+    text = QColor(230, 230, 230)
+    muted = QColor(145, 145, 145)
+    palette = QPalette()
+    colors = {
+        QPalette.ColorRole.Window: QColor(35, 35, 35),
+        QPalette.ColorRole.WindowText: text,
+        QPalette.ColorRole.Base: QColor(24, 24, 24),
+        QPalette.ColorRole.AlternateBase: QColor(43, 43, 43),
+        QPalette.ColorRole.ToolTipBase: QColor(32, 32, 32),
+        QPalette.ColorRole.ToolTipText: text,
+        QPalette.ColorRole.Text: text,
+        QPalette.ColorRole.Button: QColor(38, 38, 38),
+        QPalette.ColorRole.ButtonText: text,
+        QPalette.ColorRole.BrightText: QColor(255, 0, 0),
+        QPalette.ColorRole.Link: accent,
+        QPalette.ColorRole.Highlight: accent,
+        QPalette.ColorRole.HighlightedText: QColor(255, 255, 255),
+        QPalette.ColorRole.PlaceholderText: muted,
+    }
+    for role, color in colors.items():
+        palette.setColor(role, color)
+
+    disabled = QColor(125, 125, 125)
+    for role in (
+        QPalette.ColorRole.WindowText,
+        QPalette.ColorRole.Text,
+        QPalette.ColorRole.ButtonText,
+        QPalette.ColorRole.PlaceholderText,
+    ):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, disabled)
+
+    app.setPalette(palette)
 
 
 def set_font():
-    id = QFontDatabase.addApplicationFont('./res/font.ttf')
-    family = QFontDatabase.applicationFontFamilies(id)[0] if id > -1 else 'Consolas'
-    qtwidgets.app.setFont(QFont(family, weight=14))
+    # The old custom font file is not bundled. Set the existing fallback directly.
+    qtwidgets.app.setFont(QFont('Consolas', weight=14))
 
 def init_theme():
     # LtMAO ships one fixed theme: raora.
@@ -333,7 +386,11 @@ def before_splash():
     
 
 def before_main_window():
-    # Other tool caches are initialized when their pages are first opened.
+    global control
+
+    # Keep all tool-page imports off the splash/first-paint path.
+    from . import control as control_module
+    control = control_module
     control.qtwidgets = qtwidgets
 
 def after_main_window():
@@ -342,7 +399,7 @@ def after_main_window():
     log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
 
 def after_window_shown():
-    # Let Qt paint the main window before building the initially selected page.
+    # Build the selected tool page after the first main-window paint.
     def build_initial_page():
         control.on_page_id_changed(
             True,
@@ -351,9 +408,23 @@ def after_window_shown():
 
     QTimer.singleShot(0, build_initial_page)
 
+    # Decode WebP with Pillow in the background. This keeps its import and
+    # image conversion out of the critical path to the first visible window.
+    def load_background():
+        try:
+            width, height, pixels = read_background_rgba(
+                qtwidgets.theme_paths['background']
+            )
+            qtwidgets.background_bridge.image_ready.emit(width, height, pixels)
+        except Exception as error:
+            print(f'qtGUI: Error: Load background: {error}')
+
+    helper.SafeThread.start('load_background', load_background)
+
     # Network and shortcut work starts after the GUI is visible.
     helper.SafeThread.start('check_version', check_version)
     helper.SafeThread.start('sync_changelog', sync_changelog)
+
     def create_launch_shortcut():
         from .. import winLT
         try:
@@ -369,36 +440,58 @@ def after_window_shown():
 
 # builds
 def build_app():
-    # set app theme
-    import qdarktheme
-    qdarktheme.enable_hi_dpi()
+    # Create the lightweight Qt shell first; do not import tool controls yet.
     qtwidgets.app = app = QApplication([])
     qtwidgets.changelog_text = ''
     qtwidgets.changelog_bridge = ChangelogBridge()
     qtwidgets.version_bridge = VersionBridge()
-    qdarktheme.setup_theme('dark', corner_shape='sharp')
-
+    qtwidgets.background_bridge = BackgroundBridge()
+    setup_application_style(app)
     before_splash()
 
-    # build splash and show splash
     qtwidgets.splash = splash = QSplashScreen()
     build_splash_screen(splash)
     splash.show()
     splash.activateWindow()
+    # Force the splash paint before the queued main-window construction starts.
+    splash.repaint()
 
-    before_main_window()
+    def create_main_window():
+        try:
+            before_main_window()
 
-    # build main_window
-    qtwidgets.main_window = window = QMainWindow() 
-    build_main_window(window)
+            qtwidgets.main_window = window = QMainWindow()
+            build_main_window(window)
+            after_main_window()
 
-    after_main_window()
+            splash.close()
+            window.show()
+            window.activateWindow()
+            after_window_shown()
+        except Exception as error:
+            import traceback
 
-    # close splash and show main window
-    splash.close()
-    window.show()
-    window.activateWindow()
-    after_window_shown()
+            details = traceback.format_exc()
+            try:
+                os.makedirs('./pref', exist_ok=True)
+                with open('./pref/startup_error.log', 'w', encoding='utf-8') as output:
+                    output.write(details)
+            except OSError:
+                pass
+
+            qtwidgets.splash_label.setText(
+                'LtMAO failed to start. See pref/startup_error.log.'
+            )
+            QMessageBox.critical(
+                splash,
+                'LtMAO startup error',
+                f'{error}\\n\\nFull details: pref/startup_error.log',
+            )
+            app.quit()
+
+    # app.exec() begins processing events before this callback performs the
+    # heavier control import and constructs the main window.
+    QTimer.singleShot(0, create_main_window)
     app.exec()
 
 def build_splash_screen(splash: QSplashScreen):
@@ -407,6 +500,7 @@ def build_splash_screen(splash: QSplashScreen):
     splash.setPixmap(pixmap)
     layout = QVBoxLayout()
     label = QLabel()
+    qtwidgets.splash_label = label
     label.setStyleSheet('background-color: rgba(0, 0, 0, 127); color: rgba(255, 255, 255, 255);')
     layout.addWidget(label, stretch=1, alignment=Qt.AlignmentFlag.AlignBottom)
     splash.setLayout(layout)
@@ -425,16 +519,12 @@ def build_main_window(window: QMainWindow):
     # Use the old default Raora background as a static image.
     background_widget = QLabel()
     background_widget.setObjectName('backgroundWidget')
-    background_pixmap = load_theme_pixmap(qtwidgets.theme_paths['background'])
-    if background_pixmap.isNull():
-        raise RuntimeError(
-            f"Could not load the static GUI background: {qtwidgets.theme_paths['background']}"
-        )
-    background_widget.setPixmap(background_pixmap)
-    background_widget.setScaledContents(True)
+    background_widget.setMinimumSize(0, 0)
     background_widget.setStyleSheet(
-        '#backgroundWidget { border: 1px solid black; }'
+        '#backgroundWidget { border: 1px solid black; background-color: rgb(24, 22, 28); }'
     )
+    background_widget.setScaledContents(True)
+    qtwidgets.background_widget = background_widget
     layout = QVBoxLayout()
     build_main_layout(background_widget, layout)
     background_widget.setLayout(layout)

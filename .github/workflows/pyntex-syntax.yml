@@ -180,17 +180,23 @@ jobs:
         run: |
           $env:PYTHONPATH = (Resolve-Path "src").Path
           @'
-          from PySide6.QtGui import QIcon, QPixmap
+          from PySide6.QtGui import QIcon, QPixmap, QImage, QPalette
           from PySide6.QtSvg import QSvgRenderer
           from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit, QStatusBar, QSystemTrayIcon, QWidget
           from PIL import Image, ImageDraw
           import pythoncom
           import win32com.client
-          import qdarktheme
-          from LtMAO.qtGUI import load_theme_pixmap
+          import sys
+          import types
+          from LtMAO import qtGUI
+
+          # The Qt GUI package must not import all tool controls on its own.
+          assert "LtMAO.qtGUI.control" not in sys.modules
 
           app = QApplication([])
-          qdarktheme.setup_theme("dark", corner_shape="sharp")
+          qtGUI.setup_application_style(app)
+          assert app.style().objectName().lower() == "fusion"
+          assert app.palette().color(QPalette.ColorRole.Window).lightness() < 100
 
           # Pillow's optional FreeType extension is deliberately excluded.
           # Actual LtMAO uses Pillow for texture I/O and UV line drawing.
@@ -203,9 +209,10 @@ jobs:
           assert not icon.isNull()
           assert not QPixmap(icon_path).isNull()
 
-          background = load_theme_pixmap("res/themes/raora/background.webp")
+          width, height, pixels = qtGUI.read_background_rgba("res/themes/raora/background.webp")
+          assert (width, height) == (960, 540)
+          background = QImage(pixels, width, height, width * 4, QImage.Format.Format_RGBA8888).copy()
           assert not background.isNull()
-          assert background.size().width() == 960 and background.size().height() == 540
 
           window = QMainWindow()
           window.setWindowIcon(icon)
@@ -232,7 +239,7 @@ jobs:
               else:
                   sys.modules[module_name] = original_module
 
-          print("Qt ICO/WebP, Pillow UV drawing, COM, and partial-import startup logging OK.")
+          print("Qt Fusion palette, deferred controls, async WebP decode, ICO, Pillow UV drawing, COM, and startup logging OK.")
           '@ | & ".\cpy\python.exe" -
           if ($LASTEXITCODE -ne 0) { throw "Qt runtime verification failed." }
 

@@ -531,7 +531,13 @@ class ExtractedHashes:
             wad.un_hash(Storage.hashtables)
             candidates = [
                 chunk for chunk in wad.chunks
-                if chunk.extension in ('bin', 'skn', 'skl') or chunk.extension is None
+                if (
+                    chunk.compression_type != pyRitoFile.wad.WADCompressionType.Satellite
+                    and (
+                        chunk.extension in ('bin', 'skn', 'skl')
+                        or chunk.extension is None
+                    )
+                )
             ]
             wad_candidate_count += len(candidates)
             if not candidates:
@@ -554,15 +560,11 @@ class ExtractedHashes:
                 target = new_tables()
                 for chunk in batch:
                     try:
-                        if (
-                            chunk.extension is None
-                            and chunk.compression_type == pyRitoFile.wad.WADCompressionType.Raw
-                        ):
-                            # Raw unknown chunks can be classified from an 8-byte
-                            # signature prefix. Avoid reading the full payload for
-                            # unrelated raw textures/audio/other assets.
-                            stream.seek(chunk.offset)
-                            prefix = stream.read(min(8, chunk.compressed_size))
+                        if chunk.extension is None:
+                            # Only inspect the small file signature first. This
+                            # streams a bounded prefix from compressed chunks too,
+                            # instead of fully decompressing every unknown WAD entry.
+                            prefix = chunk.read_prefix(stream, size=8)
                             extension = pyRitoFile.wad.WADExtensioner.guess_extension(prefix)
                             if extension not in ('bin', 'skn', 'skl'):
                                 continue

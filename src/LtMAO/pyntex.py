@@ -44,7 +44,14 @@ def build_local_path_indexes(existing_files):
 
 def build_local_wad_hashes(existing_files):
     """Build temporary WAD hash -> raw path mappings for every local file."""
-    return build_local_path_indexes(existing_files)[0]
+    local_hashes = {}
+    wad_hasher = pyRitoFile.wad.WADHasher
+    for file_path in existing_files:
+        normalized = _normalized_path(file_path)
+        local_hashes.setdefault(
+            wad_hasher.normalized_path_to_hex(normalized), normalized
+        )
+    return local_hashes
 
 
 def build_path_index(existing_files):
@@ -233,8 +240,17 @@ def parse_bin(
         elif field.type == bin_type.OPTION:
             # Optional values can themselves contain paths, lists, or embeds.
             if field.data is not None:
+                value = field.data
+                if (
+                    field.value_type == bin_type.FILE
+                    and isinstance(value, str)
+                    and wad_hasher.is_hash(value)
+                ):
+                    value = pyRitoFile.bin.BINHasher.hex_to_raw(
+                        hashtables, value, allow_wide=True
+                    )
                 parse_value(
-                    field.data, field.value_type, mentioned_files, mentioned_set
+                    value, field.value_type, mentioned_files, mentioned_set
                 )
 
         else:

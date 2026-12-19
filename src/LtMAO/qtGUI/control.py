@@ -2035,6 +2035,7 @@ def build_changelog(widget: QWidget):
     layout = QVBoxLayout()
     qtwidgets.changelog = changelog = QPlainTextEdit()
     changelog.setReadOnly(True)
+    changelog.setPlainText(getattr(qtwidgets, 'changelog_text', ''))
     layout.addWidget(changelog, stretch=1)
     widget.setLayout(layout)
 

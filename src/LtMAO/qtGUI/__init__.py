@@ -71,7 +71,7 @@ def init_theme():
     theme_dir = './res/themes/raora'
     theme_paths = {
         'splash': f'{theme_dir}/splash.png',
-        'background': f'{theme_dir}/background.png',
+        'background': f'{theme_dir}/background.webp',
         'titlebaricon': f'{theme_dir}/titlebaricon.png',
         'appicon': f'{theme_dir}/appicon.ico'
     }

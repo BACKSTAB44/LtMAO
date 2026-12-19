@@ -44,7 +44,7 @@ class ChangelogBridge(QObject):
 
     def __init__(self):
         super().__init__()
-        self.text_ready.connect(self.apply_text)
+        self.text_ready.connect(self.apply_text, Qt.ConnectionType.QueuedConnection)
 
     def apply_text(self, text):
         # This slot runs on the GUI thread, even when emitted by the sync worker.

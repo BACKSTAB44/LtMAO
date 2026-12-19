@@ -1,9 +1,15 @@
 name: Pyntex Python syntax
 
+permissions:
+  contents: write
+
 on:
   push:
     branches:
       - pyntex-optimization
+    paths-ignore:
+      - "src/LtMAO/native/modpkg_helper.exe"
+      - "native/modpkg-helper/Cargo.lock"
   pull_request:
     branches:
       - ritobin-update
@@ -49,8 +55,43 @@ jobs:
             src/LtMAO/qtGUI/control.py \
             src/LtMAO/tex_thumbnail_provider.py \
             src/LtMAO/sco2scb.py \
+            src/LtMAO/modpkg.py \
             src/LtMAO/winLT.py \
             src/cli.py
 
       - name: Test Pyntex and File Inspector
         run: python -m unittest discover -s tests -p "test_*.py" -v
+
+  build-modpkg-helper:
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Generate lockfile and build official modpkg helper
+        shell: pwsh
+        run: |
+          cargo generate-lockfile --manifest-path native/modpkg-helper/Cargo.toml
+          cargo build --release --manifest-path native/modpkg-helper/Cargo.toml
+          New-Item -ItemType Directory -Force src/LtMAO/native | Out-Null
+          Copy-Item native/modpkg-helper/target/release/ltmao-modpkg-helper.exe src/LtMAO/native/modpkg_helper.exe
+
+      - name: Commit bundled Windows helper
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- native/modpkg-helper/Cargo.lock src/LtMAO/native/modpkg_helper.exe
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "Build bundled modpkg helper"
+            git push
+          } else {
+            Write-Host "Bundled helper is already up to date."
+          }

@@ -81,6 +81,7 @@ all = [
     Control('🍋\nlemon3d', 8, lambda widget: build_lemon3d(widget)),
     Control('🛣️\ntexsmart', 9, lambda widget: build_texsmart(widget)),
     Control('🧱\nsco2scb', 12, lambda widget: build_sco2scb(widget)),
+    Control('📦\nmodpkg', 14, lambda widget: build_modpkg(widget)),
     Control('🔊\nbnk_tool', 10, lambda widget: build_bnk_tool(widget)),
     Control('📼\nwiwawe', 11, lambda widget: build_wiwawe(widget)),
     Control('🪟\nwinLT', 13, lambda widget: build_winLT(widget)),
@@ -949,6 +950,73 @@ def build_sco2scb(widget: QWidget):
                     print(f'sco2scb: Error: {path}: {error}')
 
         helper.SafeThread.start('sco2scb', convert_thread)
+
+    helper.link_dnd_cmd(widget, dnd_cmd)
+
+
+
+def build_modpkg(widget: QWidget):
+    from .. import modpkg
+
+    layout = QVBoxLayout()
+    label = QLabel('Modpkg')
+    layout.addWidget(label)
+
+    def run_operation(operation, path):
+        def convert_thread():
+            try:
+                if operation == 'pack':
+                    result = modpkg.pack_folder(path)
+                else:
+                    result = modpkg.unpack_modpkg(path)
+                print(f'modpkg: {result}')
+            except Exception as error:
+                print(f'modpkg: Error: {path}: {error}')
+
+        helper.SafeThread.start('modpkg', convert_thread)
+
+    def select_folder():
+        dialog = QFileDialog()
+        path = dialog.getExistingDirectory(
+            widget,
+            'Select Folder',
+            setting.get('qtGUI.default_folder', '')
+        )
+        if path:
+            run_operation('pack', path)
+
+    def select_modpkg():
+        dialog = QFileDialog()
+        selection = dialog.getOpenFileName(
+            widget,
+            'Select Modpkg',
+            setting.get('qtGUI.default_folder', ''),
+            'Modpkg Files (*.modpkg)'
+        )
+        if selection[0]:
+            run_operation('unpack', selection[0])
+
+    buttons = QHBoxLayout()
+    pack_button = QToolButton()
+    pack_button.setText('📁 Pack Folder')
+    pack_button.clicked.connect(select_folder)
+    buttons.addWidget(pack_button)
+
+    unpack_button = QToolButton()
+    unpack_button.setText('📦 Unpack Modpkg')
+    unpack_button.clicked.connect(select_modpkg)
+    buttons.addWidget(unpack_button)
+    buttons.addStretch()
+    layout.addLayout(buttons)
+    layout.addStretch()
+    widget.setLayout(layout)
+
+    def dnd_cmd(paths):
+        for path in paths:
+            if os.path.isdir(path):
+                run_operation('pack', path)
+            elif path.lower().endswith('.modpkg'):
+                run_operation('unpack', path)
 
     helper.link_dnd_cmd(widget, dnd_cmd)
 

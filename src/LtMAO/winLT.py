@@ -27,6 +27,7 @@ class Context:
             'tex2ddsdir': True,
             'dds2texdir': True,
             'sco2scbdir': True,
+            'modpkgpack': True,
             'dir2bnk': True,
             'dir2wpk': True,
             'wem2wavdir': True,
@@ -120,6 +121,9 @@ class Context:
         'fantome': {
             'UnzipFantome': True,
         },
+        'modpkg': {
+            'modpkgunpack': True,
+        },
     }
 
     commands = {
@@ -174,6 +178,14 @@ class Context:
         'sco2scbdir': {
             'desc': 'sco2scb: Convert All .SCO to .SCB',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="sco2scb" -src="%V"'
+        },
+        'modpkgpack': {
+            'desc': 'modpkg: Pack Modpkg',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="modpkgpack" -src="%V"'
+        },
+        'modpkgunpack': {
+            'desc': 'modpkg: Unpack Modpkg',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="modpkgunpack" -src="%V"'
         },
         'LFI': {
             'desc': 'file_inspector: Print infos as JSON',

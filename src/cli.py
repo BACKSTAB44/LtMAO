@@ -209,6 +209,16 @@ class CLI:
         print(f'sco2scb: {sco2scb.convert_path(src)}')
 
     @staticmethod
+    def modpkgpack(src, dst=None):
+        from LtMAO import modpkg
+        print(f'modpkg: {modpkg.pack_folder(src)}')
+
+    @staticmethod
+    def modpkgunpack(src, dst=None):
+        from LtMAO import modpkg
+        print(f'modpkg: {modpkg.unpack_modpkg(src)}')
+
+    @staticmethod
     def uvee(src):
         from LtMAO import uvee
         uvee.uvee_file(src)
@@ -523,6 +533,9 @@ def main():
 
         'zipfantome':       lambda src, dst: CLI.zipfantome(src),
         'unzipfantome':     lambda src, dst: CLI.unzipfantome(src),
+
+        'modpkgpack':       lambda src, dst: CLI.modpkgpack(src, dst),
+        'modpkgunpack':     lambda src, dst: CLI.modpkgunpack(src, dst),
 
         'sync':             lambda src, dst: CLI.sync(),
     }

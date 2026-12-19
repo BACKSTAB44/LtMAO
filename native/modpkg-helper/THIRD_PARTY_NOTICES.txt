@@ -1,0 +1,8 @@
+This helper uses the following LeagueToolkit crates:
+- ltk_modpkg
+- ltk_mod_project
+- ltk_game_data
+- ltk_file
+
+These crates are published under the Apache License, Version 2.0.
+Source: https://github.com/LeagueToolkit/league-mod

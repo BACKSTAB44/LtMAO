@@ -46,15 +46,77 @@ def run_winlt_admin_action(action):
     ctypes.windll.user32.MessageBoxW(None, message, title, icon)
 
 
+def relaunch_with_bundled_runtime():
+    """Restart under the portable interpreter when launched by system Python."""
+    if os.name != 'nt':
+        return False
+
+    bundled_python = os.path.normcase(os.path.realpath(
+        os.path.join(ROOT_DIR, 'cpy', 'python.exe')
+    ))
+    bundled_pythonw = os.path.normcase(os.path.realpath(
+        os.path.join(ROOT_DIR, 'cpy', 'pythonw.exe')
+    ))
+    current_python = os.path.normcase(os.path.realpath(sys.executable))
+
+    if current_python in (bundled_python, bundled_pythonw):
+        return False
+
+    if not os.path.isfile(bundled_pythonw):
+        raise FileNotFoundError(f'Bundled Python was not found: {bundled_pythonw}')
+
+    import subprocess
+    subprocess.Popen(
+        [bundled_pythonw, os.path.abspath(__file__), *sys.argv[1:]],
+        cwd=ROOT_DIR,
+        close_fds=True,
+    )
+    return True
+
+
+def report_startup_error(error):
+    import ctypes
+    import traceback
+
+    details = traceback.format_exc()
+    log_file = os.path.join(ROOT_DIR, 'pref', 'startup_error.log')
+    try:
+        os.makedirs(os.path.dirname(log_file), exist_ok=True)
+        with open(log_file, 'w', encoding='utf-8') as output:
+            output.write(details)
+    except OSError:
+        pass
+
+    message = (
+        f'LtMAO could not start: {error}\\n\\n'
+        f'Full details were saved to:\\n{log_file}'
+    )
+    try:
+        ctypes.windll.user32.MessageBoxW(
+            None, message, 'LtMAO startup error', 0x10
+        )
+    except Exception:
+        pass
+
+
 if __name__ == '__main__':
     os.chdir(ROOT_DIR)
 
-    if len(sys.argv) > 1 and sys.argv[1] == '--winlt-set':
-        run_winlt_admin_action('set')
-        raise SystemExit(0)
-    if len(sys.argv) > 1 and sys.argv[1] == '--winlt-remove':
-        run_winlt_admin_action('remove')
-        raise SystemExit(0)
+    try:
+        if relaunch_with_bundled_runtime():
+            raise SystemExit(0)
 
-    from LtMAO import qtGUI
-    qtGUI.show()
+        if len(sys.argv) > 1 and sys.argv[1] == '--winlt-set':
+            run_winlt_admin_action('set')
+            raise SystemExit(0)
+        if len(sys.argv) > 1 and sys.argv[1] == '--winlt-remove':
+            run_winlt_admin_action('remove')
+            raise SystemExit(0)
+
+        from LtMAO import qtGUI
+        qtGUI.show()
+    except SystemExit:
+        raise
+    except Exception as error:
+        report_startup_error(error)
+        raise

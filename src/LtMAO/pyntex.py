@@ -75,6 +75,74 @@ def checK_if_path_is_same(path1, path2):
     return unify_path(path1) == unify_path(path2)
 
 
+def _resolve_file_hashes(bin_file, hashtables):
+    """Resolve only FILE values after the lazy global WAD lookup is loaded.
+
+    BIN class/property hashes were already unhashed on the first pass. Avoid
+    walking them again when expanding the FILE lookup layer.
+    """
+    bin_type = pyRitoFile.bin.BINType
+    bin_hasher = pyRitoFile.bin.BINHasher
+    list_types = (bin_type.LIST, bin_type.LIST2)
+    embed_types = (bin_type.EMBED, bin_type.POINTER)
+
+    def resolve_value(value, value_type):
+        if value_type == bin_type.FILE:
+            return bin_hasher.hex_to_raw(
+                hashtables, value, allow_wide=True
+            )
+
+        if value_type in list_types and value is not None:
+            value.data = [
+                resolve_value(item, value_type) for item in value.data
+            ]
+            return value
+
+        if value_type in embed_types and value is not None:
+            if value.hash_type != '00000000' and value.data is not None:
+                for nested_field in value.data:
+                    resolve_field(nested_field)
+            return value
+
+        if value_type == bin_type.MAP and value is not None:
+            value.data = {
+                resolve_value(key, value.key_type):
+                resolve_value(item, value.value_type)
+                for key, item in value.data.items()
+            }
+            return value
+
+        return value
+
+    def resolve_field(field):
+        if field.type in list_types:
+            if field.data is not None:
+                field.data = [
+                    resolve_value(item, field.value_type)
+                    for item in field.data
+                ]
+        elif field.type in embed_types:
+            if field.hash_type != '00000000' and field.data is not None:
+                for nested_field in field.data:
+                    resolve_field(nested_field)
+        elif field.type == bin_type.MAP:
+            if field.data is not None:
+                field.data = {
+                    resolve_value(key, field.key_type):
+                    resolve_value(item, field.value_type)
+                    for key, item in field.data.items()
+                }
+        elif field.type == bin_type.OPTION:
+            if field.data is not None:
+                field.data = resolve_value(field.data, field.value_type)
+        else:
+            field.data = resolve_value(field.data, field.type)
+
+    for entry in bin_file.entries:
+        for field in entry.data:
+            resolve_field(field)
+
+
 def parse_bin(
     bin,
     *,
@@ -127,6 +195,16 @@ def parse_bin(
                         nested_field, mentioned_files, mentioned_set
                     )
 
+        elif value_type == bin_type.MAP:
+            if value is not None:
+                for key, item in value.data.items():
+                    parse_value(
+                        key, value.key_type, mentioned_files, mentioned_set
+                    )
+                    parse_value(
+                        item, value.value_type, mentioned_files, mentioned_set
+                    )
+
     def parse_field(field, mentioned_files, mentioned_set):
         if field.type in is_list_type:
             if field.data is not None:
@@ -153,9 +231,8 @@ def parse_bin(
                     )
 
         elif field.type == bin_type.OPTION:
-            # BIN.un_hash() has already resolved FILE values. Parse the option
-            # exactly once; the former implementation processed it twice.
-            if field.value_type in is_path_type and field.data is not None:
+            # Optional values can themselves contain paths, lists, or embeds.
+            if field.data is not None:
                 parse_value(
                     field.data, field.value_type, mentioned_files, mentioned_set
                 )
@@ -237,7 +314,6 @@ def parse_dir(path, delete_junk_files=False):
     file_entries.sort(key=lambda item: item[1])
 
     existing_files = {relative: True for _, relative in file_entries}
-    full_paths = {relative: full for full, relative in file_entries}
 
     print('pyntex: Start: Read bin hashes')
     hash_helper.Storage.read_bin_hashes()
@@ -286,7 +362,7 @@ def parse_dir(path, delete_junk_files=False):
                     # Re-unhash only this BIN with the expanded lookup view.
                     # The local overlay remains first, so actual files in this
                     # directory still take precedence over global mappings.
-                    bin_file.un_hash(working_hashtables)
+                    _resolve_file_hashes(bin_file, working_hashtables)
                     unresolved_hashes.clear()
                     result = parse_bin(
                         bin_file,
@@ -321,6 +397,7 @@ def parse_dir(path, delete_junk_files=False):
     ]
 
     if delete_junk_files:
+        full_paths = {relative: full for full, relative in file_entries}
         for relative_file in res['junk_files']:
             full_file = full_paths.get(
                 relative_file, lepath.join(path, relative_file)

@@ -202,6 +202,7 @@ class ExtractedHashes:
         wad_count = 0
         wad_candidate_count = 0
         raw_scan_fallback_count = 0
+        raw_scan_fallback_lock = threading.Lock()
 
         wad_hash = pyRitoFile.wad.WADHasher.raw_to_hex
         start_game_path = (
@@ -326,7 +327,8 @@ class ExtractedHashes:
                 # already extracts BIN links and VFX/material entry names, so
                 # scanning every BIN a second time only wastes CPU and memory.
                 nonlocal raw_scan_fallback_count
-                raw_scan_fallback_count += 1
+                with raw_scan_fallback_lock:
+                    raw_scan_fallback_count += 1
 
                 def read_u16(offset):
                     if offset < 0 or offset + 2 > len(data):
@@ -457,7 +459,10 @@ class ExtractedHashes:
                         for field in entry.data or []:
                             if field.hash == bin_hashes['particlePath']:
                                 binentries[entry.hash] = field.data
-                                mapping_found = True
+                                mapping_found = (
+                                    field.type == pyRitoFile.bin.BINType.STRING
+                                    and isinstance(field.data, str)
+                                )
                                 break
                     elif entry.type == bin_hashes['StaticMaterialDef']:
                         for field in entry.data or []:
@@ -470,7 +475,10 @@ class ExtractedHashes:
                                 )
                                 if material_name is not None and not is_wide_hash:
                                     binentries[entry.hash] = material_name
-                                mapping_found = True
+                                mapping_found = (
+                                    field.type == pyRitoFile.bin.BINType.STRING
+                                    and isinstance(material_name, str)
+                                )
                                 break
                 except Exception:
                     pass

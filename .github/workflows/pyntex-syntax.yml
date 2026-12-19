@@ -182,7 +182,7 @@ jobs:
           @'
           from PySide6.QtGui import QIcon, QPixmap, QImage, QPalette
           from PySide6.QtSvg import QSvgRenderer
-          from PySide6.QtWidgets import QApplication, QMainWindow, QLabel, QPlainTextEdit, QStatusBar, QSystemTrayIcon, QWidget
+          from PySide6.QtWidgets import QApplication, QMainWindow, QLabel, QPlainTextEdit, QStatusBar, QSystemTrayIcon, QWidget, QGroupBox, QHBoxLayout, QToolButton
           from PIL import Image, ImageDraw
           import pythoncom
           import win32com.client
@@ -201,6 +201,37 @@ jobs:
           # Importing the control module must work only when startup requests it.
           qtGUI.before_main_window()
           assert "LtMAO.qtGUI.control" in sys.modules
+          control = sys.modules["LtMAO.qtGUI.control"]
+
+          # The thumbnail provider must stay lazy and live on the WinLT page.
+          texsmart_page = QWidget()
+          control.build_texsmart(texsmart_page)
+          assert not any(
+              "thumbnail" in group.title().lower()
+              for group in texsmart_page.findChildren(QGroupBox)
+          )
+          assert "LtMAO.tex_thumbnail_provider" not in sys.modules
+
+          winlt_page = QWidget()
+          control.build_winLT(winlt_page)
+          thumbnail_groups = [
+              group for group in winlt_page.findChildren(QGroupBox)
+              if "TEX thumbnail provider" in group.title()
+          ]
+          assert len(thumbnail_groups) == 1
+          assert len(thumbnail_groups[0].findChildren(QToolButton)) == 2
+
+          # All title-bar controls must fill the full 40px hitbox.
+          qtGUI.qtwidgets.app = app
+          qtGUI.before_splash()
+          qtGUI.qtwidgets.main_window = QMainWindow()
+          titlebar = QWidget()
+          titlebar.setFixedHeight(40)
+          titlebar_layout = QHBoxLayout(titlebar)
+          qtGUI.build_title_bar(titlebar, titlebar_layout)
+          titlebar_buttons = titlebar.findChildren(QToolButton)
+          assert len(titlebar_buttons) == 5
+          assert all(button.height() == titlebar.height() for button in titlebar_buttons)
 
           # Pillow's optional FreeType extension is deliberately excluded.
           # Actual LtMAO uses Pillow for texture I/O and UV line drawing.
@@ -249,7 +280,7 @@ jobs:
               else:
                   sys.modules[module_name] = original_module
 
-          print("Qt Fusion palette, deferred controls, async WebP decode, ICO, Pillow UV drawing, COM, and startup logging OK.")
+          print("Qt Fusion palette, deferred controls, WebP background, WinLT thumbnail settings, title-bar hitboxes, ICO, Pillow UV drawing, COM, and startup logging OK.")
           '@ | & ".\cpy\python.exe" -
           if ($LASTEXITCODE -ne 0) { throw "Qt runtime verification failed." }
 

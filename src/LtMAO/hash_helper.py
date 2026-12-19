@@ -235,9 +235,12 @@ class ExtractedHashes:
                             value4x = f'{prefix}4x_{basename}'
                             game_hashes[wad_hash(value2x)] = value2x
                             game_hashes[wad_hash(value4x)] = value4x
-                        # Do not synthesize a .py companion for every .bin.
-                        # It is not evidence that a corresponding .py WAD asset
-                        # exists, and polluted hashes.game.txt in previous runs.
+                        # A BIN reference is useful to modders in both forms:
+                        # the compiled .bin asset and its editable .py companion.
+                        # Each hash is filtered independently against CDTB/custom.
+                        if value.endswith('.bin'):
+                            valuepy = lepath.ext(value, '.bin', '.py')
+                            game_hashes[wad_hash(valuepy)] = valuepy
                 elif value_type in (pyRitoFile.bin.BINType.LIST, pyRitoFile.bin.BINType.LIST2):
                     for item in value.data:
                         extract_file_value(item, value_type)
@@ -316,48 +319,51 @@ class ExtractedHashes:
             opened_streams = []
             streams_lock = threading.Lock()
 
-            def process_chunk(chunk):
-                stream_map = getattr(worker_local, 'streams', None)
-                if stream_map is None:
-                    stream_map = {}
-                    worker_local.streams = stream_map
-
-                stream = stream_map.get(path)
+            def process_batch(batch):
+                stream = getattr(worker_local, 'stream', None)
                 if stream is None:
                     stream = pyRitoFile.stream.BytesStream.reader(path)
-                    stream_map[path] = stream
+                    worker_local.stream = stream
                     with streams_lock:
                         opened_streams.append(stream)
 
+                # One output map per batch, not per asset. This reduces
+                # future scheduling and temporary-dictionary overhead on large WADs.
                 target = new_tables()
-                try:
-                    chunk.read_data(stream)
-                    if chunk.extension == 'bin':
-                        extract_bin(chunk.data, raw=True, target=target)
-                    elif chunk.extension == 'skn':
-                        extract_skn(chunk.data, raw=True, target=target)
-                    elif chunk.extension == 'skl':
-                        extract_skl(chunk.data, raw=True, target=target)
-                except Exception:
-                    # Skip a broken/unsupported chunk and continue scanning.
-                    pass
-                finally:
-                    chunk.free_data()
+                for chunk in batch:
+                    try:
+                        chunk.read_data(stream)
+                        if chunk.extension == 'bin':
+                            extract_bin(chunk.data, raw=True, target=target)
+                        elif chunk.extension == 'skn':
+                            extract_skn(chunk.data, raw=True, target=target)
+                        elif chunk.extension == 'skl':
+                            extract_skl(chunk.data, raw=True, target=target)
+                    except Exception:
+                        # Continue with other assets if one chunk is unsupported.
+                        pass
+                    finally:
+                        chunk.free_data()
                 return target
 
             workers = max(1, min(8, os.cpu_count() or 1))
             max_pending = workers * 2
+            batch_size = 32
+            batch_count = (len(candidates) + batch_size - 1) // batch_size
+            batch_iterator = (
+                candidates[index:index + batch_size]
+                for index in range(0, len(candidates), batch_size)
+            )
             pending = set()
-            iterator = iter(candidates)
 
             try:
                 with ThreadPoolExecutor(
                     max_workers=workers,
                     thread_name_prefix='hash-extract'
                 ) as pool:
-                    for _ in range(min(max_pending, len(candidates))):
+                    for _ in range(min(max_pending, batch_count)):
                         try:
-                            pending.add(pool.submit(process_chunk, next(iterator)))
+                            pending.add(pool.submit(process_batch, next(batch_iterator)))
                         except StopIteration:
                             break
 
@@ -368,7 +374,7 @@ class ExtractedHashes:
                             for filename, entries in extracted.items():
                                 hashtables[filename].update(entries)
                             try:
-                                pending.add(pool.submit(process_chunk, next(iterator)))
+                                pending.add(pool.submit(process_batch, next(batch_iterator)))
                             except StopIteration:
                                 pass
             finally:
@@ -377,7 +383,6 @@ class ExtractedHashes:
                         stream.close()
                     except Exception:
                         pass
-
         # Direct asset inputs can be parsed without going through WAD decoding.
         for file_path in file_paths:
             lower_path = file_path.lower()

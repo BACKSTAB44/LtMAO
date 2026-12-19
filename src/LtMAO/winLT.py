@@ -439,6 +439,6 @@ class Shortcut:
         desktop_file = f'{userpaths.get_desktop()}/LtMAO.lnk'.replace('\\', '/')
         if os.path.exists(desktop_file):
             Shortcut.create_shortcut(desktop_file, icon_file)
-        launch_file = os.path.abspath('./LtMAO.lnk')
+        launch_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
         if os.path.exists(launch_file):
             Shortcut.create_shortcut(launch_file, icon_file)

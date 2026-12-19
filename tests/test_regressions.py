@@ -408,6 +408,26 @@ class BinRecoveryRegressionTests(unittest.TestCase):
 
 
 class WadRedirectRegressionTests(unittest.TestCase):
+    def test_raw_bytes_stream_supports_seek_read_and_eof(self):
+        from LtMAO.pyRitoFile.stream import BytesStream
+
+        payload = b'abcdef'
+        with BytesStream.reader(payload, raw=True) as stream:
+            self.assertEqual(stream.read(2), b'ab')
+            self.assertEqual(stream.tell(), 2)
+            stream.seek(1)
+            self.assertEqual(stream.read(3), b'bcd')
+            stream.seek(20)
+            self.assertEqual(stream.read(), b'')
+            self.assertEqual(stream.tell(), 20)
+            stream.seek(0)
+            self.assertEqual(stream.raw(), payload)
+
+    def test_binary_structs_are_reused(self):
+        from LtMAO.pyRitoFile.stream import _get_struct
+
+        self.assertIs(_get_struct('<I'), _get_struct('<I'))
+
     def test_satellite_chunk_is_parsed_as_redirect_not_empty_asset(self):
         from LtMAO.pyRitoFile.stream import BytesStream
         from LtMAO.pyRitoFile.wad import WADChunk, WADCompressionType

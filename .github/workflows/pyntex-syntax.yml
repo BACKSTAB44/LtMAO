@@ -210,7 +210,7 @@ jobs:
           texsmart_page = QWidget()
           control.build_texsmart(texsmart_page)
           assert not any(
-              button.text() in {"Enable TEX Thumbnails", "Disable TEX Thumbnails"}
+              button.text() in {"✓ Enable TEX Thumbnails", "✕ Disable TEX Thumbnails"}
               for button in texsmart_page.findChildren(QToolButton)
           )
           assert "LtMAO.tex_thumbnail_provider" not in sys.modules
@@ -220,8 +220,8 @@ jobs:
           winlt_buttons = {
               button.text() for button in winlt_page.findChildren(QToolButton)
           }
-          assert "Enable TEX Thumbnails" in winlt_buttons
-          assert "Disable TEX Thumbnails" in winlt_buttons
+          assert "✓ Enable TEX Thumbnails" in winlt_buttons
+          assert "✕ Disable TEX Thumbnails" in winlt_buttons
           assert not any(
               "TEX thumbnails:" in label.text()
               for label in winlt_page.findChildren(QLabel)
@@ -253,6 +253,7 @@ jobs:
           # All four window edges and all four corners must have resize hitboxes.
           resize_window = QMainWindow()
           resize_window.resize(500, 400)
+          resize_window.setCentralWidget(QWidget())
           qtGUI.build_grips(resize_window)
           resize_window.resize(501, 401)
           app.processEvents()

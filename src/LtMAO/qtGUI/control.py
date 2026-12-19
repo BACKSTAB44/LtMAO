@@ -1707,7 +1707,8 @@ def build_winLT(widget: QWidget):
     layout2 = QHBoxLayout()
     treewidget = QTreeWidget()
     treewidget.setHeaderHidden(True)
-    treewidget.setSelectionMode(treewidget.SelectionMode.SingleSelection)
+    # Context toggles should not leave a selected tree row highlighted.
+    treewidget.setSelectionMode(treewidget.SelectionMode.NoSelection)
     for shell_id in winLT.Context.submenus:
         shell_item = QTreeWidgetItem(treewidget)
         shell_item.setText(0, f'💬 {shell_id}')
@@ -1716,6 +1717,8 @@ def build_winLT(widget: QWidget):
             command_item.setText(0, '')
             checkbox = QCheckBox(f'🔧 {winLT.Context.commands[command_id]["desc"]}')
             checkbox.setObjectName('winLTContextCheckBox')
+            # Clicking a toggle must not leave a persistent focus highlight.
+            checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             checkbox.setSizePolicy(
                 QSizePolicy.Policy.Expanding,
                 QSizePolicy.Policy.Fixed,

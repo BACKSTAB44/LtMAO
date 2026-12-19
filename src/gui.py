@@ -36,14 +36,16 @@ def start_hash_sync():
     import threading
     import traceback
 
-    from LtMAO import setting, hash_helper
+    from LtMAO import setting
 
-    # Resolve user-configured hash paths before the worker starts.
+    # Settings are a small local JSON file and must be available before
+    # constructing the window. Hash helper and parser imports run in the worker.
     setting.init()
-    hash_helper.init()
 
     def sync_hashes():
         try:
+            from LtMAO import hash_helper
+            hash_helper.init()
             hash_helper.CDTBHashes.sync_all()
         except Exception:
             log_file = os.path.join(ROOT_DIR, 'pref', 'hash_sync_error.log')

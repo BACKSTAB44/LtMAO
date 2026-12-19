@@ -30,6 +30,8 @@ from PySide6.QtWidgets import (
     QToolButton, 
     QSizeGrip,
     QSystemTrayIcon,
+    QScrollArea,
+    QSizePolicy,
 )
 
 from . import control, helper, log
@@ -69,6 +71,7 @@ def init_theme():
     theme_dir = './res/themes/raora'
     theme_paths = {
         'splash': f'{theme_dir}/splash.png',
+        'background': f'{theme_dir}/background.png',
         'titlebaricon': f'{theme_dir}/titlebaricon.png',
         'appicon': f'{theme_dir}/appicon.ico'
     }
@@ -307,6 +310,15 @@ def after_window_shown():
     # Network and shortcut work starts after the GUI is visible.
     helper.SafeThread.start('check_version', lambda: check_version(qtwidgets.title_label))
     helper.SafeThread.start('sync_changelog', sync_changelog)
+    # Preload common tool modules away from the GUI thread so first-time
+    # navigation to hash, mask, and WAD tools is more responsive.
+    def preload_tool_modules():
+        try:
+            from .. import mask_viewer, wad_tool, pyRitoFile
+        except Exception as error:
+            print(f'qtGUI: Error: Preload tool modules: {error}')
+
+    helper.SafeThread.start('preload_tool_modules', preload_tool_modules)
     def create_launch_shortcut():
         from .. import winLT
         try:
@@ -374,16 +386,23 @@ def build_main_window(window: QMainWindow):
     window.setContentsMargins(0, 0, 0, 0)
     window.setStyleSheet(qtwidgets.window_stylesheet)
     build_grips(window)
-    # Use a plain solid-color central widget instead of a wallpaper image.
-    central_widget = QWidget()
-    central_widget.setObjectName('mainWidget')
-    central_widget.setStyleSheet(
-        '#mainWidget { background-color: rgb(24, 22, 28); border: 1px solid black; }'
+    # Use the old default Raora background as a static image.
+    background_widget = QLabel()
+    background_widget.setObjectName('backgroundWidget')
+    background_pixmap = QPixmap(qtwidgets.theme_paths['background'])
+    if background_pixmap.isNull():
+        raise RuntimeError(
+            f"Could not load the static GUI background: {qtwidgets.theme_paths['background']}"
+        )
+    background_widget.setPixmap(background_pixmap)
+    background_widget.setScaledContents(True)
+    background_widget.setStyleSheet(
+        '#backgroundWidget { border: 1px solid black; }'
     )
     layout = QVBoxLayout()
-    build_main_layout(central_widget, layout)
-    central_widget.setLayout(layout)
-    window.setCentralWidget(central_widget)
+    build_main_layout(background_widget, layout)
+    background_widget.setLayout(layout)
+    window.setCentralWidget(background_widget)
 
     # events
     def changeEvent(event):
@@ -640,11 +659,32 @@ def build_midcontent(widget: QWidget, layout: QBoxLayout):
         c.widget = control_button
         control_button.clicked.connect(lambda event, page_id=c.page_id: control.on_page_id_changed(event, page_id))
         control_layout.addWidget(control_button, stretch=1)
-        # create content
+        # Isolate each tool page's minimum-size hints so page contents
+        # cannot resize the top-level window when switched into view.
         content_widget = QWidget()
-        content_widget.setVisible(False)
-        c.content = content_widget  
-        layout.addWidget(content_widget, stretch=99)
+        content_widget.setMinimumWidth(0)
+        content_widget.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Expanding,
+        )
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setMinimumWidth(0)
+        scroll_area.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        scroll_area.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        scroll_area.setWidget(content_widget)
+        scroll_area.setVisible(False)
+        c.content = content_widget
+        c.container = scroll_area
+        layout.addWidget(scroll_area, stretch=99)
     control_layout.addStretch()
 
     print('qtGUI: Finish: Build mid content.')

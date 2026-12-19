@@ -11,6 +11,7 @@ on:
       - "src/LtMAO/native/modpkg_helper.exe"
       - "native/modpkg-helper/Cargo.lock"
       - "res/tools/texconv.exe"
+      - "res/themes/raora/background.png"
   pull_request:
     branches:
       - ritobin-update
@@ -24,6 +25,9 @@ on:
       - "src/LtMAO/ritobin_text.py"
       - "src/LtMAO/pyRitoFile/wad.py"
       - "src/LtMAO/qtGUI/control.py"
+      - "src/LtMAO/qtGUI/__init__.py"
+      - "src/LtMAO/hash_helper.py"
+      - "src/gui.py"
       - "src/LtMAO/tex_thumbnail_provider.py"
       - "tests/test_tex_thumbnail_provider.py"
       - "tests/test_mipmap_stripper.py"
@@ -58,6 +62,9 @@ jobs:
             src/LtMAO/file_inspector.py \
             src/LtMAO/pyRitoFile/wad.py \
             src/LtMAO/qtGUI/control.py \
+            src/LtMAO/qtGUI/__init__.py \
+            src/LtMAO/hash_helper.py \
+            src/gui.py \
             src/LtMAO/tools.py \
             src/LtMAO/texsmart.py \
             src/LtMAO/tex_thumbnail_provider.py \
@@ -140,11 +147,37 @@ jobs:
           '@ | & ".\cpy\python.exe" -
           if ($LASTEXITCODE -ne 0) { throw "Texconv integration tests failed." }
 
+      - name: Restore the default background as a static picture
+        shell: pwsh
+        run: |
+          $source = Join-Path $env:TEMP "ltmao-raora-background.gif"
+          $url = "https://raw.githubusercontent.com/BACKSTAB44/LtMAO/9494024ad8635037f6eb53099eea880f09cc9398/res/themes/raora/background.gif"
+          Invoke-WebRequest -Uri $url -OutFile $source
+          if ((Get-Item $source).Length -ne 39318) { throw "Unexpected historic Raora background size." }
+          $env:PYTHONPATH = (Resolve-Path "src").Path
+          $env:LTMAO_BACKGROUND_SOURCE = $source
+          @'
+          import os
+          from pathlib import Path
+          from PIL import Image
+
+          source = Path(os.environ["LTMAO_BACKGROUND_SOURCE"])
+          output = Path("res/themes/raora/background.png")
+          output.parent.mkdir(parents=True, exist_ok=True)
+          with Image.open(source) as image:
+              image.seek(0)
+              first_frame = image.convert("RGBA")
+              first_frame.save(output, format="PNG", optimize=True)
+              print(f"Static background: {image.size[0]}x{image.size[1]}, {output.stat().st_size} bytes.")
+          '@ | & ".\cpy\python.exe" -
+          if ($LASTEXITCODE -ne 0) { throw "Static background generation failed." }
+          if (-not (Test-Path -LiteralPath "res/themes/raora/background.png")) { throw "Static background is missing." }
+
       - name: Verify trimmed bundled Qt runtime
         shell: pwsh
         run: |
           $env:PYTHONPATH = (Resolve-Path "src").Path
-          & ".\cpy\python.exe" -c "from PySide6.QtCore import Qt; from PySide6.QtGui import QPixmap; from PySide6.QtSvg import QSvgRenderer; from PySide6.QtWidgets import QApplication, QWidget; import qdarktheme; app = QApplication([]); qdarktheme.setup_theme('dark', corner_shape='sharp'); assert not QPixmap('res/themes/raora/splash.png').isNull(); assert not QPixmap('res/themes/raora/appicon.ico').isNull(); QWidget(); print('Trimmed PySide6 runtime OK.')"
+          & ".\cpy\python.exe" -c "from PySide6.QtCore import Qt; from PySide6.QtGui import QPixmap; from PySide6.QtSvg import QSvgRenderer; from PySide6.QtWidgets import QApplication, QWidget; import qdarktheme; app = QApplication([]); qdarktheme.setup_theme('dark', corner_shape='sharp'); assert not QPixmap('res/themes/raora/splash.png').isNull(); assert not QPixmap('res/themes/raora/appicon.ico').isNull(); assert not QPixmap('res/themes/raora/background.png').isNull(); QWidget(); print('Trimmed PySide6 runtime OK.')"
 
       - name: Compress BNK event-name database
         shell: pwsh
@@ -188,12 +221,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if (-not (Test-Path -LiteralPath "res/tools/texconv.exe")) { throw "texconv.exe was not downloaded." }
-          git add -A -- native/modpkg-helper/Cargo.lock src/LtMAO/native/modpkg_helper.exe res/bnk_tool/events_bnks.json.gz
+          git add -A -- native/modpkg-helper/Cargo.lock src/LtMAO/native/modpkg_helper.exe res/bnk_tool/events_bnks.json.gz res/themes/raora/background.png
           git add -f -- res/tools/texconv.exe
           git status --short
           git diff --cached --quiet
           if ($LASTEXITCODE -ne 0) {
-            git commit -m "Build bundled modpkg helper"
+            git commit -m "Build bundled runtime assets"
             git push
           } else {
             Write-Host "Bundled helper is already up to date."

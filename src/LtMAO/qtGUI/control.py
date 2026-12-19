@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
     QMessageBox,
     QGroupBox,
+    QSizePolicy,
 )
 from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence
 from PySide6.QtCore import Qt, QObject, Signal, Slot
@@ -44,6 +45,7 @@ class Control:
         self.page_id = page_id
         self.widget: QToolButton = None
         self.content: QWidget = None
+        self.container: QWidget = None
         self.build_command = build_command
         self.built = False
         
@@ -53,18 +55,19 @@ def on_page_id_changed(event, page_id):
         page_id = all[0].page_id if all else 100
 
     for c in all:
+        page_container = c.container or c.content
         if c.page_id == page_id:
-            # Construct expensive tool pages only when first opened.
+            # Construct each tool page only once, then show its stable container.
             if not c.built:
                 c.build_command(c.content)
                 c.built = True
-            c.content.setVisible(True)
+            page_container.setVisible(True)
             if c.page_id == 100:
                 c.widget.setStyleSheet(f'background-color: {qtwidgets.accent_color};')
             else:
                 c.widget.setChecked(True)
         else:
-            c.content.setVisible(False)
+            page_container.setVisible(False)
             if c.page_id == 100:
                 c.widget.setStyleSheet(f'QStatusBar {{ background-color: rgba(0, 0, 0, 127) }} QStatusBar:hover {{ background-color: {qtwidgets.accent_color}; }}')
             else:
@@ -81,7 +84,6 @@ all = [
     Control('🍋\nlemon3d', 8, lambda widget: build_lemon3d(widget)),
     Control('🛣️\ntexsmart', 9, lambda widget: build_texsmart(widget)),
     Control('🧱\nsco2scb', 12, lambda widget: build_sco2scb(widget)),
-    Control('📦\nmodpkg', 14, lambda widget: build_modpkg(widget)),
     Control('🔊\nbnk_tool', 10, lambda widget: build_bnk_tool(widget)),
     Control('📼\nwiwawe', 11, lambda widget: build_wiwawe(widget)),
     Control('🪟\nwinLT', 13, lambda widget: build_winLT(widget)),
@@ -89,18 +91,11 @@ all = [
 
 def build_hash_helper(widget: QWidget):
     from .. import hash_helper, pyRitoFile
+    hash_helper.init()
 
     layout = QVBoxLayout()
 
     # path hash + reset button
-    def get_hash_size(hash_id):
-        if hash_id == 0:
-            return hash_helper.CDTBHashes.calculate_size()
-        elif hash_id == 1:
-            return hash_helper.ExtractedHashes.calculate_size()
-        else:
-            return hash_helper.CustomHashes.calculate_size()
-
     def get_hash_path(hash_id):
         if hash_id == 0:
             return setting.get('CDTBHashes.local_dir', hash_helper.CDTBHashes.local_dir)
@@ -109,7 +104,49 @@ def build_hash_helper(widget: QWidget):
         else:
             return setting.get('CustomHashes.local_dir', hash_helper.CustomHashes.local_dir)
 
-    def set_hash_path(hash_id, label):
+    hash_names = ('CDTB', 'Extracted', 'Custom')
+    hash_size_labels = []
+
+    class HashSizeBridge(QObject):
+        completed = Signal(object)
+
+        def __init__(self):
+            super().__init__(widget)
+
+        @Slot(object)
+        def apply(self, sizes):
+            for hash_id, size in enumerate(sizes):
+                hash_size_labels[hash_id].setText(
+                    f'📖 {hash_names[hash_id]}: [{size}] {get_hash_path(hash_id)}'
+                )
+
+    hash_size_bridge = HashSizeBridge()
+    hash_size_bridge.completed.connect(hash_size_bridge.apply)
+
+    def refresh_hash_sizes():
+        for hash_id, label in enumerate(hash_size_labels):
+            label.setText(
+                f'📖 {hash_names[hash_id]}: [Calculating…] {get_hash_path(hash_id)}'
+            )
+
+        def calculate_sizes():
+            calculators = (
+                hash_helper.CDTBHashes.calculate_size,
+                hash_helper.ExtractedHashes.calculate_size,
+                hash_helper.CustomHashes.calculate_size,
+            )
+            sizes = []
+            for calculate in calculators:
+                try:
+                    sizes.append(calculate())
+                except Exception as error:
+                    print(f'hash_helper: Error: Calculate size: {error}')
+                    sizes.append('Unavailable')
+            hash_size_bridge.completed.emit(sizes)
+
+        helper.SafeThread.start('hash_helper_sizes', calculate_sizes)
+
+    def set_hash_path(hash_id):
         dialog = QFileDialog()
         dirpath = dialog.getExistingDirectory(widget, 'Select hash folder', setting.get('qtGUI.default_folder', ''))
         if dirpath != '':
@@ -133,7 +170,7 @@ def build_hash_helper(widget: QWidget):
                 hash_helper.CustomHashes.local_dir = abspath
                 setting.set('CustomHashes.local_dir', abspath)
             setting.save()
-            label.setText(f'📖 {hash_name}: {get_hash_size(hash_id)}] {get_hash_path(hash_id)}')
+            refresh_hash_sizes()
 
     def open_hash_path(hash_id):
         if hash_id == 0:
@@ -143,19 +180,26 @@ def build_hash_helper(widget: QWidget):
         else:
             os.startfile(lepath.abs(hash_helper.CustomHashes.local_dir))
     
-    for hash_id, hash_name in enumerate(['CDTB', 'Extracted', 'Custom']):
+    for hash_id, hash_name in enumerate(hash_names):
         layout2 = QHBoxLayout()
-        label = QLabel(f'📖 {hash_name}: [{get_hash_size(hash_id)}] {get_hash_path(hash_id)}')
+        label = QLabel(f'📖 {hash_name}: [Calculating…] {get_hash_path(hash_id)}')
+        label.setMinimumWidth(0)
+        label.setWordWrap(True)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        hash_size_labels.append(label)
         layout2.addWidget(label, stretch=8)
         button = QToolButton()
         button.setText('🛠️ Change')
-        button.clicked.connect(lambda event, id=hash_id: set_hash_path(id, label))
+        button.clicked.connect(lambda event, id=hash_id: set_hash_path(id))
         layout2.addWidget(button, stretch=1)
         button = QToolButton()
         button.setText('📂 Open')
         button.clicked.connect(lambda event, id=hash_id: open_hash_path(id))
         layout2.addWidget(button, stretch=1)
         layout.addLayout(layout2)
+
+    # Directory size scans can touch thousands of files. Keep them off the UI thread.
+    refresh_hash_sizes()
 
     layout2 = QHBoxLayout()
     button = QToolButton()
@@ -331,6 +375,7 @@ def build_hash_helper(widget: QWidget):
 
 def build_mask_viewer(widget: QWidget):
     from .. import hash_helper, mask_viewer, pyRitoFile
+    hash_helper.init()
     layout = QVBoxLayout()
     
     # browse layout
@@ -461,6 +506,7 @@ def build_mask_viewer(widget: QWidget):
 
 def build_wad_tool(widget: QWidget):
     from .. import hash_helper, pyRitoFile, wad_tool
+    hash_helper.init()
     layout = QVBoxLayout()
 
     qtwidgets.text_wad_paths = []
@@ -953,72 +999,6 @@ def build_sco2scb(widget: QWidget):
 
     helper.link_dnd_cmd(widget, dnd_cmd)
 
-
-
-def build_modpkg(widget: QWidget):
-    from .. import modpkg
-
-    layout = QVBoxLayout()
-    label = QLabel('Modpkg')
-    layout.addWidget(label)
-
-    def run_operation(operation, path):
-        def convert_thread():
-            try:
-                if operation == 'pack':
-                    result = modpkg.pack_folder(path)
-                else:
-                    result = modpkg.unpack_modpkg(path)
-                print(f'modpkg: {result}')
-            except Exception as error:
-                print(f'modpkg: Error: {path}: {error}')
-
-        helper.SafeThread.start('modpkg', convert_thread)
-
-    def select_folder():
-        dialog = QFileDialog()
-        path = dialog.getExistingDirectory(
-            widget,
-            'Select Folder',
-            setting.get('qtGUI.default_folder', '')
-        )
-        if path:
-            run_operation('pack', path)
-
-    def select_modpkg():
-        dialog = QFileDialog()
-        selection = dialog.getOpenFileName(
-            widget,
-            'Select Modpkg',
-            setting.get('qtGUI.default_folder', ''),
-            'Modpkg Files (*.modpkg)'
-        )
-        if selection[0]:
-            run_operation('unpack', selection[0])
-
-    buttons = QHBoxLayout()
-    pack_button = QToolButton()
-    pack_button.setText('📁 Pack Folder')
-    pack_button.clicked.connect(select_folder)
-    buttons.addWidget(pack_button)
-
-    unpack_button = QToolButton()
-    unpack_button.setText('📦 Unpack Modpkg')
-    unpack_button.clicked.connect(select_modpkg)
-    buttons.addWidget(unpack_button)
-    buttons.addStretch()
-    layout.addLayout(buttons)
-    layout.addStretch()
-    widget.setLayout(layout)
-
-    def dnd_cmd(paths):
-        for path in paths:
-            if os.path.isdir(path):
-                run_operation('pack', path)
-            elif path.lower().endswith('.modpkg'):
-                run_operation('unpack', path)
-
-    helper.link_dnd_cmd(widget, dnd_cmd)
 
 
 def build_texsmart(widget: QWidget):

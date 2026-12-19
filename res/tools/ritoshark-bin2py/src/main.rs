@@ -194,6 +194,85 @@ fn read_bin(path: &Path) -> Result<Bin, String> {
     }
 }
 
+/// Keep the empty linked-files section in canonical PROP text.
+///
+/// A number of legacy converters expect this section to exist even when the
+/// BIN has no linked files. RitoShark's generic printer omits empty collections,
+/// so restore this one required top-level section immediately after version.
+fn ensure_linked_section(mut rendered: String) -> String {
+    const LINKED_HEADER: &str = "linked: list[string] = {";
+    let Some(version_start) = rendered.find("version: u32 = ") else {
+        return rendered;
+    };
+    let Some(version_relative_end) = rendered[version_start..].find('\n') else {
+        return rendered;
+    };
+    let insertion_point = version_start + version_relative_end + 1;
+
+    if rendered[insertion_point..].starts_with(LINKED_HEADER) {
+        return rendered;
+    }
+
+    rendered.insert_str(insertion_point, "linked: list[string] = {}\n");
+    rendered
+}
+
+#[cfg(test)]
+mod linked_section_tests {
+    use super::ensure_linked_section;
+
+    #[test]
+    fn restores_empty_linked_section_after_version() {
+        let input = concat!(
+            "#PROP_text\n",
+            "type: string = \"PROP\"\n",
+            "version: u32 = 3\n",
+            "entries: map[hash,embed] = {\n",
+            "}\n",
+        );
+        let expected = concat!(
+            "#PROP_text\n",
+            "type: string = \"PROP\"\n",
+            "version: u32 = 3\n",
+            "linked: list[string] = {}\n",
+            "entries: map[hash,embed] = {\n",
+            "}\n",
+        );
+
+        assert_eq!(ensure_linked_section(input.to_string()), expected);
+    }
+
+    #[test]
+    fn does_not_duplicate_a_populated_linked_section() {
+        let input = concat!(
+            "#PROP_text\n",
+            "type: string = \"PROP\"\n",
+            "version: u32 = 3\n",
+            "linked: list[string] = {\n",
+            "    \"DATA/Characters/Rengar/Animations/Skin0.bin\"\n",
+            "}\n",
+            "entries: map[hash,embed] = {\n",
+            "}\n",
+        );
+
+        assert_eq!(ensure_linked_section(input.to_string()), input);
+    }
+
+    #[test]
+    fn leaves_existing_empty_linked_section_unchanged() {
+        let input = concat!(
+            "#PTCH_text\n",
+            "type: string = \"PTCH\"\n",
+            "version: u32 = 3\n",
+            "linked: list[string] = {}\n",
+            "entries: map[hash,embed] = {\n",
+            "}\n",
+        );
+
+        assert_eq!(ensure_linked_section(input.to_string()), input);
+    }
+}
+
 fn manifest_pairs(path: &Path) -> Result<Vec<[String; 2]>, String> {
     let data = fs::read(path).map_err(|error| format!("could not read manifest: {error}"))?;
     serde_json::from_slice(&data).map_err(|error| format!("invalid manifest: {error}"))
@@ -251,6 +330,7 @@ fn run(options: Options) -> Result<(), String> {
             let tree = read_bin(Path::new(&pair[0]))?;
             let rendered = catch_unwind(AssertUnwindSafe(|| bin::to_text(&tree, Some(&mapper))))
                 .map_err(|_| "RitoShark text writer panicked".to_string())?;
+            let rendered = ensure_linked_section(rendered);
             let output = Path::new(&pair[1]);
             if let Some(parent) = output.parent().filter(|parent| !parent.as_os_str().is_empty()) {
                 fs::create_dir_all(parent)

@@ -250,6 +250,33 @@ jobs:
           assert len(titlebar_buttons) == 5
           assert all(button.height() == titlebar.height() for button in titlebar_buttons)
 
+          # All four window edges and all four corners must have resize hitboxes.
+          resize_window = QMainWindow()
+          resize_window.resize(500, 400)
+          qtGUI.build_grips(resize_window)
+          resize_window.resize(501, 401)
+          app.processEvents()
+          resize_grips = {
+              grip.objectName(): grip
+              for grip in resize_window.findChildren(QWidget)
+              if grip.objectName().startswith("resizeGrip")
+          }
+          expected_grips = {
+              "resizeGripTop": (6, 0, 489, 6),
+              "resizeGripBottom": (6, 395, 489, 6),
+              "resizeGripLeft": (0, 6, 6, 389),
+              "resizeGripRight": (495, 6, 6, 389),
+              "resizeGripTopLeft": (0, 0, 6, 6),
+              "resizeGripTopRight": (495, 0, 6, 6),
+              "resizeGripBottomLeft": (0, 395, 6, 6),
+              "resizeGripBottomRight": (495, 395, 6, 6),
+          }
+          assert set(resize_grips) == set(expected_grips)
+          assert {
+              name: grip.geometry().getRect()
+              for name, grip in resize_grips.items()
+          } == expected_grips
+
           # Pillow's optional FreeType extension is deliberately excluded.
           # Actual LtMAO uses Pillow for texture I/O and UV line drawing.
           uv_test = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
@@ -297,7 +324,7 @@ jobs:
               else:
                   sys.modules[module_name] = original_module
 
-          print("Qt Fusion palette, deferred controls, WebP background, WinLT settings hover, compact thumbnail controls, title-bar hitboxes, ICO, Pillow UV drawing, COM, and startup logging OK.")
+          print("Qt Fusion palette, deferred controls, WebP background, WinLT settings hover, compact thumbnail controls, title-bar hitboxes, eight-way window resizing, ICO, Pillow UV drawing, COM, and startup logging OK.")
           '@ | & ".\cpy\python.exe" -
           if ($LASTEXITCODE -ne 0) { throw "Qt runtime verification failed." }
 

@@ -3,6 +3,8 @@ from PySide6.QtCore import (
     QEvent,
     QRect,
     QTimer,
+    QObject,
+    Signal,
 )
 from PySide6.QtGui import (
     QFontDatabase,
@@ -35,6 +37,21 @@ from .. import setting
 import os.path
 
 qtwidgets = helper.Keeper()
+
+
+class ChangelogBridge(QObject):
+    text_ready = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.text_ready.connect(self.apply_text)
+
+    def apply_text(self, text):
+        # This slot runs on the GUI thread, even when emitted by the sync worker.
+        qtwidgets.changelog_text = text
+        changelog = getattr(qtwidgets, 'changelog', None)
+        if changelog is not None:
+            changelog.setPlainText(text)
 
 # main
 def show():
@@ -237,7 +254,7 @@ def check_version(label):
         print(f'qtGUI: check_version: Error: {str(e)}')
     print('qtGUI: Finish: Check version.')
 
-def sync_changelog(changelog):
+def sync_changelog():
     import requests
     full_changelog_text = ''
     local_file = './pref/changelog.txt'
@@ -262,7 +279,7 @@ def sync_changelog(changelog):
                 full_changelog_text = f.read()
         else:
             full_changelog_text = 'get_changelog: Error: Download changelog failed, no local changelog to read.'
-    changelog.insertPlainText(full_changelog_text)
+    qtwidgets.changelog_bridge.text_ready.emit(full_changelog_text)
     print('qtGUI: Finish: Sync changelog.')
 
 # events
@@ -291,7 +308,7 @@ def after_window_shown():
     )
     # Network and shortcut work starts after the GUI is visible.
     helper.SafeThread.start('check_version', lambda: check_version(qtwidgets.title_label))
-    helper.SafeThread.start('sync_changelog', lambda: sync_changelog(qtwidgets.changelog))
+    helper.SafeThread.start('sync_changelog', sync_changelog)
     def create_launch_shortcut():
         from .. import winLT
         try:
@@ -311,6 +328,8 @@ def build_app():
     import qdarktheme
     qdarktheme.enable_hi_dpi()
     qtwidgets.app = app = QApplication([])
+    qtwidgets.changelog_text = ''
+    qtwidgets.changelog_bridge = ChangelogBridge()
     qdarktheme.setup_theme('dark', corner_shape='sharp')
 
     before_splash()

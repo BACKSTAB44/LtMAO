@@ -123,6 +123,11 @@ class _Search:
         # Object body starts after its size; it begins with path hash + property count.
         return self._object_body(4, end)
 
+    def object_body(self) -> bool:
+        # The caller already validated the sized record and passes only its
+        # body, avoiding a temporary 4-byte size prefix + body concatenation.
+        return self._object_body(0, len(self.data))
+
     def _object_body(self, pos: int, end: int) -> bool:
         count = self._u16(pos + 4, end)
         if count is None:
@@ -346,6 +351,21 @@ def resolve_object_hash_widths(record: bytes | bytearray | memoryview) -> set[in
     if search.ambiguous:
         raise AmbiguousHashWidthError("BIN object contains an ambiguous map hash width")
     raise HashWidthResolutionError("BIN object size does not match any valid 4/8-byte hash layout")
+
+
+def resolve_object_body_hash_widths(body: bytes | bytearray | memoryview) -> set[int]:
+    """Resolve 8-byte Hash payloads from an object's body without its size prefix.
+
+    Returned offsets retain the original object-record convention, i.e. they
+    include the four-byte size header. The body must be exactly the declared
+    object body length supplied by the BIN reader.
+    """
+    search = _Search(body)
+    if search.object_body():
+        return {offset + 4 for offset in search.wide}
+    if search.ambiguous:
+        raise AmbiguousHashWidthError("BIN object contains an ambiguous map hash width")
+    raise HashWidthResolutionError("BIN object body does not match any valid 4/8-byte hash layout")
 
 
 def resolve_value_hash_widths(data: bytes | bytearray | memoryview, kind: int) -> set[int]:

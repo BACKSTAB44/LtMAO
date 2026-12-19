@@ -17,6 +17,8 @@ on:
       - "src/LtMAO/ritobin_text.py"
       - "src/LtMAO/pyRitoFile/wad.py"
       - "src/LtMAO/qtGUI/control.py"
+      - "src/LtMAO/tex_thumbnail_provider.py"
+      - "tests/test_tex_thumbnail_provider.py"
       - "src/LtMAO/winLT.py"
       - "src/cli.py"
 
@@ -43,6 +45,7 @@ jobs:
             src/LtMAO/file_inspector.py \
             src/LtMAO/pyRitoFile/wad.py \
             src/LtMAO/qtGUI/control.py \
+            src/LtMAO/tex_thumbnail_provider.py \
             src/LtMAO/winLT.py \
             src/cli.py
 

@@ -208,6 +208,71 @@ class WadRedirectRegressionTests(unittest.TestCase):
         self.assertEqual(chunk.redirect, redirect)
         self.assertIsNone(chunk.data)
 
+    def test_unpack_keeps_real_assets_and_records_satellite_redirects(self):
+        import json
+        from unittest.mock import patch
+
+        from LtMAO import wad_tool
+        from LtMAO.pyRitoFile.wad import WADCompressionType
+
+        class FakeChunk:
+            def __init__(self, name, compression_type, data=None, redirect=None):
+                self.hash = name
+                self.compression_type = compression_type
+                self.extension = 'bin' if data is not None else None
+                self.data = data
+                self.redirect = redirect
+
+            def read_data(self, stream):
+                return None
+
+            def free_data(self):
+                self.data = None
+
+        class FakeWAD:
+            def __init__(self):
+                self.chunks = [
+                    FakeChunk(
+                        'assets/normal.bin',
+                        WADCompressionType.Raw,
+                        data=b'asset bytes',
+                    ),
+                    FakeChunk(
+                        'assets/redirected.bin',
+                        WADCompressionType.Satellite,
+                        redirect='assets/external/target.bin',
+                    ),
+                ]
+
+            def read(self, path):
+                return self
+
+            def un_hash(self, hashtables):
+                return None
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = os.path.join(directory, 'input.wad.client')
+            output = os.path.join(directory, 'unpacked')
+            Path(source).write_bytes(b'wad-placeholder')
+
+            with patch.object(wad_tool.pyRitoFile.wad, 'WAD', FakeWAD):
+                wad_tool.unpack(source, output, {})
+
+            asset_path = os.path.join(output, 'assets', 'normal.bin')
+            self.assertEqual(Path(asset_path).read_bytes(), b'asset bytes')
+            redirect_path = os.path.join(output, 'assets', 'redirected.bin')
+            self.assertFalse(os.path.exists(redirect_path))
+            with open(
+                os.path.join(output, 'satellite_redirects.json'),
+                'r',
+                encoding='utf-8',
+            ) as redirects_file:
+                redirects = json.load(redirects_file)
+            self.assertEqual(
+                redirects,
+                {'assets/redirected.bin': 'assets/external/target.bin'},
+            )
+
 
 @unittest.skipUnless(os.name == 'nt', 'Explorer registry is Windows-only')
 class WinLTRegistryRegressionTests(unittest.TestCase):

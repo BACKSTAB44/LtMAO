@@ -459,15 +459,25 @@ class Context:
 class Shortcut:
     @staticmethod
     def create_shortcut(path, icon_file):
-        from win32com.client import Dispatch
-        shell = Dispatch('WScript.Shell')
-        shortcut = shell.CreateShortCut(path)
-        shortcut.Targetpath = os.path.abspath(pythonw_file)
-        shortcut.WorkingDirectory = ROOT_DIR
-        shortcut.Arguments = f'"{gui_file}"'
-        shortcut.IconLocation = os.path.abspath(icon_file)
-        shortcut.Description = 'Run LtMAO'
-        shortcut.save()
+        # Shortcut creation runs in a background worker during startup.
+        # COM must be initialized separately on every thread that uses it.
+        import pywin32_bootstrap
+        import pythoncom
+
+        pythoncom.CoInitialize()
+        try:
+            from win32com.client import Dispatch
+
+            shell = Dispatch('WScript.Shell')
+            shortcut = shell.CreateShortCut(path)
+            shortcut.Targetpath = os.path.abspath(pythonw_file)
+            shortcut.WorkingDirectory = ROOT_DIR
+            shortcut.Arguments = f'"{gui_file}"'
+            shortcut.IconLocation = os.path.abspath(icon_file)
+            shortcut.Description = 'Run LtMAO'
+            shortcut.save()
+        finally:
+            pythoncom.CoUninitialize()
 
     @staticmethod
     def create_desktop(icon_file):

@@ -527,7 +527,7 @@ class BIN:
     def __json__(self):
         return {key: getattr(self, key) for key in self.__slots__}
 
-    def read(self, path, raw=False):
+    def read(self, path, raw=False, skip_ambiguous_entries=False):
         with BytesStream.reader(path, raw) as bs:
             # header
             self.signature, = bs.read_s(4, encoding='utf-8')
@@ -567,10 +567,25 @@ class BIN:
                         raise ValueError('Truncated BIN object record.')
                     record = object_size.to_bytes(4, 'little') + object_body
 
-                    if legacy:
-                        wide_offsets = set()
-                    else:
-                        wide_offsets = resolve_object_hash_widths(record)
+                    try:
+                        if legacy:
+                            wide_offsets = set()
+                        else:
+                            wide_offsets = resolve_object_hash_widths(record)
+                    except AmbiguousHashWidthError:
+                        if not skip_ambiguous_entries:
+                            raise
+                        # Hash extraction can still use the remaining objects
+                        # in this BIN. Keep the entry identity, skip only this
+                        # object's fields, and resume at its declared boundary.
+                        entry.hash = BINHasher.hash_to_hex(
+                            int.from_bytes(object_body[:4], 'little')
+                        )
+                        entry.data = []
+                        bs.wide_hash_offsets = set()
+                        bs.seek(record_start + 4 + object_size)
+                        continue
+
                     bs.wide_hash_offsets = {record_start + offset for offset in wide_offsets}
 
                     bs.seek(record_start + 4)

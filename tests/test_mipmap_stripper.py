@@ -31,7 +31,7 @@ def tex_level_sizes(width, height, format_code):
     ]
 
 
-def make_dds(width, height, fourcc=bytes(4), mip_count=2, caps2=0, depth=0,
+def make_dds(width, height, fourcc=b"DXT1", mip_count=2, caps2=0, depth=0,
              flags=0x00021007, rgb_bit_count=0, payload=None):
     header = bytearray(128)
     header[:4] = b"TEX" + bytes([0])

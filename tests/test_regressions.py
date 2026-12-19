@@ -345,6 +345,44 @@ class HashStorageRegressionTests(unittest.TestCase):
 
 
 class BinRecoveryRegressionTests(unittest.TestCase):
+    def test_object_body_hash_width_resolver_matches_sized_record(self):
+        from LtMAO.pyRitoFile.bin import BIN
+        from LtMAO.pyRitoFile.hash_width import (
+            resolve_object_body_hash_widths,
+            resolve_object_hash_widths,
+        )
+
+        entry_hash = 0x11111111
+        property_hash = 0x22222222
+        entry_type = 0x33333333
+        wide_value = 0x123456789ABCDEF0
+
+        for value_format, value in (('<I', 0x12345678), ('<Q', wide_value)):
+            with self.subTest(value_format=value_format):
+                body = (
+                    struct.pack('<IH', entry_hash, 1)
+                    + struct.pack('<IB', property_hash, 17)
+                    + struct.pack(value_format, value)
+                )
+                sized_record = struct.pack('<I', len(body)) + body
+                self.assertEqual(
+                    resolve_object_body_hash_widths(body),
+                    resolve_object_hash_widths(sized_record),
+                )
+
+                wad_bin = (
+                    b'PROP'
+                    + struct.pack('<III', 3, 0, 1)
+                    + struct.pack('<I', entry_type)
+                    + sized_record
+                )
+                parsed = BIN().read(wad_bin, raw=True)
+                expected_width = 16 if value_format == '<Q' else 8
+                self.assertEqual(
+                    parsed.entries[0].data[0].data,
+                    f'{value:0{expected_width}x}',
+                )
+
     def test_extraction_mode_skips_bad_record_and_keeps_later_entries(self):
         from LtMAO.pyRitoFile.bin import BIN
 

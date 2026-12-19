@@ -34,7 +34,10 @@ fn main() {
 
 fn unpack_modpkg(archive_path: &Path) -> Result<String, String> {
     if !archive_path.is_file()
-        || !archive_path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("modpkg"))
+        || !archive_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("modpkg"))
     {
         return Err(format!("{} is not an existing .modpkg file", archive_path.display()));
     }
@@ -129,13 +132,14 @@ fn pack_modpkg(project_dir: &Path) -> Result<String, String> {
         .map_err(|e| format!("could not read mod project: {e}"))?;
 
     let marker_name = read_origin_name(project_dir)?;
+    let restore_original_name = marker_name.is_some();
     let archive_name = marker_name.unwrap_or_else(|| {
         packer.project().package_file_name(None, PackageFormat::Modpkg)
     });
     validate_archive_name(&archive_name)?;
 
     let parent = project_dir.parent().unwrap_or_else(|| Path::new("."));
-    let output_path = if marker_name.is_some() {
+    let output_path = if restore_original_name {
         parent.join(&archive_name)
     } else {
         unique_file(parent, &archive_name)
@@ -241,7 +245,10 @@ fn validate_archive_name(name: &str) -> Result<(), String> {
     let path = Path::new(name);
     if name.trim().is_empty()
         || path.file_name().and_then(|part| part.to_str()) != Some(name)
-        || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("modpkg"))
+        || !path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("modpkg"))
     {
         return Err(format!("invalid modpkg output name: {name:?}"));
     }

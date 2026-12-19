@@ -106,6 +106,7 @@ class StartupRegressionTests(unittest.TestCase):
             status_file = os.path.join(directory, 'result.status')
             with (
                 patch.object(setting, 'init'),
+                patch('os.chdir'),
                 patch.object(LtMAO, 'winLT', fake_winlt, create=True),
                 patch.object(ctypes, 'windll', fake_windll, create=True),
             ):

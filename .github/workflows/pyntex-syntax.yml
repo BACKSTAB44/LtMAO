@@ -15,7 +15,6 @@ on:
       - "src/LtMAO/native/modpkg_helper.exe"
       - "native/modpkg-helper/Cargo.lock"
       - "res/tools/texconv.exe"
-      - "res/themes/raora/background.png"
       - "res/themes/raora/titlebaricon.png"
   pull_request:
     branches:
@@ -250,7 +249,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if (-not (Test-Path -LiteralPath "res/tools/texconv.exe")) { throw "texconv.exe was not downloaded." }
-          git add -A -- native/modpkg-helper/Cargo.lock src/LtMAO/native/modpkg_helper.exe res/bnk_tool/events_bnks.json.gz res/themes/raora/background.png res/themes/raora/titlebaricon.png
+          git add -A -- native/modpkg-helper/Cargo.lock src/LtMAO/native/modpkg_helper.exe res/bnk_tool/events_bnks.json.gz res/themes/raora/titlebaricon.png
           git add -f -- res/tools/texconv.exe
           git status --short
           git diff --cached --quiet

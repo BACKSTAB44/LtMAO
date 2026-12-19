@@ -565,7 +565,7 @@ class ExtractedHashes:
                             # streams a bounded prefix from compressed chunks too,
                             # instead of fully decompressing every unknown WAD entry.
                             prefix = chunk.read_prefix(stream, size=8)
-                            extension = pyRitoFile.wad.WADExtensioner.guess_extension(prefix)
+                            extension = pyRitoFile.wad.WADExtensioner.guess_asset_extension(prefix)
                             if extension not in ('bin', 'skn', 'skl'):
                                 continue
                             chunk.extension = extension

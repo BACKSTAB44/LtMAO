@@ -545,68 +545,124 @@ def build_main_window(window: QMainWindow):
     print('qtGUI: Finish: Build main window.')
 
 def build_grips(window: QMainWindow):
-    def build_edge_grip(edge):
+    grip_size = 6
+
+    def build_edge_grip(name, edges, cursor):
         edge_grip = QWidget(window)
+        edge_grip.setObjectName(f'resizeGrip{name}')
         edge_grip.setStyleSheet('background-color: transparent')
-        if edge == Qt.Edge.RightEdge:
-            edge_grip.setCursor(Qt.CursorShape.SizeHorCursor)
-        else:
-            edge_grip.setCursor(Qt.CursorShape.SizeVerCursor)
+        edge_grip.setCursor(cursor)
+        edge_grip.resize_start_pos = None
+        edge_grip.resize_start_geometry = None
+
         def mousePressEvent(event):
             if event.button() == Qt.MouseButton.LeftButton:
-                edge_grip.mousePos = event.pos()
+                edge_grip.resize_start_pos = event.globalPosition().toPoint()
+                edge_grip.resize_start_geometry = window.geometry()
             event.accept()
+
         def mouseMoveEvent(event):
-            if edge_grip.mousePos is not None:
-                delta = event.pos() - edge_grip.mousePos
-                if edge == Qt.Edge.RightEdge:
-                    window = edge_grip.window()
-                    width = max(window.minimumWidth(), window.width() + delta.x())
-                    window.resize(width, window.height())
-                else:
-                    window = edge_grip.window()
-                    height = max(window.minimumHeight(), window.height() + delta.y())
-                    window.resize(window.width(), height)
+            if (
+                edge_grip.resize_start_pos is not None
+                and event.buttons() & Qt.MouseButton.LeftButton
+            ):
+                delta = event.globalPosition().toPoint() - edge_grip.resize_start_pos
+                start = edge_grip.resize_start_geometry
+
+                x = start.x()
+                y = start.y()
+                width = start.width()
+                height = start.height()
+
+                if edges & Qt.Edge.LeftEdge:
+                    width = max(window.minimumWidth(), start.width() - delta.x())
+                    x = start.x() + start.width() - width
+                elif edges & Qt.Edge.RightEdge:
+                    width = max(window.minimumWidth(), start.width() + delta.x())
+
+                if edges & Qt.Edge.TopEdge:
+                    height = max(window.minimumHeight(), start.height() - delta.y())
+                    y = start.y() + start.height() - height
+                elif edges & Qt.Edge.BottomEdge:
+                    height = max(window.minimumHeight(), start.height() + delta.y())
+
+                window.setGeometry(x, y, width, height)
             event.accept()
+
         def mouseReleaseEvent(event):
-            edge_grip.mousePos = None
+            edge_grip.resize_start_pos = None
+            edge_grip.resize_start_geometry = None
             geometry = window.geometry()
-            setting.set('qtGUI.geometry', [geometry.x(), geometry.y(), geometry.width(), geometry.height()])
+            setting.set(
+                'qtGUI.geometry',
+                [geometry.x(), geometry.y(), geometry.width(), geometry.height()],
+            )
             setting.save()
             event.accept()
+
         edge_grip.mousePressEvent = mousePressEvent
         edge_grip.mouseMoveEvent = mouseMoveEvent
         edge_grip.mouseReleaseEvent = mouseReleaseEvent
         return edge_grip
 
-    def build_corner_grip():
-        corner_grip = QSizeGrip(window)
-        corner_grip.setFixedSize(grip_size, grip_size)
-        corner_grip.setStyleSheet('background-color: transparent')
-        def mouseReleaseEvent(event):
-            geometry = window.geometry()
-            setting.set('qtGUI.geometry', [geometry.x(), geometry.y(), geometry.width(), geometry.height()])
-            setting.save()
-            event.accept()
-        corner_grip.mouseReleaseEvent = mouseReleaseEvent
-        return corner_grip
+    horizontal = Qt.CursorShape.SizeHorCursor
+    vertical = Qt.CursorShape.SizeVerCursor
+    forward_diagonal = Qt.CursorShape.SizeFDiagCursor
+    backward_diagonal = Qt.CursorShape.SizeBDiagCursor
 
-    grip_size = 6
-    right_edge_grip = build_edge_grip(Qt.Edge.RightEdge)
-    bot_edge_grip = build_edge_grip(Qt.Edge.BottomEdge)
-    bot_right_corner_grip = build_corner_grip()
+    grips = {
+        'top': build_edge_grip('Top', Qt.Edge.TopEdge, vertical),
+        'bottom': build_edge_grip('Bottom', Qt.Edge.BottomEdge, vertical),
+        'left': build_edge_grip('Left', Qt.Edge.LeftEdge, horizontal),
+        'right': build_edge_grip('Right', Qt.Edge.RightEdge, horizontal),
+        'top_left': build_edge_grip(
+            'TopLeft', Qt.Edge.TopEdge | Qt.Edge.LeftEdge, forward_diagonal
+        ),
+        'top_right': build_edge_grip(
+            'TopRight', Qt.Edge.TopEdge | Qt.Edge.RightEdge, backward_diagonal
+        ),
+        'bottom_left': build_edge_grip(
+            'BottomLeft', Qt.Edge.BottomEdge | Qt.Edge.LeftEdge, backward_diagonal
+        ),
+        'bottom_right': build_edge_grip(
+            'BottomRight', Qt.Edge.BottomEdge | Qt.Edge.RightEdge, forward_diagonal
+        ),
+    }
+
     def resizeEvent(event):
-        out_rect = window.rect()
-        in_rect = out_rect.adjusted(grip_size, grip_size,-grip_size, -grip_size)
-        right_edge_grip.setGeometry(in_rect.left() + in_rect.width(), in_rect.top(), grip_size, in_rect.height())
-        bot_edge_grip.setGeometry(grip_size, in_rect.top() + in_rect.height(), in_rect.width(), grip_size)
-        bot_right_corner_grip.setGeometry(QRect(out_rect.bottomRight(), in_rect.bottomRight()).normalized())
-        right_edge_grip.raise_()
-        bot_edge_grip.raise_()
-        bot_right_corner_grip.raise_()
+        width = window.width()
+        height = window.height()
+        edge_length = max(0, width - 2 * grip_size)
+        edge_height = max(0, height - 2 * grip_size)
+
+        grips['top'].setGeometry(grip_size, 0, edge_length, grip_size)
+        grips['bottom'].setGeometry(
+            grip_size, height - grip_size, edge_length, grip_size
+        )
+        grips['left'].setGeometry(0, grip_size, grip_size, edge_height)
+        grips['right'].setGeometry(
+            width - grip_size, grip_size, grip_size, edge_height
+        )
+
+        grips['top_left'].setGeometry(0, 0, grip_size, grip_size)
+        grips['top_right'].setGeometry(
+            width - grip_size, 0, grip_size, grip_size
+        )
+        grips['bottom_left'].setGeometry(
+            0, height - grip_size, grip_size, grip_size
+        )
+        grips['bottom_right'].setGeometry(
+            width - grip_size, height - grip_size, grip_size, grip_size
+        )
+
+        # Raise grips after the central widget and title bar have been laid out.
+        for grip in grips.values():
+            grip.raise_()
         event.accept()
-    window.event
+
     window.resizeEvent = resizeEvent
+    # Position the grips immediately, including before the first show event.
+    resizeEvent(type('InitialResizeEvent', (), {'accept': lambda self: None})())
 
     print('qtGUI: Finish: Build scale grips.')
 

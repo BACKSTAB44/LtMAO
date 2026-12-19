@@ -474,51 +474,51 @@ class ExtractedHashes:
                         pass
                     finally:
                         chunk.free_data()
-            return target
+                return target
 
-        try:
-            batch_size = 32
-            batch_count = (len(candidates) + batch_size - 1) // batch_size
-            if batch_count == 1:
-                extracted = process_batch(candidates)
-                for filename, entries in extracted.items():
-                    hashtables[filename].update(entries)
-            else:
-                workers = max(1, min(8, os.cpu_count() or 1, batch_count))
-                max_pending = workers * 2
-                batch_iterator = (
-                    candidates[index:index + batch_size]
-                    for index in range(0, len(candidates), batch_size)
-                )
-                pending = set()
+            try:
+                batch_size = 32
+                batch_count = (len(candidates) + batch_size - 1) // batch_size
+                if batch_count == 1:
+                    extracted = process_batch(candidates)
+                    for filename, entries in extracted.items():
+                        hashtables[filename].update(entries)
+                else:
+                    workers = max(1, min(8, os.cpu_count() or 1, batch_count))
+                    max_pending = workers * 2
+                    batch_iterator = (
+                        candidates[index:index + batch_size]
+                        for index in range(0, len(candidates), batch_size)
+                    )
+                    pending = set()
 
-                with ThreadPoolExecutor(
-                    max_workers=workers,
-                    thread_name_prefix='hash-extract'
-                ) as pool:
-                    for _ in range(min(max_pending, batch_count)):
-                        try:
-                            pending.add(pool.submit(process_batch, next(batch_iterator)))
-                        except StopIteration:
-                            break
-
-                    while pending:
-                        done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                        for future in done:
-                            extracted = future.result()
-                            for filename, entries in extracted.items():
-                                hashtables[filename].update(entries)
+                    with ThreadPoolExecutor(
+                        max_workers=workers,
+                        thread_name_prefix='hash-extract'
+                    ) as pool:
+                        for _ in range(min(max_pending, batch_count)):
                             try:
                                 pending.add(pool.submit(process_batch, next(batch_iterator)))
                             except StopIteration:
-                                pass
+                                break
 
-        finally:
+                        while pending:
+                            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                            for future in done:
+                                extracted = future.result()
+                                for filename, entries in extracted.items():
+                                    hashtables[filename].update(entries)
+                                try:
+                                    pending.add(pool.submit(process_batch, next(batch_iterator)))
+                                except StopIteration:
+                                    pass
+            finally:
                 for stream in opened_streams:
                     try:
                         stream.close()
                     except Exception:
                         pass
+
         # WAD archives use the parallel chunk path above. For extracted WAD
         # directories/folder selections, parse direct BIN/SKN/SKL files in
         # bounded batches instead of processing every file serially.

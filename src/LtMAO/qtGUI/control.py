@@ -1002,112 +1002,10 @@ def build_sco2scb(widget: QWidget):
 
 
 def build_texsmart(widget: QWidget):
-    from .. import texsmart, tex_thumbnail_provider
+    from .. import texsmart
 
     layout = QVBoxLayout()
 
-    # Windows Explorer .tex thumbnails (RitoShark v1.1.0).
-    thumbnail_group = QGroupBox('🖼️ Enable TEX Thumbnails')
-    thumbnail_group.setStyleSheet(
-        'QGroupBox { font-weight: bold; margin-top: 8px; padding-top: 8px; }'
-    )
-    thumbnail_layout = QVBoxLayout()
-
-    thumbnail_description = QLabel(
-        'Show League of Legends .tex textures as thumbnails in Windows File Explorer.'
-    )
-    thumbnail_description.setWordWrap(True)
-    thumbnail_layout.addWidget(thumbnail_description)
-
-    thumbnail_status = QLabel(
-        '✅ Enabled' if tex_thumbnail_provider.is_enabled() else '⚪ Disabled'
-    )
-    thumbnail_status.setStyleSheet('font-weight: bold;')
-    thumbnail_layout.addWidget(thumbnail_status)
-
-    thumbnail_buttons = QHBoxLayout()
-    enable_thumbnail_button = QToolButton()
-    enable_thumbnail_button.setText('✅ Enable')
-    enable_thumbnail_button.setMinimumHeight(36)
-    enable_thumbnail_button.setStyleSheet('QToolButton { font-weight: bold; padding: 6px 18px; }')
-    thumbnail_buttons.addWidget(enable_thumbnail_button, stretch=1)
-
-    disable_thumbnail_button = QToolButton()
-    disable_thumbnail_button.setText('❌ Disable')
-    disable_thumbnail_button.setMinimumHeight(36)
-    disable_thumbnail_button.setStyleSheet('QToolButton { padding: 6px 18px; }')
-    thumbnail_buttons.addWidget(disable_thumbnail_button, stretch=1)
-    thumbnail_layout.addLayout(thumbnail_buttons)
-
-    thumbnail_group.setLayout(thumbnail_layout)
-    layout.addWidget(thumbnail_group)
-
-    thumbnail_busy = {'value': False}
-
-    class ThumbnailOperationBridge(QObject):
-        completed = Signal(str, bool, str, bool)
-
-        def __init__(self):
-            super().__init__(widget)
-
-        @Slot(str, bool, str, bool)
-        def apply_result(self, action, success, message, installed):
-            thumbnail_busy['value'] = False
-            enable_thumbnail_button.setEnabled(True)
-            disable_thumbnail_button.setEnabled(True)
-
-            if success:
-                thumbnail_status.setText(
-                    '✅ Enabled' if installed else '⚪ Disabled'
-                )
-                print(f'tex_thumbnail_provider: {action}: {message}')
-            else:
-                state = 'Enabled' if installed else 'Disabled'
-                thumbnail_status.setText(f'❌ {action} failed — currently {state}')
-                print(f'tex_thumbnail_provider: Error: {action}: {message}')
-
-    thumbnail_bridge = ThumbnailOperationBridge()
-    thumbnail_bridge.completed.connect(thumbnail_bridge.apply_result)
-
-    def manage_thumbnail_provider(enable):
-        if thumbnail_busy['value']:
-            return
-
-        thumbnail_busy['value'] = True
-        enable_thumbnail_button.setEnabled(False)
-        disable_thumbnail_button.setEnabled(False)
-        action = 'Enable' if enable else 'Disable'
-        thumbnail_status.setText(
-            '⏳ Installing TEX thumbnails...' if enable else '⏳ Disabling TEX thumbnails...'
-        )
-
-        def manage_thumbnails_thread():
-            try:
-                message = (
-                    tex_thumbnail_provider.enable()
-                    if enable
-                    else tex_thumbnail_provider.disable()
-                )
-                success = True
-            except Exception as error:
-                message = str(error)
-                success = False
-
-            thumbnail_bridge.completed.emit(
-                action,
-                success,
-                message,
-                tex_thumbnail_provider.is_enabled(),
-            )
-
-        helper.SafeThread.start('tex_thumbnail_provider', manage_thumbnails_thread)
-
-    enable_thumbnail_button.clicked.connect(
-        lambda event: manage_thumbnail_provider(True)
-    )
-    disable_thumbnail_button.clicked.connect(
-        lambda event: manage_thumbnail_provider(False)
-    )
     def convert(isfile, title, input_type, func):
         dialog = QFileDialog()
         final_paths = []
@@ -1783,7 +1681,7 @@ def build_wiwawe(widget: QWidget):
     helper.link_dnd_cmd(widget, dnd_cmd)
 
 def build_winLT(widget: QWidget):
-    from .. import winLT
+    from .. import winLT, tex_thumbnail_provider
     layout = QVBoxLayout()
 
     # shortcuts
@@ -1849,8 +1747,97 @@ def build_winLT(widget: QWidget):
     remove_button.setText('❌ Remove explorer context')
     remove_button.clicked.connect(remove_explorer_contexts)
     layout2.addWidget(remove_button)
+
+    # Windows Explorer .tex thumbnails (RitoShark v1.1.0).
+    thumbnail_group = QGroupBox('🖼️ TEX thumbnail provider')
+    thumbnail_group.setToolTip(
+        'Show League of Legends .tex textures as thumbnails in Windows File Explorer.'
+    )
+    thumbnail_layout = QHBoxLayout()
+    thumbnail_status = QLabel(
+        '✅ Enabled' if tex_thumbnail_provider.is_enabled() else '⚪ Disabled'
+    )
+    thumbnail_status.setStyleSheet('font-weight: bold;')
+    thumbnail_layout.addWidget(thumbnail_status)
+
+    enable_thumbnail_button = QToolButton()
+    enable_thumbnail_button.setText('✅ Enable')
+    enable_thumbnail_button.clicked.connect(
+        lambda event: manage_thumbnail_provider(True)
+    )
+    thumbnail_layout.addWidget(enable_thumbnail_button)
+
+    disable_thumbnail_button = QToolButton()
+    disable_thumbnail_button.setText('❌ Disable')
+    disable_thumbnail_button.clicked.connect(
+        lambda event: manage_thumbnail_provider(False)
+    )
+    thumbnail_layout.addWidget(disable_thumbnail_button)
+    thumbnail_group.setLayout(thumbnail_layout)
+    layout2.addWidget(thumbnail_group)
     layout2.addStretch()
     layout.addLayout(layout2)
+
+    thumbnail_busy = {'value': False}
+
+    class ThumbnailOperationBridge(QObject):
+        completed = Signal(str, bool, str, bool)
+
+        def __init__(self):
+            super().__init__(widget)
+
+        @Slot(str, bool, str, bool)
+        def apply_result(self, action, success, message, installed):
+            thumbnail_busy['value'] = False
+            enable_thumbnail_button.setEnabled(True)
+            disable_thumbnail_button.setEnabled(True)
+
+            if success:
+                thumbnail_status.setText(
+                    '✅ Enabled' if installed else '⚪ Disabled'
+                )
+                print(f'tex_thumbnail_provider: {action}: {message}')
+            else:
+                state = 'Enabled' if installed else 'Disabled'
+                thumbnail_status.setText(f'❌ {action} failed — currently {state}')
+                print(f'tex_thumbnail_provider: Error: {action}: {message}')
+
+    thumbnail_bridge = ThumbnailOperationBridge()
+    thumbnail_bridge.completed.connect(thumbnail_bridge.apply_result)
+
+    def manage_thumbnail_provider(enable):
+        if thumbnail_busy['value']:
+            return
+
+        thumbnail_busy['value'] = True
+        enable_thumbnail_button.setEnabled(False)
+        disable_thumbnail_button.setEnabled(False)
+        action = 'Enable' if enable else 'Disable'
+        thumbnail_status.setText(
+            '⏳ Installing TEX thumbnails...' if enable else '⏳ Disabling TEX thumbnails...'
+        )
+
+        def manage_thumbnails_thread():
+            try:
+                message = (
+                    tex_thumbnail_provider.enable()
+                    if enable
+                    else tex_thumbnail_provider.disable()
+                )
+                success = True
+            except Exception as error:
+                message = str(error)
+                success = False
+
+            thumbnail_bridge.completed.emit(
+                action,
+                success,
+                message,
+                tex_thumbnail_provider.is_enabled(),
+            )
+
+        helper.SafeThread.start('tex_thumbnail_provider', manage_thumbnails_thread)
+
 
     layout.addStretch()
     widget.setLayout(layout)

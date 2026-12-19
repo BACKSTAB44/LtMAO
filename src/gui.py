@@ -1,9 +1,5 @@
 import os
 import sys
-from time import perf_counter
-
-
-STARTUP_STARTED = perf_counter()
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -103,7 +99,6 @@ if __name__ == '__main__':
         start_hash_sync()
 
         from LtMAO import qtGUI
-        qtGUI.qtwidgets.startup_started = STARTUP_STARTED
         qtGUI.show()
     except SystemExit:
         raise

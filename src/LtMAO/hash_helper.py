@@ -2,7 +2,7 @@ try:
     import requests
 except: 
     print('Warning: hash_helper failed to import requests.')
-import os, os.path, json, traceback, threading, shutil, sys
+import os, os.path, json, traceback, threading, sys
 from collections import deque
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
@@ -789,7 +789,7 @@ class CustomHashes:
 
     @staticmethod
     def _migrate_custom_table(filename, cdtb_table, extracted_table):
-        """Filter legacy merged rows while preserving a one-time backup."""
+        """Remove legacy rows already owned by CDTB or extracted hashes."""
         local_file = CustomHashes.local_file(filename)
         custom_table = CustomHashes._read_table(local_file, filename)
         blocked_hashes = set(cdtb_table) | set(extracted_table)
@@ -797,21 +797,14 @@ class CustomHashes:
         if not polluted:
             return custom_table, 0
 
-        backup_file = local_file + '.pre-separated.bak'
-        can_write = True
-        if not os.path.exists(backup_file):
-            try:
-                shutil.copy2(local_file, backup_file)
-            except OSError as error:
-                print(f'hash_helper: Warning: Could not back up legacy custom hashes: {error}')
-                can_write = False
-
+        # CDTB and extracted tables are authoritative for overlapping keys.
+        # The duplicate custom rows are redundant, so clean them directly
+        # without creating a separate backup file during normal operation.
         custom_table = {
             key: value for key, value in custom_table.items()
             if key not in blocked_hashes
         }
-        if can_write:
-            CustomHashes._write_table(local_file, custom_table)
+        CustomHashes._write_table(local_file, custom_table)
         return custom_table, len(polluted)
 
     @staticmethod

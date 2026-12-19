@@ -11,7 +11,6 @@ from PySide6.QtGui import (
     QFontDatabase,
     QFont,
     QPixmap,
-    QMovie,
     QColor,
     QBrush,
     QShortcut,
@@ -70,32 +69,12 @@ def init_theme():
     theme_dir = './res/themes/raora'
     theme_paths = {
         'splash': f'{theme_dir}/splash.png',
-        'background': f'{theme_dir}/background.gif',
         'titlebaricon': f'{theme_dir}/titlebaricon.png',
         'appicon': f'{theme_dir}/appicon.ico'
     }
 
-    # The shipped theme never changes, so persist its accent color after the
-    # first calculation instead of decoding the animated GIF on every launch.
-    cached_rgb = setting.get('qtGUI.accent_rgb', None)
-    if (
-        isinstance(cached_rgb, (list, tuple))
-        and len(cached_rgb) == 3
-        and all(type(value) is int and 0 <= value <= 255 for value in cached_rgb)
-    ):
-        r, g, b = cached_rgb
-    else:
-        import colorthief
-
-        r, g, b = colorthief.ColorThief(theme_paths['background']).get_color(quality=1)
-        factor = 255 * 0.7 / max(r, g, b)
-        r, g, b = (int(r * factor), int(g * factor), int(b * factor))
-        setting.set('qtGUI.accent_rgb', [r, g, b])
-        try:
-            setting.save()
-        except Exception:
-            # A read-only install can still run; it simply recalculates next time.
-            pass
+    # Fixed accent color; no wallpaper or palette-extraction package is required.
+    r, g, b = 178, 62, 128
     qtwidgets.accent_color = f'rgb({r}, {g}, {b})'
     qtwidgets.accent_brush = QBrush(QColor(r, g, b))
     # stylesheets
@@ -325,10 +304,6 @@ def after_window_shown():
 
     QTimer.singleShot(0, build_initial_page)
 
-    # Start the animated background only after the first window paint.
-    if qtwidgets.background_movie is not None:
-        QTimer.singleShot(0, qtwidgets.background_movie.start)
-
     # Network and shortcut work starts after the GUI is visible.
     helper.SafeThread.start('check_version', lambda: check_version(qtwidgets.title_label))
     helper.SafeThread.start('sync_changelog', sync_changelog)
@@ -399,25 +374,16 @@ def build_main_window(window: QMainWindow):
     window.setContentsMargins(0, 0, 0, 0)
     window.setStyleSheet(qtwidgets.window_stylesheet)
     build_grips(window)
-    # set background gif
-    qtwidgets.background_widget = background_widget = QLabel()
-    background_widget.setObjectName('backgroundWidget')
-    qtwidgets.background_movie = None
-    if setting.get('qtGUI.animated_background', True):
-        movie = QMovie(qtwidgets.theme_paths['background'])
-        qtwidgets.background_movie = movie
-        background_widget.setMovie(movie)
-        background_widget.setScaledContents(True)
-    else:
-        pixmap = QPixmap(qtwidgets.theme_paths['background'])
-        background_widget.setPixmap(pixmap)
-        background_widget.setScaledContents(True)
-    background_widget.setStyleSheet('#backgroundWidget { border: 1px solid black; }')
-    # build main layout
+    # Use a plain solid-color central widget instead of a wallpaper image.
+    central_widget = QWidget()
+    central_widget.setObjectName('mainWidget')
+    central_widget.setStyleSheet(
+        '#mainWidget { background-color: rgb(24, 22, 28); border: 1px solid black; }'
+    )
     layout = QVBoxLayout()
-    build_main_layout(background_widget, layout)
-    background_widget.setLayout(layout)
-    window.setCentralWidget(background_widget)
+    build_main_layout(central_widget, layout)
+    central_widget.setLayout(layout)
+    window.setCentralWidget(central_widget)
 
     # events
     def changeEvent(event):

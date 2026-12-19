@@ -26,9 +26,9 @@ class Context:
             'RitobinToPyDir': True,
             'tex2ddsdir': True,
             'dds2texdir': True,
+            'mipmapstrip': True,
             'sco2scbdir': True,
             'modpkgpack': True,
-            'mipmapstrip': True,
             'dir2bnk': True,
             'dir2wpk': True,
             'wem2wavdir': True,
@@ -94,9 +94,9 @@ class Context:
         },
         'dds': {
             'dds2tex': True,
+            'mipmapstrip': True,
             'dds2png': True,
             'dds2x4x': True,
-            'mipmapstrip': True,
         },
         'png': {
             'png2ddsmm': True,
@@ -190,10 +190,6 @@ class Context:
             'desc': 'modpkg: Unpack Modpkg',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="modpkgunpack" -src="%V"'
         },
-        'mipmapstrip': {
-            'desc': 'Ritoddstex: Strip all MipMaps',
-            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="mipmapstrip" -src="%V"'
-        },
         'LFI': {
             'desc': 'file_inspector: Print infos as JSON',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="lfi" -src="%V"'
@@ -229,6 +225,10 @@ class Context:
         'dds2texdir': {
             'desc': 'Ritoddstex: Convert All DDS To TEX',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="dds2texdir" -src="%V"'
+        },
+        'mipmapstrip': {
+            'desc': 'Ritoddstex: Strip all MipMaps',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="mipmapstrip" -src="%V"'
         },
         'dds2png': {
             'desc': 'ImageMagick: Convert To PNG',

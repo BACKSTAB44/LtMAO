@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QGroupBox,
 )
-from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel, QPixmap, QMovie, QShortcut, QKeySequence
+from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence
 from PySide6.QtCore import Qt, QObject, Signal, Slot
 
 
@@ -1895,27 +1895,6 @@ def build_changelog(widget: QWidget):
 def build_setting(widget: QWidget):
     layout = QVBoxLayout()
 
-    # The default theme is fixed; only its background animation is configurable.
-    layout2 = QHBoxLayout()
-
-    checkbox = QCheckBox()
-    checkbox.setText('🎞️ Animated background')
-    checkbox.setChecked(setting.get('qtGUI.animated_background', True))
-    def animated_background_cmd():
-        setting.set('qtGUI.animated_background', checkbox.isChecked())
-        setting.save()
-        if setting.get('qtGUI.animated_background', True):
-            qtwidgets.background_widget.setMovie(QMovie(qtwidgets.theme_paths['background']))
-            qtwidgets.background_widget.setScaledContents(True)
-            qtwidgets.background_widget.movie().start()
-        else:
-            qtwidgets.background_widget.setPixmap(QPixmap(qtwidgets.theme_paths['background']))
-            qtwidgets.background_widget.setScaledContents(True)
-    checkbox.clicked.connect(animated_background_cmd)
-    layout2.addWidget(checkbox)
-
-    layout2.addStretch()
-    layout.addLayout(layout2)
     # default folder
     layout2 = QHBoxLayout()
     button = QToolButton()

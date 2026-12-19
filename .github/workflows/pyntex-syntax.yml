@@ -222,11 +222,10 @@ jobs:
           }
           assert "Enable TEX Thumbnails" in winlt_buttons
           assert "Disable TEX Thumbnails" in winlt_buttons
-          assert "TEX thumbnails: Enabled" in [
-              label.text() for label in winlt_page.findChildren(QLabel)
-          ] or "TEX thumbnails: Disabled" in [
-              label.text() for label in winlt_page.findChildren(QLabel)
-          ]
+          assert not any(
+              "TEX thumbnails:" in label.text()
+              for label in winlt_page.findChildren(QLabel)
+          )
           context_checkboxes = [
               checkbox for checkbox in winlt_page.findChildren(control.QCheckBox)
               if checkbox.objectName() == "winLTContextCheckBox"
@@ -298,7 +297,7 @@ jobs:
               else:
                   sys.modules[module_name] = original_module
 
-          print("Qt Fusion palette, deferred controls, WebP background, WinLT settings hover, thumbnail controls, title-bar hitboxes, ICO, Pillow UV drawing, COM, and startup logging OK.")
+          print("Qt Fusion palette, deferred controls, WebP background, WinLT settings hover, compact thumbnail controls, title-bar hitboxes, ICO, Pillow UV drawing, COM, and startup logging OK.")
           '@ | & ".\cpy\python.exe" -
           if ($LASTEXITCODE -ne 0) { throw "Qt runtime verification failed." }
 

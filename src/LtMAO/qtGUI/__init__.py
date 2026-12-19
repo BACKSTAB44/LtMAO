@@ -307,7 +307,14 @@ def after_window_shown():
     helper.SafeThread.start('sync_changelog', lambda: sync_changelog(qtwidgets.changelog))
     def create_launch_shortcut():
         from .. import winLT
-        winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
+        try:
+            winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
+        except Exception:
+            import traceback
+            log_file = './pref/shortcut_error.log'
+            with open(log_file, 'w', encoding='utf-8') as output:
+                output.write(traceback.format_exc())
+            raise
 
     helper.SafeThread.start('create_launch_shortcut', create_launch_shortcut)
 

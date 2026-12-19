@@ -797,17 +797,21 @@ class CustomHashes:
         os.makedirs(CustomHashes.local_dir, exist_ok=True)
         for filename in filenames:
             local_file = CustomHashes.local_file(filename)
-            custom_table = Storage.custom_hashtables.get(filename)
-            custom_table = (
-                CustomHashes._read_table(local_file, filename)
-                if custom_table is None else custom_table.copy()
-            )
             cdtb_table = CustomHashes._read_table(
                 CDTBHashes.local_file(filename), filename
             )
             extracted_table = CustomHashes._read_table(
                 ExtractedHashes.local_file(filename), filename
             )
+            custom_table = Storage.custom_hashtables.get(filename)
+            if custom_table is None:
+                # Preserve the legacy file before removing rows copied from
+                # CDTB/extracted stores, even when this is the first API used.
+                custom_table, _ = CustomHashes._migrate_custom_table(
+                    filename, cdtb_table, extracted_table
+                )
+            else:
+                custom_table = custom_table.copy()
             blocked_hashes = set(cdtb_table) | set(extracted_table)
             custom_table = {
                 key: value for key, value in custom_table.items()

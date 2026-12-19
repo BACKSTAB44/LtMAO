@@ -139,6 +139,31 @@ class HashStorageRegressionTests(unittest.TestCase):
             self._read_rows(self.hh.CustomHashes.local_file(filename)),
         )
 
+    def test_write_hashes_first_call_still_backs_up_legacy_file(self):
+        filename = 'hashes.game.txt'
+        official = '0000000000000031'
+        user_hash = '0000000000000032'
+        self._write_rows(
+            self.hh.CDTBHashes.local_file(filename),
+            [(official, 'official/path.bin')],
+        )
+        custom_path = self.hh.CustomHashes.local_file(filename)
+        self._write_rows(
+            custom_path,
+            [
+                (official, 'legacy/copied/row.bin'),
+                (user_hash, 'user/only.bin'),
+            ],
+        )
+        self.hh.Storage.custom_hashtables.pop(filename, None)
+
+        self.hh.CustomHashes.write_hashes(filename)
+
+        self.assertTrue(os.path.isfile(custom_path + '.pre-separated.bak'))
+        self.assertEqual(
+            self._read_rows(custom_path),
+            {user_hash: 'user/only.bin'},
+        )
     def test_write_hashes_persists_only_custom_layer(self):
         filename = 'hashes.game.txt'
         official = '0000000000000011'

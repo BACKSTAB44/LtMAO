@@ -182,7 +182,7 @@ jobs:
           @'
           from PySide6.QtGui import QIcon, QPixmap, QImage, QPalette
           from PySide6.QtSvg import QSvgRenderer
-          from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit, QStatusBar, QSystemTrayIcon, QWidget
+          from PySide6.QtWidgets import QApplication, QMainWindow, QLabel, QPlainTextEdit, QStatusBar, QSystemTrayIcon, QWidget
           from PIL import Image, ImageDraw
           import pythoncom
           import win32com.client
@@ -213,6 +213,10 @@ jobs:
           assert (width, height) == (960, 540)
           background = QImage(pixels, width, height, width * 4, QImage.Format.Format_RGBA8888).copy()
           assert not background.isNull()
+          qtGUI.qtwidgets.background_widget = QLabel()
+          bridge = qtGUI.BackgroundBridge()
+          bridge.apply_background(width, height, pixels)
+          assert not qtGUI.qtwidgets.background_widget.pixmap().isNull()
 
           window = QMainWindow()
           window.setWindowIcon(icon)

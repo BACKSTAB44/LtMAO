@@ -485,7 +485,7 @@ def build_app():
             QMessageBox.critical(
                 splash,
                 'LtMAO startup error',
-                f'{error}\\n\\nFull details: pref/startup_error.log',
+                f'{error}\n\nFull details: pref/startup_error.log',
             )
             app.quit()
 

@@ -149,6 +149,32 @@ def _same_path(first, second):
     )
 
 
+def _notify_shell_association_changed():
+    """Tell Explorer to invalidate its thumbnail cache and reload handlers."""
+    if os.name != "nt":
+        return False
+
+    try:
+        import ctypes
+
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        notify = shell32.SHChangeNotify
+        notify.argtypes = [
+            ctypes.c_long,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        notify.restype = None
+
+        # SHCNE_ASSOCCHANGED invalidates the icon/thumbnail cache and refreshes
+        # registered shell handlers. FLUSH makes the notification synchronous.
+        notify(0x08000000, 0x0000 | 0x1000, None, None)
+        return True
+    except (AttributeError, OSError):
+        return False
+
+
 def is_enabled():
     """Return True only when our verified DLL is registered for this user."""
     if os.name != "nt":
@@ -264,10 +290,17 @@ def enable():
                 "expected v1.1.0 handler registration."
             )
 
+        shell_refreshed = _notify_shell_association_changed()
+        refresh_note = (
+            " Explorer was notified to reload thumbnail handlers and refresh "
+            "its thumbnail cache."
+            if shell_refreshed
+            else " Windows could not be notified automatically; Explorer may "
+            "need a manual refresh."
+        )
         return (
             f"TexThumbnailProvider {VERSION} is enabled for the current Windows "
-            "user. No administrator rights were required. Cached thumbnails "
-            "may need a refresh before existing .tex files repaint."
+            "user. No administrator rights were required." + refresh_note
         )
     finally:
         try:
@@ -391,12 +424,23 @@ def disable():
     except OSError:
         pass
 
+    shell_refreshed = _notify_shell_association_changed()
+    refresh_note = (
+        " Explorer was notified to reload thumbnail handlers and invalidate "
+        "its thumbnail cache."
+        if shell_refreshed
+        else " Windows could not be notified automatically; Explorer may "
+        "need a manual refresh."
+    )
+
     if locked_paths:
         return (
-            "TexThumbnailProvider has been disabled and unregistered. Windows "
-            "still has the DLL loaded, so its file could not be deleted yet: "
+            "TexThumbnailProvider has been disabled and unregistered."
+            + refresh_note
+            + " Windows still has the DLL loaded, so its file could not be "
+            "deleted yet: "
             + ", ".join(str(path) for path in locked_paths)
             + ". It can be removed after Explorer releases it."
         )
 
-    return "TexThumbnailProvider has been disabled and its installed DLL removed."
+    return "TexThumbnailProvider has been disabled and its installed DLL removed." + refresh_note

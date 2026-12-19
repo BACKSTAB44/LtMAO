@@ -34,7 +34,7 @@ def tex_level_sizes(width, height, format_code):
 def make_dds(width, height, fourcc=b"DXT1", mip_count=2, caps2=0, depth=0,
              flags=0x00021007, rgb_bit_count=0, payload=None):
     header = bytearray(128)
-    header[:4] = b"TEX" + bytes([0])
+    header[:4] = b"DDS "
     struct.pack_into("<I", header, 4, 124)
     struct.pack_into("<I", header, 0x08, flags)
     struct.pack_into("<I", header, 0x0C, height)

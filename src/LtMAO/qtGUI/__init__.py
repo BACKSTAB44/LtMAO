@@ -1,7 +1,6 @@
 from PySide6.QtCore import (
     Qt, 
     QEvent,
-    QRect,
     QTimer,
     QObject,
     Signal,
@@ -30,7 +29,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QStatusBar,
     QToolButton, 
-    QSizeGrip,
     QSystemTrayIcon,
     QScrollArea,
     QSizePolicy,

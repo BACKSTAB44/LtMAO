@@ -75,11 +75,27 @@ def init_theme():
         'appicon': f'{theme_dir}/appicon.ico'
     }
 
-    # Import unconditionally: both accent-color paths use ColorThief.
-    import colorthief
-    r, g, b = colorthief.ColorThief(theme_paths['background']).get_color(quality=1)
-    f = 255 * 0.7 / max(r, g, b)
-    r, g, b = (int(r * f), int(g * f), int(b * f))
+    # The shipped theme never changes, so persist its accent color after the
+    # first calculation instead of decoding the animated GIF on every launch.
+    cached_rgb = setting.get('qtGUI.accent_rgb', None)
+    if (
+        isinstance(cached_rgb, (list, tuple))
+        and len(cached_rgb) == 3
+        and all(type(value) is int and 0 <= value <= 255 for value in cached_rgb)
+    ):
+        r, g, b = cached_rgb
+    else:
+        import colorthief
+
+        r, g, b = colorthief.ColorThief(theme_paths['background']).get_color(quality=1)
+        factor = 255 * 0.7 / max(r, g, b)
+        r, g, b = (int(r * factor), int(g * factor), int(b * factor))
+        setting.set('qtGUI.accent_rgb', [r, g, b])
+        try:
+            setting.save()
+        except Exception:
+            # A read-only install can still run; it simply recalculates next time.
+            pass
     qtwidgets.accent_color = f'rgb({r}, {g}, {b})'
     qtwidgets.accent_brush = QBrush(QColor(r, g, b))
     # stylesheets
@@ -308,6 +324,10 @@ def after_window_shown():
             setting.get('qtGUI.page_id', control.all[0].page_id)
         )
     )
+    # Start the animated background only after the first window paint.
+    if qtwidgets.background_movie is not None:
+        QTimer.singleShot(0, qtwidgets.background_movie.start)
+
     # Network and shortcut work starts after the GUI is visible.
     helper.SafeThread.start('check_version', lambda: check_version(qtwidgets.title_label))
     helper.SafeThread.start('sync_changelog', sync_changelog)
@@ -381,11 +401,12 @@ def build_main_window(window: QMainWindow):
     # set background gif
     qtwidgets.background_widget = background_widget = QLabel()
     background_widget.setObjectName('backgroundWidget')
+    qtwidgets.background_movie = None
     if setting.get('qtGUI.animated_background', True):
         movie = QMovie(qtwidgets.theme_paths['background'])
+        qtwidgets.background_movie = movie
         background_widget.setMovie(movie)
         background_widget.setScaledContents(True)
-        movie.start()
     else:
         pixmap = QPixmap(qtwidgets.theme_paths['background'])
         background_widget.setPixmap(pixmap)

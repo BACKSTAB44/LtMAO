@@ -718,12 +718,16 @@ class ExtractedHashes:
                 if key and value and key not in blocked_hashes
             }
 
-            if hashtable:
-                # Match CDTB ordering: alphabetically by mapped WAD path.
-                # Reuse the common atomic writer for consistent formatting.
-                CustomHashes._write_table(local_file, hashtable)
-            elif os.path.exists(local_file):
-                os.remove(local_file)
+            # Avoid sorting and rewriting large extracted tables when a
+            # repeated scan discovers no new mappings and no source priority
+            # changes require cleanup.
+            if hashtable != existing_extracted:
+                if hashtable:
+                    # Match CDTB ordering: alphabetically by mapped WAD path.
+                    # Reuse the common atomic writer for consistent formatting.
+                    CustomHashes._write_table(local_file, hashtable)
+                elif os.path.exists(local_file):
+                    os.remove(local_file)
 
             Storage._loaded_signatures.pop(filename, None)
 

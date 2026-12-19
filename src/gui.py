@@ -40,20 +40,20 @@ def run_winlt_admin_action(action, status_file=None):
     except Exception as error:
         details = traceback.format_exc()
         message = (
-            f'winLT: Error: Could not update Explorer context menus: {error}\\n'
+            f'winLT: Error: Could not update Explorer context menus: {error}\n'
             f'{details[-1800:]}'
         )
 
     if status_file:
         try:
-            os.makedirs(os.path.dirname(status_file), exist_ok=True)
+            status_directory = os.path.dirname(status_file)\n            if status_directory:\n                os.makedirs(status_directory, exist_ok=True)
             temporary_file = status_file + '.tmp'
             with open(temporary_file, 'w', encoding='utf-8') as output:
                 output.write(message)
             os.replace(temporary_file, status_file)
             return
         except Exception as error:
-            message = f'{message}\\nCould not report the result to LtMAO: {error}'
+            message = f'{message}\nCould not report the result to LtMAO: {error}'\n            succeeded = False
 
     # Success is reported in LtMAO's log, not in a modal Windows dialog.
     if succeeded:

@@ -346,37 +346,42 @@ class ExtractedHashes:
                         chunk.free_data()
                 return target
 
-            workers = max(1, min(8, os.cpu_count() or 1))
-            max_pending = workers * 2
             batch_size = 32
             batch_count = (len(candidates) + batch_size - 1) // batch_size
-            batch_iterator = (
-                candidates[index:index + batch_size]
-                for index in range(0, len(candidates), batch_size)
-            )
-            pending = set()
+            if batch_count == 1:
+                extracted = process_batch(candidates)
+                for filename, entries in extracted.items():
+                    hashtables[filename].update(entries)
+            else:
+                workers = max(1, min(8, os.cpu_count() or 1, batch_count))
+                max_pending = workers * 2
+                batch_iterator = (
+                    candidates[index:index + batch_size]
+                    for index in range(0, len(candidates), batch_size)
+                )
+                pending = set()
 
-            try:
-                with ThreadPoolExecutor(
-                    max_workers=workers,
-                    thread_name_prefix='hash-extract'
-                ) as pool:
-                    for _ in range(min(max_pending, batch_count)):
-                        try:
-                            pending.add(pool.submit(process_batch, next(batch_iterator)))
-                        except StopIteration:
-                            break
-
-                    while pending:
-                        done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                        for future in done:
-                            extracted = future.result()
-                            for filename, entries in extracted.items():
-                                hashtables[filename].update(entries)
+                try:
+                    with ThreadPoolExecutor(
+                        max_workers=workers,
+                        thread_name_prefix='hash-extract'
+                    ) as pool:
+                        for _ in range(min(max_pending, batch_count)):
                             try:
                                 pending.add(pool.submit(process_batch, next(batch_iterator)))
                             except StopIteration:
-                                pass
+                                break
+
+                        while pending:
+                            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                            for future in done:
+                                extracted = future.result()
+                                for filename, entries in extracted.items():
+                                    hashtables[filename].update(entries)
+                                try:
+                                    pending.add(pool.submit(process_batch, next(batch_iterator)))
+                                except StopIteration:
+                                    pass
             finally:
                 for stream in opened_streams:
                     try:
@@ -406,14 +411,14 @@ class ExtractedHashes:
                     extract_skl(file_path, target=target)
             return target
 
-        if len(direct_assets) == 1:
+        if len(direct_assets) <= 8:
             extracted = process_direct_batch(direct_assets)
             for filename, entries in extracted.items():
                 hashtables[filename].update(entries)
         elif direct_assets:
-            workers = max(1, min(8, os.cpu_count() or 1, (len(direct_assets) + 7) // 8))
             batch_size = 8
             batch_count = (len(direct_assets) + batch_size - 1) // batch_size
+            workers = max(1, min(8, os.cpu_count() or 1, batch_count))
             batch_iterator = (
                 direct_assets[index:index + batch_size]
                 for index in range(0, len(direct_assets), batch_size)

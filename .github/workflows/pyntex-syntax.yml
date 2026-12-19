@@ -10,6 +10,7 @@ on:
     paths-ignore:
       - "src/LtMAO/native/modpkg_helper.exe"
       - "native/modpkg-helper/Cargo.lock"
+      - "res/tools/texconv.exe"
   pull_request:
     branches:
       - ritobin-update
@@ -57,6 +58,8 @@ jobs:
             src/LtMAO/file_inspector.py \
             src/LtMAO/pyRitoFile/wad.py \
             src/LtMAO/qtGUI/control.py \
+            src/LtMAO/tools.py \
+            src/LtMAO/texsmart.py \
             src/LtMAO/tex_thumbnail_provider.py \
             src/LtMAO/sco2scb.py \
             src/LtMAO/modpkg.py \
@@ -79,6 +82,64 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+      - name: Download and verify DirectXTex texconv
+        shell: pwsh
+        run: |
+          $uri = "https://github.com/microsoft/DirectXTex/releases/download/dec2026/texconv.exe"
+          $destination = "res/tools/texconv.exe"
+          Invoke-WebRequest -Uri $uri -OutFile $destination
+          $actual = (Get-FileHash $destination -Algorithm SHA512).Hash.ToLowerInvariant()
+          $expected = "0e68dc3da7982410eafe0cbd1b64a99db9ff5c2a3f95747597ce09ba970a89cd8eeed602fde9da0b123c4ac6317e9989c6900fd24ae63d1ebd1a4ad7b53f244e"
+          if ($actual -ne $expected) { throw "DirectXTex texconv SHA-512 mismatch: $actual" }
+          if ((Get-Item $destination).Length -ne 969536) { throw "Unexpected texconv.exe size." }
+
+      - name: Verify Texconv texture conversions
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Resolve-Path "src").Path
+          @'
+          import struct
+          import tempfile
+          from pathlib import Path
+          from PIL import Image
+          from LtMAO.tools import Texconv
+          from LtMAO import texsmart
+
+          def mip_count(path):
+              with path.open("rb") as stream:
+                  header = stream.read(128)
+              assert header[:4] == b"DDS "
+              return struct.unpack_from("<I", header, 28)[0]
+
+          with tempfile.TemporaryDirectory(prefix="ltmao-texconv-test-") as folder:
+              root = Path(folder)
+              source = root / "fixture.png"
+              Image.new("RGBA", (16, 8), (190, 80, 120, 160)).save(source)
+
+              mipmapped = root / "mipmapped.dds"
+              Texconv.to_dds(str(source), str(mipmapped), format="dxt5", mipmap=True)
+              assert mip_count(mipmapped) == 5
+
+              roundtrip = root / "roundtrip.png"
+              Texconv.to_png(str(mipmapped), str(roundtrip))
+              with Image.open(roundtrip) as image:
+                  assert image.size == (16, 8)
+
+              resized = root / "resized.dds"
+              Texconv.resize_dds(str(mipmapped), str(resized), 8, 4)
+              with Image.open(resized) as image:
+                  assert image.size == (8, 4)
+
+              single_level = root / "single-level.dds"
+              Texconv.to_dds(str(source), str(single_level), format="dxt1", mipmap=False)
+              assert mip_count(single_level) in (0, 1)
+              with Image.open(single_level) as image:
+                  assert image.size == (16, 8)
+
+          print("Texconv PNG/DDS conversion, BC1/BC3 output, mipmaps, and resizing OK.")
+          '@ | & ".\cpy\python.exe" -
+          if ($LASTEXITCODE -ne 0) { throw "Texconv integration tests failed." }
+
       - name: Verify trimmed bundled Qt runtime
         shell: pwsh
         run: |
@@ -126,7 +187,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -- native/modpkg-helper/Cargo.lock src/LtMAO/native/modpkg_helper.exe res/bnk_tool/events_bnks.json res/bnk_tool/events_bnks.json.gz
+          git add -A -- native/modpkg-helper/Cargo.lock src/LtMAO/native/modpkg_helper.exe res/tools/texconv.exe res/bnk_tool/events_bnks.json res/bnk_tool/events_bnks.json.gz
           git diff --cached --quiet
           if ($LASTEXITCODE -ne 0) {
             git commit -m "Build bundled modpkg helper"

@@ -3,13 +3,13 @@ from PIL import Image
 from . import lepath, tools, Ritoddstex
 
 def dds2png(src):
-    tools.ImageMagick.to_png(
+    tools.Texconv.to_png(
         src=src,
         png=lepath.ext(src, '.dds', '.png')
     )
 
 def png2dds(src):
-    tools.ImageMagick.to_dds(
+    tools.Texconv.to_dds(
         src=src,
         dds=lepath.ext(src, '.png', '.dds')
     )
@@ -31,12 +31,12 @@ def make2x4x(src):
         height_4x = img.height // 4
         file_4x = lepath.join(dirname, '4x_'+basename)
     if not os.path.exists(file_2x):
-        tools.ImageMagick.resize_dds(
+        tools.Texconv.resize_dds(
             src=src,
             dst=file_2x, width=width_2x, height=height_2x
         )
     if not os.path.exists(file_4x):
-        tools.ImageMagick.resize_dds(
+        tools.Texconv.resize_dds(
             src=src,
             dst=file_4x, width=width_4x, height=height_4x
         )

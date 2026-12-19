@@ -287,7 +287,7 @@ class CLI:
         from LtMAO import lepath, tools
         if dst == None:
             dst = lepath.ext(src, '.png', '.dds')
-        tools.ImageMagick.to_dds(
+        tools.Texconv.to_dds(
             src=src,
             dds=dst,
             format='dxt5',
@@ -299,7 +299,7 @@ class CLI:
         from LtMAO import lepath, tools
         if dst == None:
             dst = lepath.ext(src, '.png', '.dds')
-        tools.ImageMagick.to_dds(
+        tools.Texconv.to_dds(
             src=src,
             dds=dst,
             format='dxt5',
@@ -312,7 +312,7 @@ class CLI:
         from LtMAO import lepath, tools
         if dst == None:
             dst = lepath.ext(src, '.dds', '.png')
-        tools.ImageMagick.to_png(
+        tools.Texconv.to_png(
             src=src,
             png=dst,
         )
@@ -333,12 +333,12 @@ class CLI:
             height_4x = img.height // 4
             file_4x = lepath.join(dirname, '4x_'+basename)
         print(f'dds2x4x: Start: Create: {file_2x}')
-        tools.ImageMagick.resize_dds(
+        tools.Texconv.resize_dds(
             src=src,
             dst=file_2x, width=width_2x, height=height_2x
         )
         print(f'dds2x4x: Start: Create: {file_4x}')
-        tools.ImageMagick.resize_dds(
+        tools.Texconv.resize_dds(
             src=src,
             dst=file_4x, width=width_4x, height=height_4x
         )

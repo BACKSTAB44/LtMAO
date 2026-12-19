@@ -231,19 +231,19 @@ class Context:
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="mipmapstrip" -src="%V"'
         },
         'dds2png': {
-            'desc': 'ImageMagick: Convert To PNG',
+            'desc': 'Texconv: Convert To PNG',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="dds2png" -src="%V"'
         },
         'png2dds': {
-            'desc': 'ImageMagick: Convert To DDS (No Mipmap)',
+            'desc': 'Texconv: Convert To DDS (No Mipmap)',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="png2dds" -src="%V"'
         },
         'png2ddsmm': {
-            'desc': 'ImageMagick: Convert To DDS',
+            'desc': 'Texconv: Convert To DDS',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="png2ddsmm" -src="%V"'
         },
         'dds2x4x': {
-            'desc': 'ImageMagick: Make 2x_, 4x_ DDS',
+            'desc': 'Texconv: Make 2x_, 4x_ DDS',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="dds2x4x" -src="%V"'
         },
         'wem2wav': {

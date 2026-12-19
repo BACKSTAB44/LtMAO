@@ -413,8 +413,8 @@ class Shortcut:
         shell = Dispatch('WScript.Shell')
         shortcut = shell.CreateShortCut(path)
         shortcut.Targetpath = os.path.abspath(pythonw_file)
-        shortcut.WorkingDirectory = os.path.abspath('.')
-        shortcut.Arguments = f'"{os.path.abspath(gui_file)}"'
+        shortcut.WorkingDirectory = ROOT_DIR
+        shortcut.Arguments = f'"{gui_file}"'
         shortcut.IconLocation = os.path.abspath(icon_file)
         shortcut.Description = 'Run LtMAO'
         shortcut.save()
@@ -428,7 +428,7 @@ class Shortcut:
 
     @staticmethod
     def create_launch(icon_file):
-        launch_file = os.path.abspath('./LtMAO.lnk')
+        launch_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
         if not os.path.exists(launch_file):
             Shortcut.create_shortcut(launch_file, icon_file)
             print(f'winLT: Finish: Create Launch Shortcut: {launch_file}')

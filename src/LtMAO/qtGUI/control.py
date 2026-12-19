@@ -908,13 +908,15 @@ def build_hash_helper(widget: QWidget):
             print(f'hash_helper: Error: Add custom hashes to {filename}: {e}')
             return
         message = (
-            f'hash_helper: Finish: {filename}: added {result[\'added\']}, '
-            f'updated {result[\'updated\']}, skipped {result[\'skipped_known\']} '
-            f'already in CDTB/extracted, skipped {result[\'skipped_custom\']} '
-            f'already in custom, removed {result[\'removed_pollution\']} old merged rows.'
+            f"hash_helper: Finish: {filename}: added {result['added']}, "
+            f"updated {result['updated']}, skipped {result['skipped_known']} "
+            f"already in CDTB/extracted, skipped {result['skipped_custom']} "
+            f"already in custom, removed {result['removed_pollution']} old merged rows."
         )
         if result['exists']:
-            message += f' Stored {result[\'stored\']} custom hashes in {result[\'path\']}'
+            message += (
+                f" Stored {result['stored']} custom hashes in {result['path']}"
+            )
         else:
             message += ' No custom file was needed; no unique custom hashes remain.'
         print(message)
@@ -931,8 +933,8 @@ def build_hash_helper(widget: QWidget):
     layout3 = QVBoxLayout()
     layout4 = QHBoxLayout()
     def add_bin_hash(binhash_name):
-        raws = [text for text in textedit.toPlainText().split('\\n') if text != '']
-        hashes = [text for text in textedit2.toPlainText().split('\\n') if text != '']
+        raws = [text for text in textedit.toPlainText().splitlines() if text != '']
+        hashes = [text for text in textedit2.toPlainText().splitlines() if text != '']
         if not raws:
             return
         filename = f'hashes.bin{binhash_name.lower()}.txt'
@@ -966,8 +968,8 @@ def build_hash_helper(widget: QWidget):
     layout3 = QVBoxLayout()
     layout4 = QHBoxLayout()
     def add_wad_hash(wadhash_name):
-        raws = [text for text in textedit3.toPlainText().split('\\n') if text != '']
-        hashes = [text for text in textedit4.toPlainText().split('\\n') if text != '']
+        raws = [text for text in textedit3.toPlainText().splitlines() if text != '']
+        hashes = [text for text in textedit4.toPlainText().splitlines() if text != '']
         if not raws:
             return
         filename = f'hashes.{wadhash_name.lower()}.txt'

@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 from . import control, helper, log
 from .. import setting
 import os.path
+from time import perf_counter
 
 qtwidgets = helper.Keeper()
 
@@ -316,14 +317,30 @@ def after_main_window():
     log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
 
 def after_window_shown():
+    # Measure first-window startup before the lazy initial page is constructed.
+    startup_started = getattr(qtwidgets, 'startup_started', None)
+    if startup_started is not None:
+        QTimer.singleShot(
+            0,
+            lambda: print(
+                f'qtGUI: Finish: Window shown in {perf_counter() - startup_started:.2f}s.'
+            )
+        )
+
     # Let Qt paint the main window before building the initially selected page.
-    QTimer.singleShot(
-        0,
-        lambda: control.on_page_id_changed(
+    def build_initial_page():
+        page_started = perf_counter()
+        control.on_page_id_changed(
             True,
             setting.get('qtGUI.page_id', control.all[0].page_id)
         )
-    )
+        print(
+            f'qtGUI: Finish: Build initial page in '
+            f'{perf_counter() - page_started:.2f}s.'
+        )
+
+    QTimer.singleShot(0, build_initial_page)
+
     # Start the animated background only after the first window paint.
     if qtwidgets.background_movie is not None:
         QTimer.singleShot(0, qtwidgets.background_movie.start)

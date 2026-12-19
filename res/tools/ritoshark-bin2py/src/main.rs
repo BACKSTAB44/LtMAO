@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+// Keep the helper's per-file working set bounded for large folder conversions.
 const MAX_BIN_SIZE: u64 = 128 * 1024 * 1024;
 const BIN_TABLES: [&str; 4] = [
     "hashes.binentries.txt",

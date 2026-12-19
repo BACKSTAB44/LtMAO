@@ -310,7 +310,7 @@ class ExtractedHashes:
             if os.path.exists(local_file):
                 with open(local_file, 'r', encoding='utf-8') as f:
                     for line in f:
-                        line = line.rstrip('\\r\\n')
+                        line = line.rstrip('\r\n')
                         if len(line) <= sep:
                             continue
                         key, value = line[:sep], line[sep + 1:]
@@ -318,7 +318,7 @@ class ExtractedHashes:
                             hashtable[key] = value
             # Write one mapping per line. Skip any malformed/empty entries
             # left by older extracted-hash files.
-            with open(local_file, 'w', encoding='utf-8', newline='\\n') as f:
+            with open(local_file, 'w', encoding='utf-8', newline='\n') as f:
                 f.writelines(
                     f'{key} {value}\n'
                     for key, value in sorted(

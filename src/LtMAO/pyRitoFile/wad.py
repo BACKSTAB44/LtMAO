@@ -1,6 +1,7 @@
 from .stream import BytesStream
 from enum import Enum
 import gzip
+import zlib
 
 # not safe because external modules
 try: 
@@ -62,6 +63,16 @@ class WADExtensioner:
                     return extension
 
     @staticmethod
+    def guess_asset_extension(data):
+        """Fast signature check for the only asset types hash extraction parses."""
+        if data[4:8] == b'\xc3\x4f\xfd\x22':
+            return 'skl'
+        if data.startswith((b'PROP', b'PTCH')):
+            return 'bin'
+        if data.startswith(b'\x33\x22\x11\x00'):
+            return 'skn'
+
+    @staticmethod
     def get_extension(path):
         if path.endswith('.wad.client'):
             return 'wad'
@@ -85,6 +96,11 @@ class WADHasher:
     @staticmethod
     def raw_to_hex(raw):
         return f'{xxh64(raw.lower()).intdigest():016x}'
+
+    @staticmethod
+    def normalized_path_to_hex(path):
+        """Hash a path already normalized to lowercase by the caller."""
+        return f'{xxh64(path).intdigest():016x}'
 
     @staticmethod
     def hash_to_hex(hash):
@@ -124,10 +140,10 @@ class WADChunk:
         'id', 'hash', 'offset',
         'compressed_size', 'decompressed_size', 'compression_type',
         'duplicated', 'subchunk_start', 'subchunk_count',
-        'checksum', 'data', 'extension'
+        'checksum', 'data', 'extension', 'redirect'
     )
 
-    def __init__(self, id=None, hash=None, offset=None, compressed_size=None, decompressed_size=None, compression_type=None, duplicated=None, subchunk_start=None, subchunk_count=None, checksum=None, data=None, extension=None):
+    def __init__(self, id=None, hash=None, offset=None, compressed_size=None, decompressed_size=None, compression_type=None, duplicated=None, subchunk_start=None, subchunk_count=None, checksum=None, data=None, extension=None, redirect=None):
         self.id = id
         self.hash = hash
         self.offset = offset
@@ -140,6 +156,7 @@ class WADChunk:
         self.checksum = checksum
         self.data = data
         self.extension = extension
+        self.redirect = redirect
 
     def __json__(self):
         return {key: getattr(self, key) for key in self.__slots__ if key != 'data'}
@@ -162,26 +179,122 @@ class WADChunk:
     def free_data(self):
         self.data = None
 
+    def read_prefix(self, bs, size=8, read_size=65536):
+        """Read only a small decompressed prefix for extension sniffing.
+
+        Unknown WAD entries only need their file signature checked to decide
+        whether they are BIN, SKN, or SKL assets. Streaming a bounded prefix
+        avoids allocating and decompressing the entire payload for unrelated
+        entries.
+        """
+        if size <= 0 or self.compressed_size <= 0:
+            return b''
+
+        bs.seek(self.offset)
+
+        if self.compression_type == WADCompressionType.Raw:
+            return bs.read(min(size, self.compressed_size))
+
+        if self.compression_type == WADCompressionType.Satellite:
+            return b''
+
+        remaining = self.compressed_size
+        initial_input = b''
+
+        if self.compression_type == WADCompressionType.ZstdChunked:
+            magic = bs.read(4)
+            remaining -= len(magic)
+            if magic != b'\x28\xb5\x2f\xfd':
+                return magic + bs.read(min(size - len(magic), remaining))
+            initial_input = magic
+        elif self.compression_type not in (
+            WADCompressionType.Gzip,
+            WADCompressionType.Zstd,
+        ):
+            return b''
+
+        output = bytearray()
+
+        if self.compression_type == WADCompressionType.Gzip:
+            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            pending_input = initial_input
+            while len(output) < size:
+                if pending_input:
+                    compressed = pending_input
+                    pending_input = b''
+                elif remaining > 0:
+                    compressed = bs.read(min(read_size, remaining))
+                    if not compressed:
+                        break
+                    remaining -= len(compressed)
+                else:
+                    break
+
+                output.extend(
+                    decompressor.decompress(compressed, size - len(output))
+                )
+                pending_input = decompressor.unconsumed_tail
+                if decompressor.eof:
+                    break
+            return bytes(output)
+
+        decompressor = pyzstd.ZstdDecompressor()
+        pending_input = initial_input
+        while len(output) < size:
+            if decompressor.needs_input:
+                if pending_input:
+                    compressed = pending_input
+                    pending_input = b''
+                elif remaining > 0:
+                    compressed = bs.read(min(read_size, remaining))
+                    if not compressed:
+                        break
+                    remaining -= len(compressed)
+                else:
+                    break
+            else:
+                compressed = b''
+
+            output.extend(
+                decompressor.decompress(compressed, max_length=size - len(output))
+            )
+            if decompressor.eof:
+                break
+
+        return bytes(output)
+
     def read_data(self, bs):
-        # read data and decompress
+        # Read the chunk payload. Satellite entries are file redirects rather
+        # than compressed assets: u32 byte length followed by a UTF-8 path.
         bs.seek(self.offset)
         raw = bs.read(self.compressed_size)
+        self.redirect = None
         if self.compression_type == WADCompressionType.Raw:
             self.data = raw
         elif self.compression_type == WADCompressionType.Gzip:
             self.data = gzip.decompress(raw)
         elif self.compression_type == WADCompressionType.Satellite:
-            # Satellite is not supported
+            if len(raw) < 4:
+                raise ValueError('Truncated WAD Satellite redirect header.')
+            redirect_length = int.from_bytes(raw[:4], 'little')
+            redirect_end = 4 + redirect_length
+            if redirect_length == 0 or redirect_end > len(raw):
+                raise ValueError('Invalid WAD Satellite redirect length.')
+            try:
+                self.redirect = raw[4:redirect_end].rstrip(bytes([0])).decode('utf-8')
+            except UnicodeDecodeError as error:
+                raise ValueError('WAD Satellite redirect path is not valid UTF-8.') from error
+            if not self.redirect:
+                raise ValueError('WAD Satellite redirect path is empty.')
             self.data = None
         elif self.compression_type == WADCompressionType.Zstd:
             self.data = pyzstd.decompress(raw)
         elif self.compression_type == WADCompressionType.ZstdChunked:
-            if raw[:4] == b'\x28\xb5\x2f\xfd':
+            if raw[:4] == bytes.fromhex('28 b5 2f fd'):
                 self.data = pyzstd.decompress(raw)
             else:
                 self.data = raw
-        # guess extension
-        if self.extension == None:
+        if self.extension is None and self.data is not None:
             self.extension = WADExtensioner.guess_extension(self.data)
 
     def write_data(self, bs, chunk_id, chunk_hash, chunk_data, *, previous_chunks=None):
@@ -317,7 +430,6 @@ class WAD:
             chunk.hash = WADHasher.hex_to_raw(hashtables, chunk.hash)
             if '.' in chunk.hash and chunk.extension == None:
                 chunk.extension = WADExtensioner.get_extension(chunk.hash)
-        self.chunks = sorted(self.chunks, key=lambda chunk: chunk.hash)
 
     def get_items(self, compare_func):
         res = []

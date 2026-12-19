@@ -2,6 +2,10 @@ from PySide6.QtCore import (
     Qt, 
     QEvent,
     QRect,
+    QTimer,
+    QObject,
+    Signal,
+    Slot,
 )
 from PySide6.QtGui import (
     QFontDatabase,
@@ -30,10 +34,26 @@ from PySide6.QtWidgets import (
 )
 
 from . import control, helper, log
-from .. import setting, hash_helper, winLT, no_skin, bnk_tool, cslmao, wiwawe, infinityQT
-import requests, os.path
+from .. import setting
+import os.path
 
 qtwidgets = helper.Keeper()
+
+
+class ChangelogBridge(QObject):
+    text_ready = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.text_ready.connect(self.apply_text, Qt.ConnectionType.QueuedConnection)
+
+    @Slot(str)
+    def apply_text(self, text):
+        # This slot runs on the GUI thread, even when emitted by the sync worker.
+        qtwidgets.changelog_text = text
+        changelog = getattr(qtwidgets, 'changelog', None)
+        if changelog is not None:
+            changelog.setPlainText(text)
 
 # main
 def show():
@@ -45,31 +65,39 @@ def set_font():
     family = QFontDatabase.applicationFontFamilies(id)[0] if id > -1 else 'Consolas'
     qtwidgets.app.setFont(QFont(family, weight=14))
 
-def init_theme(theme_name):
+def init_theme():
+    # LtMAO ships one fixed theme: raora.
+    theme_dir = './res/themes/raora'
     theme_paths = {
-        'splash': f'./res/themes/{theme_name}/splash.png',
-        'background': f'./res/themes/{theme_name}/background.gif',
-        'titlebaricon': f'./res/themes/{theme_name}/titlebaricon.png',
-        'appicon': f'./res/themes/{theme_name}/appicon.ico'
+        'splash': f'{theme_dir}/splash.png',
+        'background': f'{theme_dir}/background.gif',
+        'titlebaricon': f'{theme_dir}/titlebaricon.png',
+        'appicon': f'{theme_dir}/appicon.ico'
     }
-    # get the background accent color 
-    import colorthief
-    if '_' in theme_name:
-        colors = colorthief.ColorThief(theme_paths['background']).get_palette(quality=1, color_count=2)
-        r1, g1, b1 = colors[0]
-        f = 255*0.7 / max(r1, g1, b1)
-        r1, g1, b1 = (int(r1*f), int(g1*f), int(b1*f))
-        r2, g2, b2 = colors[1]
-        f = 255*0.7 / max(r2, g2, b2)
-        r2, g2, b2 = (int(r2*f), int(g2*f), int(b2*f))
-        qtwidgets.accent_color = f'qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0.0 #{r1:02x}{g1:02x}{b1:02x}, stop: 1.0 #{r2:02x}{g2:02x}{b2:02x})'
-        qtwidgets.accent_brush = QBrush(QColor(r1, g1, b1))
+
+    # The shipped theme never changes, so persist its accent color after the
+    # first calculation instead of decoding the animated GIF on every launch.
+    cached_rgb = setting.get('qtGUI.accent_rgb', None)
+    if (
+        isinstance(cached_rgb, (list, tuple))
+        and len(cached_rgb) == 3
+        and all(type(value) is int and 0 <= value <= 255 for value in cached_rgb)
+    ):
+        r, g, b = cached_rgb
     else:
+        import colorthief
+
         r, g, b = colorthief.ColorThief(theme_paths['background']).get_color(quality=1)
-        f = 255*0.7 / max(r, g, b)
-        r, g, b = (int(r*f), int(g*f), int(b*f))
-        qtwidgets.accent_color = f'rgb({r}, {g}, {b})'
-        qtwidgets.accent_brush = QBrush(QColor(r, g, b))
+        factor = 255 * 0.7 / max(r, g, b)
+        r, g, b = (int(r * factor), int(g * factor), int(b * factor))
+        setting.set('qtGUI.accent_rgb', [r, g, b])
+        try:
+            setting.save()
+        except Exception:
+            # A read-only install can still run; it simply recalculates next time.
+            pass
+    qtwidgets.accent_color = f'rgb({r}, {g}, {b})'
+    qtwidgets.accent_brush = QBrush(QColor(r, g, b))
     # stylesheets
     qtwidgets.window_stylesheet = f"""
         QWidget {{
@@ -221,11 +249,10 @@ def init_theme(theme_name):
             background-color: rgba(0, 0, 0, 255);
         }}
     """
-    qtwidgets.mod_enable_stylesheet = f'QWidget#CslmaoModWidgetEnable {{ border: 2px solid {qtwidgets.accent_color}; }} QLabel#CslmaoModWidgetEnable {{ background-color: {qtwidgets.accent_color}; }}'
-    qtwidgets.mod_disable_stylesheet = f'QWidget#CslmaoModWidgetDisable {{ border: 2px solid rgb(0, 0, 0); }} QLabel#CslmaoModWidgetDisable {{ background-color: rgb(0, 0, 0); }}'
     return theme_paths
 
 def check_version(label):
+    import requests
     try:
         # read offline
         local_file = './version'
@@ -245,7 +272,8 @@ def check_version(label):
         print(f'qtGUI: check_version: Error: {str(e)}')
     print('qtGUI: Finish: Check version.')
 
-def sync_changelog(changelog):
+def sync_changelog():
+    import requests
     full_changelog_text = ''
     local_file = './pref/changelog.txt'
     try:
@@ -269,35 +297,53 @@ def sync_changelog(changelog):
                 full_changelog_text = f.read()
         else:
             full_changelog_text = 'get_changelog: Error: Download changelog failed, no local changelog to read.'
-    changelog.insertPlainText(full_changelog_text)
+    qtwidgets.changelog_bridge.text_ready.emit(full_changelog_text)
     print('qtGUI: Finish: Sync changelog.')
 
 # events
 def before_splash():
-    setting.init()
     set_font()
-    # theme
-    qtwidgets.init_theme = init_theme
-    qtwidgets.theme_paths = init_theme(setting.get('qtGUI.theme_name', 'raora'))
+    qtwidgets.theme_paths = init_theme()
     
 
 def before_main_window():
-    no_skin.init()
-    cslmao.init()
+    # Other tool caches are initialized when their pages are first opened.
     control.qtwidgets = qtwidgets
-    
+
 def after_main_window():
     print('qtGUI: Finish: Build main window.')
+    # The log page is created eagerly so logging works from the first frame.
     log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
+
+def after_window_shown():
+    # Let Qt paint the main window before building the initially selected page.
+    def build_initial_page():
+        control.on_page_id_changed(
+            True,
+            setting.get('qtGUI.page_id', control.all[0].page_id)
+        )
+
+    QTimer.singleShot(0, build_initial_page)
+
+    # Start the animated background only after the first window paint.
+    if qtwidgets.background_movie is not None:
+        QTimer.singleShot(0, qtwidgets.background_movie.start)
+
+    # Network and shortcut work starts after the GUI is visible.
     helper.SafeThread.start('check_version', lambda: check_version(qtwidgets.title_label))
-    helper.SafeThread.start('sync_changelog', lambda: sync_changelog(qtwidgets.changelog))
-    control.on_page_id_changed(True, setting.get('qtGUI.page_id', 0))
-    hash_helper.init()
-    helper.SafeThread.start('sync_ctdb_hashes', hash_helper.CDTBHashes.sync_all)
-    winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
-    bnk_tool.init()
-    wiwawe.init()
-    infinityQT.init()
+    helper.SafeThread.start('sync_changelog', sync_changelog)
+    def create_launch_shortcut():
+        from .. import winLT
+        try:
+            winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
+        except Exception:
+            import traceback
+            log_file = './pref/shortcut_error.log'
+            with open(log_file, 'w', encoding='utf-8') as output:
+                output.write(traceback.format_exc())
+            raise
+
+    helper.SafeThread.start('create_launch_shortcut', create_launch_shortcut)
 
 # builds
 def build_app():
@@ -305,6 +351,8 @@ def build_app():
     import qdarktheme
     qdarktheme.enable_hi_dpi()
     qtwidgets.app = app = QApplication([])
+    qtwidgets.changelog_text = ''
+    qtwidgets.changelog_bridge = ChangelogBridge()
     qdarktheme.setup_theme('dark', corner_shape='sharp')
 
     before_splash()
@@ -327,6 +375,7 @@ def build_app():
     splash.close()
     window.show()
     window.activateWindow()
+    after_window_shown()
     app.exec()
 
 def build_splash_screen(splash: QSplashScreen):
@@ -353,11 +402,12 @@ def build_main_window(window: QMainWindow):
     # set background gif
     qtwidgets.background_widget = background_widget = QLabel()
     background_widget.setObjectName('backgroundWidget')
+    qtwidgets.background_movie = None
     if setting.get('qtGUI.animated_background', True):
         movie = QMovie(qtwidgets.theme_paths['background'])
+        qtwidgets.background_movie = movie
         background_widget.setMovie(movie)
         background_widget.setScaledContents(True)
-        movie.start()
     else:
         pixmap = QPixmap(qtwidgets.theme_paths['background'])
         background_widget.setPixmap(pixmap)
@@ -495,8 +545,12 @@ def build_main_layout(widget: QWidget, layout: QBoxLayout):
     # build controlcontent after both mid content and status bar
     # init tab widgets to change stylesheet mid run
     qtwidgets.tab_widgets = [] 
+    # Only the log panel is required before the main window is shown.
+    # Every other tool page is lazily constructed when first selected.
     for c in control.all:
-        c.build_command(c.content)
+        if c.page_id == 100 and not c.built:
+            c.build_command(c.content)
+            c.built = True
     
     print('qtGUI: Finish: Build main layout.')
 

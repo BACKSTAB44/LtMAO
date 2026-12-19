@@ -2,13 +2,66 @@ try:
     import requests
 except: 
     print('Warning: hash_helper failed to import requests.')
-import os, os.path, json, traceback, threading
+import os, os.path, json, traceback, threading, sys
+from collections import deque
+from time import perf_counter
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import lepath, pyRitoFile, setting
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
+
+# Keep pre-GUI hash messages in memory rather than creating a startup log file.
+_STARTUP_LOG_LOCK = threading.Lock()
+_STARTUP_LOG_BUFFER = deque(maxlen=512)
+
+
+def _startup_log(message):
+    """Send hash-sync logs to stdout or briefly buffer them until the GUI is ready."""
+    with _STARTUP_LOG_LOCK:
+        stream = getattr(sys, 'stdout', None)
+        if stream is not None:
+            try:
+                stream.write(f'{message}\n')
+                stream.flush()
+                return
+            except Exception:
+                pass
+        _STARTUP_LOG_BUFFER.append(str(message))
+
+
+def flush_startup_log():
+    """Replay buffered startup messages after the GUI has connected its log."""
+    stream = getattr(sys, 'stdout', None)
+    if stream is None:
+        return 0
+
+    flushed = 0
+    with _STARTUP_LOG_LOCK:
+        while _STARTUP_LOG_BUFFER:
+            message = _STARTUP_LOG_BUFFER.popleft()
+            try:
+                stream.write(f'{message}\n')
+                stream.flush()
+            except Exception:
+                _STARTUP_LOG_BUFFER.appendleft(message)
+                break
+            flushed += 1
+    return flushed
 
 def get_hash_separator(filename):
     # space separator in hashes txt
     # use this to skip using split()
     return 16 if filename in WAD_HASHES else 8
+
+
+def _extract_worker_count(batch_count):
+    """Use a small worker budget and leave CPU capacity for the GUI."""
+    if batch_count <= 0:
+        return 0
+    logical_cpus = os.cpu_count() or 2
+    reserved_budget = max(1, logical_cpus // 2)
+    return max(1, min(3, reserved_budget, batch_count))
 
 
 def to_human(size): return str(size >> ((max(size.bit_length()-1, 0)//10)*10)) + \
@@ -38,6 +91,10 @@ ALL_HASHES = BIN_HASHES + WAD_HASHES
 
 class Storage:
     hashtables = {key: {} for key in ALL_HASHES}
+    # Separate cache for user-authored entries. hashtables remains the merged
+    # lookup view used by the rest of LtMAO.
+    custom_hashtables = {}
+    _loaded_signatures = {}
     bin_hashes = Bin_Hashes()
 
     def read_all_hashes(): CustomHashes.read_all_hashes()
@@ -50,7 +107,7 @@ class Storage:
 
 class CDTBHashes:
     # for syncing CDTB hashes
-    local_dir = './pref/hashes/cdtb_hashes'
+    local_dir = os.path.join(HASH_ROOT, 'cdtb_hashes')
 
     def local_file(filename):
         return f'{CDTBHashes.local_dir}/{filename}'
@@ -76,33 +133,36 @@ class CDTBHashes:
                 local_file = CDTBHashes.local_file(filename)
                 remote_file = CDTBHashes.remote_file(filename)
                 # GET request
-                get = requests.get(remote_file, stream=True)
+                get = requests.get(remote_file, stream=True, timeout=(10, 60))
                 get.raise_for_status()
                 # get etag and compare, new etag = sync
                 etag_local = CDTBHashes.ETAG.get(filename, None)
                 etag_remote = get.headers['ETag']
                 if etag_local == None or etag_local != etag_remote or not os.path.exists(local_file):
-                    # set etag
-                    CDTBHashes.ETAG[filename] = etag_remote
+                    # Download atomically; preserve the previous table on failure.
+                    os.makedirs(os.path.dirname(local_file), exist_ok=True)
+                    temp_file = local_file + '.download.tmp'
                     # download file
                     bytes_downloaded = 0
                     chunk_size = 1024**2
                     bytes_downloaded_log = 0
                     bytes_downloaded_log_limit = 1024**2
-                    with open(local_file, 'wb') as f:
+                    with open(temp_file, 'wb') as f:
                         for chunk in get.iter_content(chunk_size):
                             chunk_length = len(chunk)
                             bytes_downloaded += chunk_length
                             f.write(chunk)
                             bytes_downloaded_log += chunk_length
                             if bytes_downloaded_log > bytes_downloaded_log_limit:
-                                print(f'hash_helper: Downloading: {remote_file}: {to_human(bytes_downloaded)}')
+                                _startup_log(f'hash_helper: Downloading: {remote_file}: {to_human(bytes_downloaded)}')
                                 bytes_downloaded_log = 0
-                print(f'hash_helper: Finish: Sync hash: {local_file}')
+                    os.replace(temp_file, local_file)
+                    CDTBHashes.ETAG[filename] = etag_remote
+                get.close()
+                _startup_log(f'hash_helper: Finish: Sync hash: {local_file}')
             except Exception as e:
-                print(f'hash_helper: Error: Sync hash: {filename}: {e}')
-                print(traceback.format_exc())
-            CustomHashes.combine_custom_hashes(filename)
+                _startup_log(f'hash_helper: Error: Sync hash: {filename}: {e}')
+                _startup_log(traceback.format_exc())
             
         threads = [
             threading.Thread(
@@ -115,7 +175,7 @@ class CDTBHashes:
             thread.start()
         for thread in threads:
             thread.join()
-        print(f'hash_helper: Finish: Sync all hashes.')
+        _startup_log('hash_helper: Finish: Sync all hashes.')
 
     @staticmethod
     def sync_all():
@@ -132,7 +192,7 @@ class CDTBHashes:
 
 class ExtractedHashes:
     # extracted hash
-    local_dir = './pref/hashes/extracted_hashes'
+    local_dir = os.path.join(HASH_ROOT, 'extracted_hashes')
 
     def local_file(filename): 
         return f'{ExtractedHashes.local_dir}/{filename}'
@@ -155,176 +215,554 @@ class ExtractedHashes:
     
     @staticmethod
     def extract(*file_paths):
-        wad_hash = pyRitoFile.wad.WADHasher.raw_to_hex
-        start_game_path = [
-            'assets/', 
+        extract_started = perf_counter()
+        wad_elapsed = 0.0
+        direct_elapsed = 0.0
+        persistence_elapsed = 0.0
+        wad_count = 0
+        wad_candidate_count = 0
+        raw_scan_fallback_count = 0
+        raw_scan_fallback_lock = threading.Lock()
+
+        wad_hash = pyRitoFile.wad.WADHasher.normalized_path_to_hex
+        start_game_path = (
+            'assets/',
             'clientstates/',
             'data/',
             'levels/',
             'maps/',
             'uiautoatlas/',
             'ux/'
-        ]
+        )
 
-        hashtables = {
-            'hashes.binentries.txt': {},
-            'hashes.binhashes.txt': {},
-            'hashes.game.txt': {}
+        def new_tables():
+            return {
+                'hashes.binentries.txt': {},
+                'hashes.binhashes.txt': {},
+                'hashes.game.txt': {}
+            }
+
+        hashtables = new_tables()
+
+        # Hash extraction has a low-allocation BIN walker. Unsupported or
+        # ambiguous layouts automatically fall back to the full BIN reader.
+        try:
+            from .pyRitoFile.bin_hash_extract import extract_bin_hashes
+        except Exception:
+            extract_bin_hashes = None
+
+        # Resolve BIN type/field hashes once, before worker threads start.
+        # Bin_Hashes lazily caches missing names, so preloading also avoids
+        # concurrent writes to that cache during parallel WAD processing.
+        bin_hashes = {
+            'VfxSystemDefinitionData': Storage.bin_hashes['VfxSystemDefinitionData'],
+            'particlePath': Storage.bin_hashes['particlePath'],
+            'StaticMaterialDef': Storage.bin_hashes['StaticMaterialDef'],
+            'name': Storage.bin_hashes['name']
         }
-        def extract_skn(path, raw=False):
+
+        def extract_skn(path, raw=False, target=None):
+            target = hashtables if target is None else target
             try:
-                # extract submesh hash <-> submesh name
                 skn = pyRitoFile.skn.SKN().read(path, raw)
+                output = target['hashes.binhashes.txt']
                 for submesh in skn.submeshes:
-                    hashtables['hashes.binhashes.txt'][submesh.bin_hash] = submesh.name
-                    print(f'hash_helper: Finish: Extract: {submesh.name}')
-            except Exception as e:
-                print(f'hash_helper: Error: {e}')
-                print(traceback.format_exc())
-                
+                    output[submesh.bin_hash] = submesh.name
+            except Exception:
+                # A malformed or unsupported asset should not stop the rest
+                # of a large WAD from being scanned.
+                pass
 
-        def extract_skl(path, raw=False):
+        def extract_skl(path, raw=False, target=None):
+            target = hashtables if target is None else target
             try:
-                # extract joint hash <-> joint name
                 skl = pyRitoFile.skl.SKL().read(path, raw)
+                output = target['hashes.binhashes.txt']
                 for joint in skl.joints:
-                    hashtables['hashes.binhashes.txt'][joint.bin_hash] = joint.name
-                    print(f'hash_helper: Finish: Extract: {joint.name}')
-            except Exception as e:
-                print(f'hash_helper: Error: {e}')
-                print(traceback.format_exc())
+                    output[joint.bin_hash] = joint.name
+            except Exception:
+                pass
 
-        def extract_bin(path, raw=False):
+        def extract_bin(path, raw=False, target=None):
+            target = hashtables if target is None else target
+
             def extract_file_value(value, value_type):
                 if value_type == pyRitoFile.bin.BINType.STRING:
+                    if not isinstance(value, str):
+                        return
                     value = value.lower()
-                    if any(value.startswith(prefix) for prefix in start_game_path):
-                        hashtables['hashes.game.txt'][wad_hash(
-                            value)] = value
-                        print(f'hash_helper: Finish: Extract: {value}')
+                    if value.startswith(start_game_path):
+                        game_hashes = target['hashes.game.txt']
+                        game_hashes[wad_hash(value)] = value
+
+                        # Texture scale variants are implicit WAD lookups.
                         if value.endswith('.dds'):
-                            temp = value.split('/')
-                            basename = temp[-1]
-                            dirname = '/'.join(temp[:-1])
-                            value2x = f'{dirname}/2x_{basename}'
-                            value4x = f'{dirname}/4x_{basename}'
-                            hashtables['hashes.game.txt'][wad_hash(
-                                value2x)] = value2x
-                            hashtables['hashes.game.txt'][wad_hash(
-                                value4x)] = value4x
-                        elif value.endswith('.bin'):
+                            dirname, basename = value.rsplit('/', 1) if '/' in value else ('', value)
+                            prefix = f'{dirname}/' if dirname else ''
+                            value2x = f'{prefix}2x_{basename}'
+                            value4x = f'{prefix}4x_{basename}'
+                            game_hashes[wad_hash(value2x)] = value2x
+                            game_hashes[wad_hash(value4x)] = value4x
+                        # A BIN reference is useful to modders in both forms:
+                        # the compiled .bin asset and its editable .py companion.
+                        # Each hash is filtered independently against CDTB/custom.
+                        if value.endswith('.bin'):
                             valuepy = lepath.ext(value, '.bin', '.py')
-                            hashtables['hashes.game.txt'][wad_hash(valuepy)] = valuepy
+                            game_hashes[wad_hash(valuepy)] = valuepy
                 elif value_type in (pyRitoFile.bin.BINType.LIST, pyRitoFile.bin.BINType.LIST2):
-                    for v in value.data:
-                        extract_file_value(v, value_type)
+                    for item in value.data:
+                        extract_file_value(item, value_type)
                 elif value_type in (pyRitoFile.bin.BINType.EMBED, pyRitoFile.bin.BINType.POINTER):
-                    if value.data != None:
-                        for f in value.data:
-                            extract_file_field(f)
+                    if value.data is not None:
+                        for nested_field in value.data:
+                            extract_file_field(nested_field)
 
             def extract_file_field(field):
                 if field.type in (pyRitoFile.bin.BINType.LIST, pyRitoFile.bin.BINType.LIST2):
-                    for v in field.data:
-                        extract_file_value(v, field.value_type)
+                    for item in field.data:
+                        extract_file_value(item, field.value_type)
                 elif field.type in (pyRitoFile.bin.BINType.EMBED, pyRitoFile.bin.BINType.POINTER):
-                    if field.data != None:
-                        for f in field.data:
-                            extract_file_field(f)
+                    if field.data is not None:
+                        for nested_field in field.data:
+                            extract_file_field(nested_field)
                 elif field.type == pyRitoFile.bin.BINType.MAP:
                     for key, value in field.data.items():
                         extract_file_value(key, field.key_type)
                         extract_file_value(value, field.value_type)
                 elif field.type == pyRitoFile.bin.BINType.OPTION and field.value_type == pyRitoFile.bin.BINType.STRING:
-                    if field.data != None:
+                    if field.data is not None:
                         extract_file_value(field.data, field.value_type)
                 else:
                     extract_file_value(field.data, field.type)
 
+            # Read the BIN bytes once. The small record scan below can recover
+            # top-level VFX/StaticMaterialDef names even if a complex object has
+            # a hash-width ambiguity in the full object parser.
             try:
-                bin = pyRitoFile.bin.BIN().read(path, raw)
-                # extract VfxSystemDefinitionData <-> particlePath
-                VfxSystemDefinitionDatas = bin.get_items(lambda entry: entry.type == Storage.bin_hashes['VfxSystemDefinitionData'])
-                for VfxSystemDefinitionData in VfxSystemDefinitionDatas:
-                    particlePaths = VfxSystemDefinitionData.get_items(lambda field: field.hash == Storage.bin_hashes['particlePath'])
-                    if len(particlePaths) > 0:
-                        hashtables['hashes.binentries.txt'][VfxSystemDefinitionData.hash] = particlePaths[0].data
-                        print(f'hash_helper: Finish: Extract: {particlePaths[0].data}')
-                # extract StaticMaterialDef <-> name
-                StaticMaterialDefs = bin.get_items(lambda entry: entry.type == Storage.bin_hashes['StaticMaterialDef'])
-                for StaticMaterialDef in StaticMaterialDefs:
-                    names = StaticMaterialDef.get_items(lambda field: field.hash == Storage.bin_hashes['name'])
-                    if len(names) > 0:
-                        material_name = names[0].data
-                        # A 64-bit Hash is one-way; do not store its hex value as if it
-                        # were a recovered material path in hashes.binentries.txt.
-                        is_wide_hash = (
-                            isinstance(material_name, str)
-                            and pyRitoFile.bin.BINHasher.is_hash(material_name)
-                            and len(material_name) == 16
-                        )
-                        if not is_wide_hash:
-                            hashtables['hashes.binentries.txt'][StaticMaterialDef.hash] = material_name
-                            print(f'hash_helper: Finish: Extract: {material_name}')
-                # extract file hashes
-                for entry in bin.entries:
-                    for field in entry.data:
-                        extract_file_field(field)
-                for link in bin.links:
-                    extract_file_value(link, pyRitoFile.bin.BINType.STRING)
-            except Exception as e:
-                print(f'hash_helper: Error: {e}')
-                print(traceback.format_exc())
-                
-        def extract_wad(path):
-            wad = pyRitoFile.wad.WAD().read(path)
-            with pyRitoFile.stream.BytesStream.reader(path) as bs:
-                for chunk in wad.chunks:
-                    chunk.read_data(bs)
-                    if chunk.extension == 'skn':
-                        extract_skn(chunk.data, raw=True)
-                    elif chunk.extension == 'skl':
-                        extract_skl(chunk.data, raw=True)
-                    elif chunk.extension == 'bin':
-                        extract_bin(chunk.data, raw=True)
-                    chunk.free_data()
-            
+                if raw:
+                    data = path
+                else:
+                    with open(path, 'rb') as source:
+                        data = source.read()
+            except Exception:
+                return
 
-        # extract hashes base on file types
-        for file_path in file_paths:
-            if file_path.endswith('.wad.client'):
-                extract_wad(file_path)
-            elif file_path.endswith('.skn'):
-                extract_skn(file_path)
-            elif file_path.endswith('.skl'):
-                extract_skl(file_path)
-            elif file_path.endswith('.bin'):
-                extract_bin(file_path)
-        # write out hashes txt
-        for filename, hashtable in hashtables.items():
-            local_file = ExtractedHashes.local_file(filename)
-            sep = get_hash_separator(filename)
-            # read existed extracted hashes
-            if os.path.exists(local_file):
-                with open(local_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        hashtable[line[:sep]] = line[sep+1:-1]
-            # write
-            with open(local_file, 'w+', encoding='utf-8') as f:
-                f.writelines(
-                    f'{key} {value}\n'
-                    for key, value in sorted(
-                        hashtable.items(), key=lambda item: item[1]
+            if extract_bin_hashes is not None:
+                fast_result = extract_bin_hashes(
+                    data,
+                    bin_hashes=bin_hashes,
+                    start_game_path=start_game_path,
+                )
+                if fast_result is not None:
+                    for filename, entries in fast_result.items():
+                        target[filename].update(entries)
+                    return
+
+            binentries = target['hashes.binentries.txt']
+
+            def recover_raw_mappings():
+                # This scan is intentionally a fallback. A successful full parse
+                # already extracts BIN links and VFX/material entry names, so
+                # scanning every BIN a second time only wastes CPU and memory.
+                nonlocal raw_scan_fallback_count
+                with raw_scan_fallback_lock:
+                    raw_scan_fallback_count += 1
+
+                def read_u16(offset):
+                    if offset < 0 or offset + 2 > len(data):
+                        return None
+                    return int.from_bytes(data[offset:offset + 2], 'little')
+
+                def read_u32(offset):
+                    if offset < 0 or offset + 4 > len(data):
+                        return None
+                    return int.from_bytes(data[offset:offset + 4], 'little')
+
+                # Extract links and top-level VFX/StaticMaterialDef names from
+                # their raw records when the full parser cannot recover them.
+                try:
+                    offset = 16 if data[:4] == b'PTCH' else 4
+                    if data[offset - 4:offset] != b'PROP':
+                        raise ValueError('Not a PROP/PTCH BIN')
+                    version = read_u32(offset)
+                    offset += 4
+                    if version not in (1, 2, 3):
+                        raise ValueError('Unsupported BIN version')
+
+                    if version >= 2:
+                        link_count = read_u32(offset)
+                        offset += 4
+                        if link_count is None or link_count > (len(data) - offset) // 2:
+                            raise ValueError('Invalid BIN link count')
+                        for _ in range(link_count):
+                            link_length = read_u16(offset)
+                            offset += 2
+                            if link_length is None or offset + link_length > len(data):
+                                raise ValueError('Invalid BIN link')
+                            try:
+                                link = data[offset:offset + link_length].decode('utf-8')
+                                extract_file_value(link, pyRitoFile.bin.BINType.STRING)
+                            except Exception:
+                                pass
+                            offset += link_length
+
+                    entry_count = read_u32(offset)
+                    offset += 4
+                    if entry_count is None or entry_count > (len(data) - offset) // 4:
+                        raise ValueError('Invalid BIN entry count')
+                    entry_types = [
+                        read_u32(offset + index * 4)
+                        for index in range(entry_count)
+                    ]
+                    offset += entry_count * 4
+
+                    vfx_type = int(bin_hashes['VfxSystemDefinitionData'], 16)
+                    static_material_type = int(bin_hashes['StaticMaterialDef'], 16)
+                    particle_path_hash = int(bin_hashes['particlePath'], 16).to_bytes(4, 'little')
+                    name_hash = int(bin_hashes['name'], 16).to_bytes(4, 'little')
+
+                    for entry_type in entry_types:
+                        object_size = read_u32(offset)
+                        offset += 4
+                        if object_size is None:
+                            break
+                        body_start = offset
+                        body_end = body_start + object_size
+                        if body_end > len(data) or object_size < 6:
+                            break
+
+                        if entry_type in (vfx_type, static_material_type):
+                            entry_hash = f'{read_u32(body_start):08x}'
+                            field_hash = (
+                                particle_path_hash if entry_type == vfx_type
+                                else name_hash
+                            )
+                            field_offset = data.find(
+                                field_hash, body_start + 6, body_end - 6
+                            )
+                            while field_offset >= 0:
+                                if data[field_offset + 4] == pyRitoFile.bin.BINType.STRING.value:
+                                    value_length = read_u16(field_offset + 5)
+                                    value_start = field_offset + 7
+                                    if (
+                                        value_length is not None
+                                        and value_start + value_length <= body_end
+                                    ):
+                                        try:
+                                            value = data[
+                                                value_start:value_start + value_length
+                                            ].decode('utf-8')
+                                        except UnicodeDecodeError:
+                                            value = ''
+                                        if value:
+                                            if entry_type == vfx_type:
+                                                binentries[entry_hash] = value
+                                            else:
+                                                is_wide_hash = (
+                                                    pyRitoFile.bin.BINHasher.is_hash(value)
+                                                    and len(value) == 16
+                                                )
+                                                if not is_wide_hash:
+                                                    binentries[entry_hash] = value
+                                            break
+                                field_offset = data.find(
+                                    field_hash, field_offset + 1, body_end - 6
+                                )
+
+                        offset = body_end
+                except Exception:
+                    # Keep every mapping recovered before the malformed region.
+                    pass
+
+            try:
+                bin_file = pyRitoFile.bin.BIN().read(
+                    data, True, skip_ambiguous_entries=True
+                )
+            except Exception:
+                recover_raw_mappings()
+                return
+
+            # A single malformed field should not prevent extraction from
+            # other entries in this BIN. The raw scanner is only needed if a
+            # relevant top-level record was skipped or lacked its key field.
+            needs_raw_recovery = False
+            for entry in bin_file.entries or []:
+                relevant_entry = entry.type in (
+                    bin_hashes['VfxSystemDefinitionData'],
+                    bin_hashes['StaticMaterialDef'],
+                )
+                mapping_found = False
+                try:
+                    if entry.type == bin_hashes['VfxSystemDefinitionData']:
+                        for field in entry.data or []:
+                            if field.hash == bin_hashes['particlePath']:
+                                binentries[entry.hash] = field.data
+                                mapping_found = (
+                                    field.type == pyRitoFile.bin.BINType.STRING
+                                    and isinstance(field.data, str)
+                                )
+                                break
+                    elif entry.type == bin_hashes['StaticMaterialDef']:
+                        for field in entry.data or []:
+                            if field.hash == bin_hashes['name']:
+                                material_name = field.data
+                                is_wide_hash = (
+                                    isinstance(material_name, str)
+                                    and pyRitoFile.bin.BINHasher.is_hash(material_name)
+                                    and len(material_name) == 16
+                                )
+                                if material_name is not None and not is_wide_hash:
+                                    binentries[entry.hash] = material_name
+                                mapping_found = (
+                                    field.type == pyRitoFile.bin.BINType.STRING
+                                    and isinstance(material_name, str)
+                                )
+                                break
+                except Exception:
+                    pass
+
+                if relevant_entry and not mapping_found:
+                    needs_raw_recovery = True
+
+                for field in entry.data or []:
+                    try:
+                        extract_file_field(field)
+                    except Exception:
+                        pass
+
+            for link in bin_file.links or []:
+                try:
+                    extract_file_value(link, pyRitoFile.bin.BINType.STRING)
+                except Exception:
+                    pass
+
+            if needs_raw_recovery:
+                recover_raw_mappings()
+
+        def extract_wad(path):
+            nonlocal wad_candidate_count
+            wad = pyRitoFile.wad.WAD().read(path)
+
+            # Use known WAD paths to avoid decompressing already identified
+            # non-BIN assets (textures, audio, meshes, etc.). Unknown hashes
+            # still need a lightweight content sniff to identify BIN/SKN/SKL.
+            wad.un_hash(Storage.hashtables)
+            candidates = [
+                chunk for chunk in wad.chunks
+                if (
+                    chunk.compression_type != pyRitoFile.wad.WADCompressionType.Satellite
+                    and (
+                        chunk.extension in ('bin', 'skn', 'skl')
+                        or chunk.extension is None
                     )
                 )
-            print(f'hash_helper: Finish: Extract: {local_file}')
-            CustomHashes.combine_custom_hashes(filename)
+            ]
+            wad_candidate_count += len(candidates)
+            if not candidates:
+                return
 
+            worker_local = threading.local()
+            opened_streams = []
+            streams_lock = threading.Lock()
+
+            def process_batch(batch):
+                stream = getattr(worker_local, 'stream', None)
+                if stream is None:
+                    stream = pyRitoFile.stream.BytesStream.reader(path)
+                    worker_local.stream = stream
+                    with streams_lock:
+                        opened_streams.append(stream)
+
+                # One output map per batch, not per asset. This reduces
+                # future scheduling and temporary-dictionary overhead on large WADs.
+                target = new_tables()
+                for chunk in batch:
+                    try:
+                        if chunk.extension is None:
+                            # Only inspect the small file signature first. This
+                            # streams a bounded prefix from compressed chunks too,
+                            # instead of fully decompressing every unknown WAD entry.
+                            prefix = chunk.read_prefix(stream, size=8)
+                            extension = pyRitoFile.wad.WADExtensioner.guess_asset_extension(prefix)
+                            if extension not in ('bin', 'skn', 'skl'):
+                                continue
+                            chunk.extension = extension
+
+                        chunk.read_data(stream)
+                        if chunk.extension == 'bin':
+                            extract_bin(chunk.data, raw=True, target=target)
+                        elif chunk.extension == 'skn':
+                            extract_skn(chunk.data, raw=True, target=target)
+                        elif chunk.extension == 'skl':
+                            extract_skl(chunk.data, raw=True, target=target)
+                    except Exception:
+                        # Continue with other assets if one chunk is unsupported.
+                        pass
+                    finally:
+                        chunk.free_data()
+                return target
+
+            try:
+                batch_size = 32
+                batch_count = (len(candidates) + batch_size - 1) // batch_size
+                if batch_count == 1:
+                    extracted = process_batch(candidates)
+                    for filename, entries in extracted.items():
+                        hashtables[filename].update(entries)
+                else:
+                    workers = _extract_worker_count(batch_count)
+                    max_pending = workers
+                    batch_iterator = (
+                        candidates[index:index + batch_size]
+                        for index in range(0, len(candidates), batch_size)
+                    )
+                    pending = set()
+
+                    with ThreadPoolExecutor(
+                        max_workers=workers,
+                        thread_name_prefix='hash-extract'
+                    ) as pool:
+                        for _ in range(min(max_pending, batch_count)):
+                            try:
+                                pending.add(pool.submit(process_batch, next(batch_iterator)))
+                            except StopIteration:
+                                break
+
+                        while pending:
+                            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                            for future in done:
+                                extracted = future.result()
+                                for filename, entries in extracted.items():
+                                    hashtables[filename].update(entries)
+                                try:
+                                    pending.add(pool.submit(process_batch, next(batch_iterator)))
+                                except StopIteration:
+                                    pass
+            finally:
+                for stream in opened_streams:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
+        # WAD archives use the parallel chunk path above. For extracted WAD
+        # directories/folder selections, parse direct BIN/SKN/SKL files in
+        # bounded batches instead of processing every file serially.
+        wad_paths = []
+        direct_assets = []
+        for file_path in file_paths:
+            lower_path = file_path.lower()
+            if lower_path.endswith('.wad.client'):
+                wad_paths.append(file_path)
+            elif lower_path.endswith(('.bin', '.skn', '.skl')):
+                direct_assets.append(file_path)
+
+        if wad_paths:
+            CustomHashes.read_wad_hashes()
+        for wad_path in wad_paths:
+            wad_count += 1
+            wad_started = perf_counter()
+            extract_wad(wad_path)
+            wad_elapsed += perf_counter() - wad_started
+
+        direct_started = perf_counter()
+
+        def process_direct_batch(batch):
+            target = new_tables()
+            for file_path in batch:
+                lower_path = file_path.lower()
+                if lower_path.endswith('.bin'):
+                    extract_bin(file_path, target=target)
+                elif lower_path.endswith('.skn'):
+                    extract_skn(file_path, target=target)
+                elif lower_path.endswith('.skl'):
+                    extract_skl(file_path, target=target)
+            return target
+
+        if len(direct_assets) <= 8:
+            extracted = process_direct_batch(direct_assets)
+            for filename, entries in extracted.items():
+                hashtables[filename].update(entries)
+        elif direct_assets:
+            batch_size = 8
+            batch_count = (len(direct_assets) + batch_size - 1) // batch_size
+            workers = _extract_worker_count(batch_count)
+            batch_iterator = (
+                direct_assets[index:index + batch_size]
+                for index in range(0, len(direct_assets), batch_size)
+            )
+            pending = set()
+            max_pending = workers
+
+            with ThreadPoolExecutor(
+                max_workers=workers,
+                thread_name_prefix='hash-files'
+            ) as pool:
+                for _ in range(min(max_pending, batch_count)):
+                    try:
+                        pending.add(pool.submit(process_direct_batch, next(batch_iterator)))
+                    except StopIteration:
+                        break
+
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        extracted = future.result()
+                        for filename, entries in extracted.items():
+                            hashtables[filename].update(entries)
+                        try:
+                            pending.add(pool.submit(process_direct_batch, next(batch_iterator)))
+                        except StopIteration:
+                            pass
+        direct_elapsed = perf_counter() - direct_started
+
+        # Persist only newly discovered mappings. Keep older unique extracted
+        # mappings, but do not duplicate anything already supplied by CDTB/custom.
+        persistence_started = perf_counter()
+        for filename, hashtable in hashtables.items():
+            local_file = ExtractedHashes.local_file(filename)
+            existing_extracted = CustomHashes._read_table(local_file, filename)
+            hashtable.update(existing_extracted)
+
+            cdtb_table = CustomHashes._read_table(
+                CDTBHashes.local_file(filename), filename
+            )
+            custom_table = CustomHashes._read_table(
+                CustomHashes.local_file(filename), filename
+            )
+            blocked_hashes = set(cdtb_table) | set(custom_table)
+            hashtable = {
+                key: value for key, value in hashtable.items()
+                if key and value and key not in blocked_hashes
+            }
+
+            # Avoid sorting and rewriting large extracted tables when a
+            # repeated scan discovers no new mappings and no source priority
+            # changes require cleanup.
+            if hashtable != existing_extracted:
+                if hashtable:
+                    # Match CDTB ordering: alphabetically by mapped WAD path.
+                    # Reuse the common atomic writer for consistent formatting.
+                    CustomHashes._write_table(local_file, hashtable)
+                elif os.path.exists(local_file):
+                    os.remove(local_file)
+
+            Storage._loaded_signatures.pop(filename, None)
+
+        persistence_elapsed = perf_counter() - persistence_started
+        total_elapsed = perf_counter() - extract_started
+        print(
+            f'hash_helper: Finish: Extract: {len(file_paths)} input(s), '
+            f'{wad_count} WAD(s), {wad_candidate_count} candidate WAD chunks, '
+            f'{len(direct_assets)} direct assets, '
+            f'{raw_scan_fallback_count} BIN recovery scans; '
+            f'WAD {wad_elapsed:.2f}s, direct {direct_elapsed:.2f}s, '
+            f'save {persistence_elapsed:.2f}s, total {total_elapsed:.2f}s.'
+        )
 
 class CustomHashes:
-    # combine with CDTB and extracted hashes
-    # use for all functions in this app
-    local_dir = './pref/hashes/custom_hashes'
+    # User-maintained mappings only; runtime lookup layers all three stores.
+    local_dir = os.path.join(HASH_ROOT, 'custom_hashes')
 
     def local_file(filename): 
         return f'{CustomHashes.local_dir}/{filename}'
@@ -337,29 +775,192 @@ class CustomHashes:
         return to_human(total_size)
 
     @staticmethod
+    def _read_table(path, filename):
+        table = {}
+        if not os.path.isfile(path):
+            return table
+        sep = get_hash_separator(filename)
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                line = line.rstrip('\r\n')
+                if len(line) <= sep:
+                    continue
+                key, value = line[:sep], line[sep + 1:]
+                if key and value:
+                    table[key] = value
+        return table
+
+    @staticmethod
+    def _write_table(path, table):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if not table:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        temporary_file = path + '.tmp'
+        with open(temporary_file, 'w', encoding='utf-8', newline='\n') as output:
+            output.writelines(
+                f'{key} {value}\n'
+                for key, value in sorted(table.items(), key=lambda item: item[1])
+            )
+        os.replace(temporary_file, path)
+
+    @staticmethod
+    def _migrate_custom_table(filename, cdtb_table, extracted_table):
+        """Remove legacy rows already owned by CDTB or extracted hashes."""
+        local_file = CustomHashes.local_file(filename)
+        custom_table = CustomHashes._read_table(local_file, filename)
+        blocked_hashes = set(cdtb_table) | set(extracted_table)
+        polluted = {key for key in custom_table if key in blocked_hashes}
+        if not polluted:
+            return custom_table, 0
+
+        # CDTB and extracted tables are authoritative for overlapping keys.
+        # The duplicate custom rows are redundant, so clean them directly
+        # without creating a separate backup file during normal operation.
+        custom_table = {
+            key: value for key, value in custom_table.items()
+            if key not in blocked_hashes
+        }
+        CustomHashes._write_table(local_file, custom_table)
+        return custom_table, len(polluted)
+
+    @staticmethod
+    def _file_signature(paths):
+        signature_parts = []
+        for path in paths:
+            try:
+                stat = os.stat(path)
+                signature_parts.append((
+                    stat.st_mtime_ns, stat.st_size, getattr(stat, 'st_ino', 0)
+                ))
+            except FileNotFoundError:
+                signature_parts.append(None)
+        return tuple(signature_parts)
+
+    @staticmethod
     def read_hashes(*filenames):
+        # CDTB and extracted mappings are authoritative. Legacy merged rows
+        # are removed from custom_hashes before building the runtime lookup.
+        sources = (CDTBHashes.local_dir, ExtractedHashes.local_dir, CustomHashes.local_dir)
         for filename in filenames:
-            local_file = CustomHashes.local_file(filename)
-            # safe check
-            if os.path.exists(local_file):
-                # read hashes
-                with open(local_file, 'r', encoding='utf-8') as f:
-                    sep = get_hash_separator(filename)
-                    for line in f:
-                        Storage.hashtables[filename][line[:sep]] = line[sep+1:-1]
+            paths = [lepath.join(directory, filename) for directory in sources]
+            signature = CustomHashes._file_signature(paths)
+            if Storage._loaded_signatures.get(filename) == signature:
+                continue
+
+            cdtb_table = CustomHashes._read_table(paths[0], filename)
+            extracted_table = CustomHashes._read_table(paths[1], filename)
+            custom_table, _ = CustomHashes._migrate_custom_table(
+                filename, cdtb_table, extracted_table
+            )
+
+            merged = {}
+            merged.update(cdtb_table)
+            merged.update(extracted_table)
+            merged.update(custom_table)
+            Storage.custom_hashtables[filename] = custom_table.copy()
+            Storage.hashtables[filename] = merged
+            Storage._loaded_signatures[filename] = CustomHashes._file_signature(paths)
+
+    @staticmethod
+    def read_custom_hashes(*filenames):
+        # Load only the clean custom layer before adding/editing user mappings.
+        for filename in filenames:
+            cdtb_table = CustomHashes._read_table(
+                CDTBHashes.local_file(filename), filename
+            )
+            extracted_table = CustomHashes._read_table(
+                ExtractedHashes.local_file(filename), filename
+            )
+            custom_table, _ = CustomHashes._migrate_custom_table(
+                filename, cdtb_table, extracted_table
+            )
+            # Keep the legacy editing view aliased to the custom cache so
+            # callers that mutate Storage.hashtables after this read are saved
+            # only into the custom store by write_hashes().
+            Storage.custom_hashtables[filename] = custom_table
+            Storage.hashtables[filename] = custom_table
+            Storage._loaded_signatures.pop(filename, None)
+
+    @staticmethod
+    def add_hashes(filename, entries):
+        """Add only unique user-owned hashes to the custom store."""
+        os.makedirs(CustomHashes.local_dir, exist_ok=True)
+        local_file = CustomHashes.local_file(filename)
+        cdtb_table = CustomHashes._read_table(
+            CDTBHashes.local_file(filename), filename
+        )
+        extracted_table = CustomHashes._read_table(
+            ExtractedHashes.local_file(filename), filename
+        )
+        custom_table, removed_pollution = CustomHashes._migrate_custom_table(
+            filename, cdtb_table, extracted_table
+        )
+        blocked_hashes = set(cdtb_table) | set(extracted_table)
+
+        added = updated = skipped_known = skipped_custom = 0
+        for key, value in entries:
+            if not key or not value:
+                continue
+            if key in blocked_hashes:
+                skipped_known += 1
+                continue
+            previous = custom_table.get(key)
+            if previous is None:
+                custom_table[key] = value
+                added += 1
+            elif previous == value:
+                skipped_custom += 1
+            else:
+                custom_table[key] = value
+                updated += 1
+
+        CustomHashes._write_table(local_file, custom_table)
+
+        Storage._loaded_signatures.pop(filename, None)
+        Storage.custom_hashtables[filename] = custom_table.copy()
+        Storage.hashtables[filename] = {}
+        return {
+            'added': added,
+            'updated': updated,
+            'skipped_known': skipped_known,
+            'skipped_custom': skipped_custom,
+            'removed_pollution': removed_pollution,
+            'path': os.path.abspath(local_file),
+            'exists': os.path.isfile(local_file),
+            'stored': len(custom_table),
+        }
 
     @staticmethod
     def write_hashes(*filenames):
+        # Persist the explicitly cached custom layer, never the merged lookup.
+        os.makedirs(CustomHashes.local_dir, exist_ok=True)
         for filename in filenames:
             local_file = CustomHashes.local_file(filename)
-            # write combined hashes
-            with open(local_file, 'w+', encoding='utf-8') as f:
-                f.writelines(
-                    f'{key} {value}\n'
-                    for key, value in sorted(
-                        Storage.hashtables[filename].items(), key=lambda item: item[1]
-                    )
+            cdtb_table = CustomHashes._read_table(
+                CDTBHashes.local_file(filename), filename
+            )
+            extracted_table = CustomHashes._read_table(
+                ExtractedHashes.local_file(filename), filename
+            )
+            custom_table = Storage.custom_hashtables.get(filename)
+            if custom_table is None:
+                # Preserve the legacy file before removing rows copied from
+                # CDTB/extracted stores, even when this is the first API used.
+                custom_table, _ = CustomHashes._migrate_custom_table(
+                    filename, cdtb_table, extracted_table
                 )
+            else:
+                custom_table = custom_table.copy()
+            blocked_hashes = set(cdtb_table) | set(extracted_table)
+            custom_table = {
+                key: value for key, value in custom_table.items()
+                if key not in blocked_hashes
+            }
+            CustomHashes._write_table(local_file, custom_table)
+            Storage.custom_hashtables[filename] = custom_table.copy()
+            Storage._loaded_signatures.pop(filename, None)
 
     @staticmethod
     def read_bin_hashes():
@@ -377,6 +978,8 @@ class CustomHashes:
     def free_hashes(*filenames):
         for filename in filenames:
             Storage.hashtables[filename] = {}
+            Storage.custom_hashtables.pop(filename, None)
+            Storage._loaded_signatures.pop(filename, None)
 
     @staticmethod
     def free_bin_hashes(*filenames):
@@ -392,54 +995,31 @@ class CustomHashes:
 
     @staticmethod
     def combine_custom_hashes(*filenames):
-        for filename in filenames:
-            hashtable = {}
-            cdtb_file = CDTBHashes.local_file(filename)
-            ex_file = ExtractedHashes.local_file(filename)
-            ch_file = CustomHashes.local_file(filename)
-            sep = get_hash_separator(filename)
-            # read cdtb hashes
-            if os.path.exists(cdtb_file):
-                with open(cdtb_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        hashtable[line[:sep]] = line[sep+1:-1]
-            # read extracted hashes
-            if os.path.exists(ex_file):
-                with open(ex_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        hashtable[line[:sep]] = line[sep+1:-1]
-            # read existed custom hashes
-            if os.path.exists(ch_file):
-                with open(ch_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        hashtable[line[:sep]] = line[sep+1:-1]
-            # write combined hashes
-            with open(ch_file, 'w+', encoding='utf-8') as f:
-                f.writelines(
-                    f'{key} {value}\n'
-                    for key, value in sorted(
-                        hashtable.items(), key=lambda item: item[1]
-                    )
-                )
-            print(f'hash_helper: Finish: Combine: {ch_file}')
+        # Compatibility shim: stores stay separate; lookups are layered in memory.
+        print('hash_helper: Combine skipped: hash stores remain separate.')
 
     @staticmethod
     def reset_custom_hashes(*filenames):
+        # Reset only the user-authored layer. CDTB and extracted data are untouched.
+        os.makedirs(CustomHashes.local_dir, exist_ok=True)
         for filename in filenames:
-            cdtb_file = CDTBHashes.local_file(filename)
-            ch_file = CustomHashes.local_file(filename)
-            # copy file from cdtb
-            with open(cdtb_file, 'rb') as f:
-                data = f.read()
-            with open(ch_file, 'wb+') as f:
-                f.write(data)
-        print('hash_helper: Finish: Reset Custom Hashes to CDTB Hashes.')
+            path = CustomHashes.local_file(filename)
+            if os.path.exists(path):
+                os.remove(path)
+            Storage._loaded_signatures.pop(filename, None)
+            Storage.hashtables[filename] = {}
+            Storage.custom_hashtables.pop(filename, None)
+        print('hash_helper: Finish: Clear Custom Hashes.')
+
 
 def init():
     # load setting first
-    CDTBHashes.local_dir = setting.get('CDTBHashes.local_dir', CDTBHashes.local_dir)
-    ExtractedHashes.local_dir = setting.get('ExtractedHashes.local_dir', ExtractedHashes.local_dir)
-    CustomHashes.local_dir = setting.get('CustomHashes.local_dir', CustomHashes.local_dir)
+    def resolve_path(value):
+        return value if os.path.isabs(value) else os.path.abspath(os.path.join(ROOT_DIR, value))
+    CDTBHashes.local_dir = resolve_path(setting.get('CDTBHashes.local_dir', CDTBHashes.local_dir))
+    CDTBHashes.etag_path = lepath.join(CDTBHashes.local_dir, 'etag.json')
+    ExtractedHashes.local_dir = resolve_path(setting.get('ExtractedHashes.local_dir', ExtractedHashes.local_dir))
+    CustomHashes.local_dir = resolve_path(setting.get('CustomHashes.local_dir', CustomHashes.local_dir))
     # ensure folder
     os.makedirs(CDTBHashes.local_dir, exist_ok=True)
     os.makedirs(ExtractedHashes.local_dir, exist_ok=True)

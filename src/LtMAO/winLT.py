@@ -1,10 +1,14 @@
-from LtMAO import setting
-import os, winreg
+import os
+import winreg
+import ctypes
 
-pythonw_file = './cpy/pythonw.exe'
-python_file = './cpy/python.exe'
-gui_file = './src/gui.py'
-cli_file = './src/cli.py'
+# Resolve all bundled paths relative to the application, not the process
+# working directory. This keeps Explorer commands valid for portable installs.
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+pythonw_file = os.path.join(ROOT_DIR, 'cpy', 'pythonw.exe')
+python_file = os.path.join(ROOT_DIR, 'cpy', 'python.exe')
+gui_file = os.path.join(ROOT_DIR, 'src', 'gui.py')
+cli_file = os.path.join(ROOT_DIR, 'src', 'cli.py')
 
 
 class Context:
@@ -240,11 +244,11 @@ class Context:
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="ogg2wemdir" -src="%V"'
         },
         'ZipFantome': {
-            'desc': 'cslmao: Zip Fantome',
+            'desc': 'Fantome: Zip archive',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="zipfantome" -src="%V"'
         },
         'UnzipFantome': {
-            'desc': 'cslmao: Unzip Fantome',
+            'desc': 'Fantome: Unzip archive',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="unzipfantome" -src="%V"'
         },
         'dir2bnk': {
@@ -285,87 +289,178 @@ class Context:
             return f'SystemFileAssociations\\.{shell_id}\\shell'
 
     @staticmethod
-    def create_submenu(shell, sub_commands, icon_file):
-        with winreg.CreateKeyEx(winreg.HKEY_CLASSES_ROOT, shell) as key:
-            shell_key = winreg.CreateKeyEx(key, 'LtMAO')
-            winreg.SetValueEx(shell_key, 'MUIVerb', 0, winreg.REG_SZ, 'LtMAO')
-            winreg.SetValueEx(shell_key, 'Icon', 0, winreg.REG_SZ,
-                              os.path.abspath(icon_file))
-            winreg.SetValueEx(shell_key, 'Position', 0, winreg.REG_SZ, 'mid')
-            winreg.SetValueEx(
-                shell_key,
-                'SubCommands',
-                0,
-                winreg.REG_SZ,
-                sub_commands
-            )
+    def _delete_key_tree(root, subkey):
+        try:
+            with winreg.OpenKey(
+                root, subkey, 0, winreg.KEY_READ | winreg.KEY_WRITE
+            ) as key:
+                while winreg.QueryInfoKey(key)[0]:
+                    child = winreg.EnumKey(key, 0)
+                    Context._delete_key_tree(key, child)
+            winreg.DeleteKey(root, subkey)
+        except FileNotFoundError:
+            pass
 
     @staticmethod
-    def create_command(root, cmd_name, cmd_desc, cmd_value, icon_file):
-        subkey = winreg.CreateKeyEx(root, cmd_name)
-        winreg.SetValue(subkey, None, winreg.REG_SZ, cmd_name)
-        winreg.SetValueEx(subkey, 'MUIVerb', 0,
-                          winreg.REG_SZ, cmd_desc)
-        winreg.SetValueEx(subkey, 'Icon', 0, winreg.REG_SZ,
-                          os.path.abspath(icon_file))
-        command = winreg.CreateKeyEx(subkey, 'command')
-        winreg.SetValue(command, None, winreg.REG_SZ, cmd_value)
+    def _machine_menu_exists(shell):
+        # Older LtMAO versions registered this key machine-wide. Detect it so
+        # a per-user LegacyDisable marker can keep that old menu hidden.
+        path = f'Software\\Classes\\{shell}\\LtMAO'
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_READ
+            ):
+                return True
+        except FileNotFoundError:
+            return False
+
+    @staticmethod
+    def _hide_legacy_machine_menu(shell, exists):
+        if not exists:
+            return
+
+        path = f'Software\\Classes\\{shell}\\LtMAO'
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_WRITE
+        ) as key:
+            # This per-user marker hides the previous machine-wide verb
+            # without needing permission to delete its HKLM registration.
+            winreg.SetValueEx(key, 'LegacyDisable', 0, winreg.REG_SZ, '')
+
+    @staticmethod
+    def _notify_shell():
+        try:
+            ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _log(message):
+        try:
+            print(message)
+        except (AttributeError, OSError):
+            # pythonw starts without stdout/stderr.
+            pass
 
     @staticmethod
     def create_contexts(icon_file):
-        # create submenus
-        for shell_id in Context.submenus:
-            commands = [f'LtMAO.{command_id}' for command_id in Context.submenus[shell_id] if Context.submenus[shell_id][command_id]]
-            if len(commands) > 0:
-                Context.create_submenu(
-                    shell=Context.get_shell(shell_id),
-                    sub_commands=';'.join(commands),
-                    icon_file=icon_file
-                )
-            else:
-                Context.remove_submenu(Context.get_shell(shell_id))
+        # Register directly under HKCU\\Software\\Classes. This is merged into
+        # HKCR for the current user and does not require administrator access.
+        hkcu = winreg.HKEY_CURRENT_USER
+        icon_file = os.path.abspath(icon_file)
 
-        # create commands
-        with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CommandStore\\shell') as key:
-            for command_id in Context.commands:
-                Context.create_command(
-                    root=key,
-                    cmd_name=f'LtMAO.{command_id}',
-                    cmd_desc=Context.commands[command_id]['desc'],
-                    cmd_value=Context.commands[command_id]['value'],
-                    icon_file=icon_file
-                )
-        print('winLT: Finish: Set Explorer Contexts')
+        for shell_id, configured_commands in Context.submenus.items():
+            shell = Context.get_shell(shell_id)
+            menu_path = f'Software\\Classes\\{shell}\\LtMAO'
+            legacy_machine_menu = Context._machine_menu_exists(shell)
 
-    @staticmethod
-    def remove_submenu(shell):
-        try:
-            with winreg.OpenKeyEx(winreg.HKEY_CLASSES_ROOT, shell) as key:
-                winreg.DeleteKeyEx(key, 'LtMAO')
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            raise e
+            # Rebuild this user's menu from scratch so removed commands and
+            # old CommandStore references cannot linger.
+            Context._delete_key_tree(hkcu, menu_path)
+            Context._delete_key_tree(
+                hkcu, f'Software\\Classes\\{shell}\\LtMAO.User'
+            )
+
+            enabled_commands = [
+                command_id
+                for command_id, enabled in configured_commands.items()
+                if enabled and command_id in Context.commands
+            ]
+
+            if not enabled_commands:
+                Context._hide_legacy_machine_menu(shell, legacy_machine_menu)
+                continue
+
+            with winreg.CreateKeyEx(
+                hkcu, menu_path, 0, winreg.KEY_WRITE
+            ) as menu_key:
+                winreg.SetValueEx(
+                    menu_key, 'MUIVerb', 0, winreg.REG_SZ, 'LtMAO'
+                )
+                winreg.SetValueEx(
+                    menu_key, 'Icon', 0, winreg.REG_SZ, icon_file
+                )
+                winreg.SetValueEx(
+                    menu_key, 'Position', 0, winreg.REG_SZ, 'mid'
+                )
+                # Empty SubCommands tells Explorer to use the child shell
+                # verbs below this key, as Quartz does.
+                winreg.SetValueEx(
+                    menu_key, 'SubCommands', 0, winreg.REG_SZ, ''
+                )
+
+            for index, command_id in enumerate(enabled_commands):
+                command_info = Context.commands[command_id]
+                verb_key_path = (
+                    f'{menu_path}\\shell\\{index:03d}_{command_id}'
+                )
+                with winreg.CreateKeyEx(
+                    hkcu, verb_key_path, 0, winreg.KEY_WRITE
+                ) as verb_key:
+                    winreg.SetValueEx(
+                        verb_key, 'MUIVerb', 0, winreg.REG_SZ,
+                        command_info['desc']
+                    )
+                    winreg.SetValueEx(
+                        verb_key, 'Icon', 0, winreg.REG_SZ, icon_file
+                    )
+
+                command_value = command_info['value']
+                if shell_id != 'Directory':
+                    # File associations receive the selected file (%1);
+                    # Directory verbs receive the selected folder (%V).
+                    command_value = command_value.replace('"%V"', '"%1"')
+
+                with winreg.CreateKeyEx(
+                    hkcu, f'{verb_key_path}\\command', 0, winreg.KEY_WRITE
+                ) as command_key:
+                    winreg.SetValue(
+                        command_key, None, winreg.REG_SZ, command_value
+                    )
+
+        Context._notify_shell()
+        Context._log('winLT: Finish: Set Explorer Contexts (current user)')
 
     @staticmethod
     def remove_contexts():
+        hkcu = winreg.HKEY_CURRENT_USER
         for shell_id in Context.submenus:
-            Context.remove_submenu(Context.get_shell(shell_id))
-        print('winLT: Finish: Remove Explorer Contexts')
+            shell = Context.get_shell(shell_id)
+            legacy_machine_menu = Context._machine_menu_exists(shell)
+            Context._delete_key_tree(
+                hkcu, f'Software\\Classes\\{shell}\\LtMAO'
+            )
+            Context._delete_key_tree(
+                hkcu, f'Software\\Classes\\{shell}\\LtMAO.User'
+            )
+            Context._hide_legacy_machine_menu(shell, legacy_machine_menu)
+
+        Context._notify_shell()
+        Context._log('winLT: Finish: Remove Explorer Contexts (current user)')
 
 
 class Shortcut:
     @staticmethod
     def create_shortcut(path, icon_file):
-        from win32com.client import Dispatch
-        shell = Dispatch('WScript.Shell')
-        shortcut = shell.CreateShortCut(path)
-        shortcut.Targetpath = os.path.abspath(pythonw_file)
-        shortcut.WorkingDirectory = os.path.abspath('.')
-        shortcut.Arguments = f'"{os.path.abspath(gui_file)}"'
-        shortcut.IconLocation = os.path.abspath(icon_file)
-        shortcut.Description = 'Run LtMAO'
-        shortcut.save()
+        # Shortcut creation runs in a background worker during startup.
+        # COM must be initialized separately on every thread that uses it.
+        import pywin32_bootstrap
+        import pythoncom
+
+        pythoncom.CoInitialize()
+        try:
+            from win32com.client import Dispatch
+
+            shell = Dispatch('WScript.Shell')
+            shortcut = shell.CreateShortCut(path)
+            shortcut.Targetpath = os.path.abspath(pythonw_file)
+            shortcut.WorkingDirectory = ROOT_DIR
+            shortcut.Arguments = f'"{gui_file}"'
+            shortcut.IconLocation = os.path.abspath(icon_file)
+            shortcut.Description = 'Run LtMAO'
+            shortcut.save()
+        finally:
+            pythoncom.CoUninitialize()
 
     @staticmethod
     def create_desktop(icon_file):
@@ -376,7 +471,7 @@ class Shortcut:
 
     @staticmethod
     def create_launch(icon_file):
-        launch_file = os.path.abspath('./LtMAO.lnk')
+        launch_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
         if not os.path.exists(launch_file):
             Shortcut.create_shortcut(launch_file, icon_file)
             print(f'winLT: Finish: Create Launch Shortcut: {launch_file}')
@@ -387,6 +482,6 @@ class Shortcut:
         desktop_file = f'{userpaths.get_desktop()}/LtMAO.lnk'.replace('\\', '/')
         if os.path.exists(desktop_file):
             Shortcut.create_shortcut(desktop_file, icon_file)
-        launch_file = os.path.abspath('./LtMAO.lnk')
+        launch_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
         if os.path.exists(launch_file):
             Shortcut.create_shortcut(launch_file, icon_file)

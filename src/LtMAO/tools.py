@@ -13,81 +13,6 @@ def block_and_stream_nothing(process):
     process.wait()
 
 
-class CSLOL:
-    local_file = './res/tools/mod-tools.exe'
-    diag_file = './res/tools/cslol-diag.exe'
-
-    @staticmethod
-    def import_fantome(src, dst, game=None, noTFT=True):
-        local_file = lepath.abs(CSLOL.local_file)
-        cmds = [local_file, 'import', src, dst]
-        if game:
-            cmds.append('--game:' + game)
-        if noTFT:
-            cmds.append('--noTFT')
-        p = subprocess.Popen(
-            cmds, creationflags=subprocess.CREATE_NO_WINDOW,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        )
-        return p
-
-    @staticmethod
-    def export_fantome(src, dst, game=None, noTFT=True):
-        local_file = lepath.abs(CSLOL.local_file)
-        cmds = [local_file, 'export', src, dst]
-        if game:
-            cmds.append('--game:' + game)
-        if noTFT:
-            cmds.append('--noTFT')
-        p = subprocess.Popen(
-            cmds, creationflags=subprocess.CREATE_NO_WINDOW,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        )
-        return p
-
-    @staticmethod
-    def make_overlay(src, overlay, game=None, mods=None, noTFT=True, ignore_conflict=True):
-        local_file = lepath.abs(CSLOL.local_file)
-        cmds = [local_file, 'mkoverlay', src, overlay]
-        if game:
-            cmds.append('--game:' + game)
-        if mods:
-            cmds.append('--mods:' + '/'.join(mods))
-        if noTFT:
-            cmds.append('--noTFT')
-        if ignore_conflict:
-            cmds.append('--ignoreConflict')
-        p = subprocess.Popen(
-            cmds, creationflags=subprocess.CREATE_NO_WINDOW,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        )
-        return p
-
-    @staticmethod
-    def run_overlay(overlay, config, game=None):
-        local_file = lepath.abs(CSLOL.local_file)
-        cmds = [local_file, 'runoverlay', overlay, config]
-        if game:
-            cmds.append(game)
-        p = subprocess.Popen(
-            cmds, creationflags=subprocess.CREATE_NO_WINDOW,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        )
-        return p
-    
-    
-    @staticmethod
-    def diagnose():
-        diag_file = lepath.abs(CSLOL.diag_file)
-        cmds = [diag_file]
-        p = subprocess.Popen(
-            cmds, creationflags=subprocess.CREATE_NO_WINDOW,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        )
-        block_and_stream_process_output(p, 'cslol-diag: ')
-        return p
-
-
 class ImageMagick:
     local_file = './res/tools/magick.exe'
 
@@ -191,7 +116,7 @@ class WWiseConsole:
         return p
     
 class RITOBIN:
-    # LeagueToolkit ritobin-tools v0.2.4 replaces the older ritobin_cli.exe.
+    # LeagueToolkit ritobin-tools v0.2.4 handles text-to-BIN conversion.
     # v0.2.4 supports 8-byte BIN Hash values, the legacy .py text extension,
     # and null-pointer text from Moonshadow and Ritoshark converters.
     local_file = './res/tools/ritobin-tools.exe'
@@ -387,8 +312,7 @@ class RITOBIN:
             from LtMAO import hash_helper, ritobin
             hash_tables = None
             if dir_hashes:
-                # The old ritobin_cli.exe loaded all six custom CDragon tables
-                # from this directory. Load the same tables for BIN.un_hash().
+                # Preserve legacy custom-hash lookup for LtMAO's Python BIN-to-text writer.
                 hash_helper.CustomHashes.read_all_hashes()
                 hash_tables = hash_helper.Storage.hashtables
 

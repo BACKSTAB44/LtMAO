@@ -365,7 +365,7 @@ class CustomHashes:
         for filename in filenames:
             paths = [lepath.join(directory, filename) for directory in sources]
             signature = tuple(
-                (os.path.getmtime(path), os.path.getsize(path)) if os.path.isfile(path) else None
+                (os.stat(path).st_mtime_ns, os.stat(path).st_size, getattr(os.stat(path), 'st_ino', 0)) if os.path.isfile(path) else None
                 for path in paths
             )
             if Storage._loaded_signatures.get(filename) == signature:

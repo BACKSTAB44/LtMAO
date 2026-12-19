@@ -893,6 +893,32 @@ def build_hash_helper(widget: QWidget):
     layout2.addStretch()
     layout.addLayout(layout2)
 
+    def add_custom_hash_entries(filename, raws, hashes):
+        if len(raws) != len(hashes):
+            print(
+                f'hash_helper: Error: Cannot add {filename}: '
+                f'{len(raws)} names but {len(hashes)} hashes.'
+            )
+            return
+        try:
+            result = hash_helper.CustomHashes.add_hashes(
+                filename, zip(hashes, raws)
+            )
+        except Exception as e:
+            print(f'hash_helper: Error: Add custom hashes to {filename}: {e}')
+            return
+        message = (
+            f'hash_helper: Finish: {filename}: added {result[\'added\']}, '
+            f'updated {result[\'updated\']}, skipped {result[\'skipped_known\']} '
+            f'already in CDTB/extracted, skipped {result[\'skipped_custom\']} '
+            f'already in custom, removed {result[\'removed_pollution\']} old merged rows.'
+        )
+        if result['exists']:
+            message += f' Stored {result[\'stored\']} custom hashes in {result[\'path\']}'
+        else:
+            message += ' No custom file was needed; no unique custom hashes remain.'
+        print(message)
+
     # generate bin hash
     layout2 = QHBoxLayout()
     layout3 = QVBoxLayout()
@@ -905,17 +931,12 @@ def build_hash_helper(widget: QWidget):
     layout3 = QVBoxLayout()
     layout4 = QHBoxLayout()
     def add_bin_hash(binhash_name):
-        raws = [text for text in textedit.toPlainText().split('\n') if text != '']
-        hashes =  [text for text in textedit2.toPlainText().split('\n') if text != '']
-        raw_count = len(raws)
-        if raw_count > 0:
-            filename = f'hashes.bin{binhash_name.lower()}.txt'
-            hash_helper.CustomHashes.read_custom_hashes(filename)
-            for i in range(len(raws)):
-                hash_helper.Storage.hashtables[filename][hashes[i]] = raws[i]
-            hash_helper.CustomHashes.write_hashes(filename)
-            hash_helper.CustomHashes.free_hashes(filename)
-            print(f'hash_helper: Finish: Add {raw_count} hashes to {filename} of custom hash.')
+        raws = [text for text in textedit.toPlainText().split('\\n') if text != '']
+        hashes = [text for text in textedit2.toPlainText().split('\\n') if text != '']
+        if not raws:
+            return
+        filename = f'hashes.bin{binhash_name.lower()}.txt'
+        add_custom_hash_entries(filename, raws, hashes)
     for binhash_name in ['Entries', 'Fields', 'Types', 'Hashes']:
         button = QToolButton()
         button.setText('✍️ '+binhash_name)
@@ -945,17 +966,12 @@ def build_hash_helper(widget: QWidget):
     layout3 = QVBoxLayout()
     layout4 = QHBoxLayout()
     def add_wad_hash(wadhash_name):
-        raws = [text for text in textedit3.toPlainText().split('\n') if text != '']
-        hashes =  [text for text in textedit4.toPlainText().split('\n') if text != '']
-        raw_count = len(raws)
-        if raw_count > 0:
-            filename = f'hashes.{wadhash_name.lower()}.txt'
-            hash_helper.CustomHashes.read_custom_hashes(filename)
-            for i in range(len(raws)):
-                hash_helper.Storage.hashtables[filename][hashes[i]] = raws[i]
-            hash_helper.CustomHashes.write_hashes(filename)
-            hash_helper.CustomHashes.free_hashes(filename)
-            print(f'hash_helper: Finish: Add {raw_count} hashes to {filename} of custom hash.')
+        raws = [text for text in textedit3.toPlainText().split('\\n') if text != '']
+        hashes = [text for text in textedit4.toPlainText().split('\\n') if text != '']
+        if not raws:
+            return
+        filename = f'hashes.{wadhash_name.lower()}.txt'
+        add_custom_hash_entries(filename, raws, hashes)
     for wadhash_name in ['Game', 'Lcu']:
         button = QToolButton()
         button.setText('✍️ '+wadhash_name)

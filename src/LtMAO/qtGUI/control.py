@@ -876,9 +876,7 @@ def build_hash_helper(widget: QWidget):
         final_path_count = len(final_paths)
         if  final_path_count > 0:
             def extract_thrd():
-                print(f'hash_helper: Start: Extract hashes with {final_path_count} items.')
                 hash_helper.ExtractedHashes.extract(*final_paths)
-                print('hash_helper: Finish: Extract hashes.')
             helper.SafeThread.start('hash_helper', extract_thrd)
 
     layout2 = QHBoxLayout()
@@ -1004,9 +1002,7 @@ def build_hash_helper(widget: QWidget):
             else:
                 files.append(path)
         def extract_thrd():
-            print(f'hash_helper: Start: Extract hashes with {len(files)} items.')
             hash_helper.ExtractedHashes.extract(*files)
-            print('hash_helper: Finish: Extract hashes.')
         helper.SafeThread.start('hash_helper', extract_thrd) 
     helper.link_dnd_cmd(widget, dnd_cmd)
 

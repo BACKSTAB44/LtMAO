@@ -629,7 +629,7 @@ def build_grips(window: QMainWindow):
         ),
     }
 
-    def resizeEvent(event):
+    def position_grips():
         width = window.width()
         height = window.height()
         edge_length = max(0, width - 2 * grip_size)
@@ -658,11 +658,14 @@ def build_grips(window: QMainWindow):
         # Raise grips after the central widget and title bar have been laid out.
         for grip in grips.values():
             grip.raise_()
+
+    def resizeEvent(event):
+        position_grips()
         event.accept()
 
     window.resizeEvent = resizeEvent
     # Position the grips immediately, including before the first show event.
-    resizeEvent(type('InitialResizeEvent', (), {'accept': lambda self: None})())
+    position_grips()
 
     print('qtGUI: Finish: Build scale grips.')
 

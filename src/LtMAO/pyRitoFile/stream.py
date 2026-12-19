@@ -50,6 +50,10 @@ class _BytesViewReader:
     def unpack(self, compiled):
         """Unpack directly from the backing buffer without allocating bytes."""
         self._check_open()
+        if self._position + compiled.size > len(self._view):
+            # Preserve read-then-unpack behavior for truncated input: consume
+            # the remaining bytes before Struct raises its normal size error.
+            return compiled.unpack(self.read(compiled.size))
         result = compiled.unpack_from(self._view, self._position)
         self._position += compiled.size
         return result
@@ -195,7 +199,7 @@ class BytesStream:
         return self._unpack(f'<{count}f')
 
     def read_f64(self, count=1):
-        return _get_struct(f'<{count}d').unpack(self.stream.read(count*8))
+        return self._unpack(f'<{count}d')
 
     def read_vec2(self, count=1):
         floats = self._unpack(f'<{count*2}f')

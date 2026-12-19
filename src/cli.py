@@ -178,9 +178,30 @@ class CLI:
     @staticmethod
     def lfi(src):
         from LtMAO import hash_helper, file_inspector
-        hash_helper.Storage.read_all_hashes()
-        file_inspector.inspect(src, hash_helper.Storage.hashtables)
-        hash_helper.Storage.free_all_hashes()
+
+        # Non-BIN formats do not need the large BIN hash tables. WADs only
+        # need game/LCU path mappings; BINs still require all six tables,
+        # including 64-bit FILE mappings.
+        file_type = file_inspector.get_file_type(src)
+        loaded_hashes = None
+        try:
+            if file_type == 'bin':
+                hash_helper.Storage.read_all_hashes()
+                loaded_hashes = 'all'
+            elif file_type == 'wad':
+                hash_helper.Storage.read_wad_hashes()
+                loaded_hashes = 'wad'
+
+            hashtables = (
+                hash_helper.Storage.hashtables
+                if loaded_hashes is not None else None
+            )
+            file_inspector.inspect(src, hashtables, file_type=file_type)
+        finally:
+            if loaded_hashes == 'all':
+                hash_helper.Storage.free_all_hashes()
+            elif loaded_hashes == 'wad':
+                hash_helper.Storage.free_wad_hashes()
         
     @staticmethod
     def uvee(src):

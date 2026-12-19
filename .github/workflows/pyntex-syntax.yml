@@ -10,6 +10,8 @@ on:
     paths:
       - ".github/workflows/pyntex-syntax.yml"
       - "tests/test_pyntex_missing_hash.py"
+      - "tests/test_file_inspector.py"
+      - "src/LtMAO/file_inspector.py"
       - "src/LtMAO/pyntex.py"
       - "src/LtMAO/pyRitoFile/wad.py"
       - "src/LtMAO/qtGUI/control.py"
@@ -35,10 +37,11 @@ jobs:
         run: |
           python -m py_compile \
             src/LtMAO/pyntex.py \
+            src/LtMAO/file_inspector.py \
             src/LtMAO/pyRitoFile/wad.py \
             src/LtMAO/qtGUI/control.py \
             src/LtMAO/winLT.py \
             src/cli.py
 
-      - name: Test Pyntex missing FILE hash reporting
-        run: python -m unittest discover -s tests -p "test_pyntex*.py" -v
+      - name: Test Pyntex and File Inspector
+        run: python -m unittest discover -s tests -p "test_*.py" -v

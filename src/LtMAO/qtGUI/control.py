@@ -1754,16 +1754,6 @@ def build_winLT(widget: QWidget):
     layout2.addWidget(remove_button)
 
     # Windows Explorer .tex thumbnails.
-    thumbnail_status = QLabel(
-        'TEX thumbnails: Enabled'
-        if tex_thumbnail_provider.is_enabled()
-        else 'TEX thumbnails: Disabled'
-    )
-    thumbnail_status.setToolTip(
-        'Show League of Legends .tex textures as thumbnails in Windows File Explorer.'
-    )
-    layout2.addWidget(thumbnail_status)
-
     enable_thumbnail_button = QToolButton()
     enable_thumbnail_button.setText('Enable TEX Thumbnails')
     enable_thumbnail_button.clicked.connect(
@@ -1795,18 +1785,13 @@ def build_winLT(widget: QWidget):
             disable_thumbnail_button.setEnabled(True)
 
             if success:
-                thumbnail_status.setText(
-                    'TEX thumbnails: Enabled'
-                    if installed
-                    else 'TEX thumbnails: Disabled'
-                )
                 print(f'tex_thumbnail_provider: {action}: {message}')
             else:
                 state = 'Enabled' if installed else 'Disabled'
-                thumbnail_status.setText(
-                    f'TEX thumbnail {action.lower()} failed — currently {state}'
+                print(
+                    f'tex_thumbnail_provider: Error: {action}: {message} '
+                    f'(currently {state})'
                 )
-                print(f'tex_thumbnail_provider: Error: {action}: {message}')
 
     thumbnail_bridge = ThumbnailOperationBridge()
     thumbnail_bridge.completed.connect(thumbnail_bridge.apply_result)
@@ -1819,12 +1804,6 @@ def build_winLT(widget: QWidget):
         enable_thumbnail_button.setEnabled(False)
         disable_thumbnail_button.setEnabled(False)
         action = 'Enable' if enable else 'Disable'
-        thumbnail_status.setText(
-            'Installing TEX thumbnails...'
-            if enable
-            else 'Disabling TEX thumbnails...'
-        )
-
         def manage_thumbnails_thread():
             try:
                 message = (

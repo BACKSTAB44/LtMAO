@@ -315,7 +315,7 @@ class ExtractedHashes:
             if os.path.exists(local_file):
                 with open(local_file, 'r', encoding='utf-8') as f:
                     for line in f:
-                        hashtable[line[:sep]] = line[sep+1:-1]
+                        hashtable[line[:sep]] = line[sep+1:].rstrip('\\r\\n')
             # write
             with open(local_file, 'w+', encoding='utf-8') as f:
                 f.writelines(
@@ -375,6 +375,15 @@ class CustomHashes:
                 merged.update(CustomHashes._read_table(path, filename))
             Storage.hashtables[filename] = merged
             Storage._loaded_signatures[filename] = signature
+
+    @staticmethod
+    def read_custom_hashes(*filenames):
+        # Load only the custom layer before adding/editing user mappings.
+        for filename in filenames:
+            Storage.hashtables[filename] = CustomHashes._read_table(
+                CustomHashes.local_file(filename), filename
+            )
+            Storage._loaded_signatures.pop(filename, None)
 
     @staticmethod
     def write_hashes(*filenames):

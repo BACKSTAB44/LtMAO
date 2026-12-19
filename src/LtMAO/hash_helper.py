@@ -184,7 +184,6 @@ class ExtractedHashes:
                 skn = pyRitoFile.skn.SKN().read(path, raw)
                 for submesh in skn.submeshes:
                     hashtables['hashes.binhashes.txt'][submesh.bin_hash] = submesh.name
-                    print(f'hash_helper: Finish: Extract: {submesh.name}')
             except Exception as e:
                 print(f'hash_helper: Error: {e}')
                 print(traceback.format_exc())
@@ -196,7 +195,6 @@ class ExtractedHashes:
                 skl = pyRitoFile.skl.SKL().read(path, raw)
                 for joint in skl.joints:
                     hashtables['hashes.binhashes.txt'][joint.bin_hash] = joint.name
-                    print(f'hash_helper: Finish: Extract: {joint.name}')
             except Exception as e:
                 print(f'hash_helper: Error: {e}')
                 print(traceback.format_exc())
@@ -208,7 +206,6 @@ class ExtractedHashes:
                     if any(value.startswith(prefix) for prefix in start_game_path):
                         hashtables['hashes.game.txt'][wad_hash(
                             value)] = value
-                        print(f'hash_helper: Finish: Extract: {value}')
                         if value.endswith('.dds'):
                             temp = value.split('/')
                             basename = temp[-1]
@@ -256,7 +253,6 @@ class ExtractedHashes:
                     particlePaths = VfxSystemDefinitionData.get_items(lambda field: field.hash == Storage.bin_hashes['particlePath'])
                     if len(particlePaths) > 0:
                         hashtables['hashes.binentries.txt'][VfxSystemDefinitionData.hash] = particlePaths[0].data
-                        print(f'hash_helper: Finish: Extract: {particlePaths[0].data}')
                 # extract StaticMaterialDef <-> name
                 StaticMaterialDefs = bin.get_items(lambda entry: entry.type == Storage.bin_hashes['StaticMaterialDef'])
                 for StaticMaterialDef in StaticMaterialDefs:
@@ -272,7 +268,6 @@ class ExtractedHashes:
                         )
                         if not is_wide_hash:
                             hashtables['hashes.binentries.txt'][StaticMaterialDef.hash] = material_name
-                            print(f'hash_helper: Finish: Extract: {material_name}')
                 # extract file hashes
                 for entry in bin.entries:
                     for field in entry.data:

@@ -15,10 +15,11 @@ class SafeThreadTests(unittest.TestCase):
         release_worker = threading.Event()
         finished_callback_called = threading.Event()
         callback_saw_released_slot = []
+        worker_wait_result = []
 
         def worker():
             worker_started.set()
-            self.assertTrue(release_worker.wait(3))
+            worker_wait_result.append(release_worker.wait(3))
 
         def on_finished():
             callback_saw_released_slot.append(
@@ -44,6 +45,7 @@ class SafeThreadTests(unittest.TestCase):
             release_worker.set()
             self.assertTrue(finished_callback_called.wait(2))
             self.assertEqual(callback_saw_released_slot, [True])
+            self.assertEqual(worker_wait_result, [True])
             self.assertIsNone(SafeThread.cached.get(thread_name))
         finally:
             release_worker.set()

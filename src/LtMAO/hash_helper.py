@@ -1,7 +1,5 @@
-try: 
-    import requests
-except: 
-    print('Warning: hash_helper failed to import requests.')
+# requests costs ~0.5 s to import on Windows. It is imported lazily inside the
+# sync worker so importing hash_helper never delays the GUI.
 import os, os.path, json, traceback, threading, sys
 from collections import deque
 from time import perf_counter
@@ -130,6 +128,7 @@ class CDTBHashes:
     def sync_hashes(*filenames):
         def sync_hash(filename):
             try:
+                import requests
                 local_file = CDTBHashes.local_file(filename)
                 remote_file = CDTBHashes.remote_file(filename)
                 # GET request

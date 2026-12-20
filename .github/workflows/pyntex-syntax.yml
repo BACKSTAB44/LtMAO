@@ -24,7 +24,6 @@ on:
       - "tests/test_pyntex_missing_hash.py"
       - "tests/test_ritobin_hash_width_preprocess.py"
       - "tests/test_file_inspector.py"
-      - "tests/test_gui_startup.py"
       - "src/LtMAO/file_inspector.py"
       - "src/LtMAO/pyntex.py"
       - "src/LtMAO/ritobin_text.py"

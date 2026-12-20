@@ -150,6 +150,92 @@ class TestBumpath(unittest.TestCase):
             bumpath._resolve_hashed_path(file_hash, BINType.HASH, hashtables)
         )
 
+    def _audio_reference_bin(self, path):
+        entry = bumpath.pyRitoFile.bin.BINEntry(
+            hash=BINHasher.raw_to_hex("TestAudioEntry"),
+            type=BINHasher.raw_to_hex("TestAudioClass"),
+            data=[
+                BINField(
+                    hash=BINHasher.raw_to_hex("AudioPath"),
+                    type=BINType.STRING,
+                    data=path,
+                )
+            ],
+        )
+        return bumpath.pyRitoFile.bin.BIN(
+            signature="PROP", version=3, is_patch=False,
+            links=[], entries=[entry], patches=[]
+        )
+
+    def test_missing_bnk_and_wpk_references_are_optional(self):
+        bum = bumpath.Bum()
+        for extension in (".bnk", ".wpk"):
+            path = (
+                "ASSETS/Sounds/Wwise2016/VO/en_US/Characters/"
+                f"Rengar/Skins/Base/Rengar_Base_VO_audio{extension}"
+            )
+            references = bum._collect_references_for_bin(
+                self._audio_reference_bin(path), {}
+            )
+            self.assertNotIn((path, "bum"), references)
+            self.assertTrue(bumpath._is_optional_audio_file(path))
+
+    def test_present_audio_is_repathed_unless_skip_audio_is_enabled(self):
+        path = (
+            "ASSETS/Sounds/Wwise2016/VO/en_US/Characters/"
+            "Rengar/Skins/Base/Rengar_Base_VO_audio.bnk"
+        )
+        bum = bumpath.Bum()
+        source_key = bumpath.unify_path(path)
+        bum.source_files[source_key] = ("source.bnk", path)
+
+        references = bum._collect_references_for_bin(
+            self._audio_reference_bin(path), {}
+        )
+        self.assertIn((path, "bum"), references)
+
+        skipped_references = bum._collect_references_for_bin(
+            self._audio_reference_bin(path), {}, skip_audio_files=True
+        )
+        self.assertNotIn((path, "bum"), skipped_references)
+
+    def test_missing_bnk_string_reference_is_left_unchanged(self):
+        path = "ASSETS/Sounds/Wwise2016/VO/en_US/Characters/Rengar/Base/voice.bnk"
+        field = BINField(
+            hash=BINHasher.raw_to_hex("AudioPath"),
+            type=BINType.STRING,
+            data=path,
+        )
+        bumpath.Bum()._repath_field(field, "bum", {}, {})
+        self.assertEqual(field.data, path)
+
+    def test_skip_audio_preserves_present_bnk_and_wpk_references(self):
+        bum = bumpath.Bum()
+        for extension in (".bnk", ".wpk", ".wem", ".ogg", ".wav", ".mp3"):
+            path = f"ASSETS/Sounds/Wwise2016/VO/en_US/Characters/Rengar/Base/voice{extension}"
+            bum.source_files[bumpath.unify_path(path)] = ("audio", path)
+            field = BINField(
+                hash=BINHasher.raw_to_hex("AudioPath"),
+                type=BINType.STRING,
+                data=path,
+            )
+            bum._repath_field(
+                field, "bum", {}, {}, skip_audio_files=True
+            )
+            self.assertEqual(field.data, path)
+
+    def test_present_bnk_is_repathed_when_audio_skip_is_disabled(self):
+        path = "ASSETS/Sounds/Wwise2016/VO/en_US/Characters/Rengar/Base/voice.bnk"
+        bum = bumpath.Bum()
+        bum.source_files[bumpath.unify_path(path)] = ("audio", path)
+        field = BINField(
+            hash=BINHasher.raw_to_hex("AudioPath"),
+            type=BINType.STRING,
+            data=path,
+        )
+        bum._repath_field(field, "bum", {}, {})
+        self.assertEqual(field.data, bumpath.bum_path(path, "bum"))
+
     def test_repath_hashed_file_updates_hash_and_files_manifest(self):
         original = "assets/characters/rengar/skin0.dds"
         old_hash = WADHasher.raw_to_hex(original)

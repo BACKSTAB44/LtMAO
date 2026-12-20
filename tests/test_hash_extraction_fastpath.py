@@ -6,7 +6,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from LtMAO.hash_helper import _unique_wad_payloads
+from LtMAO.hash_helper import (
+    _merge_ordered_batch_results,
+    _unique_wad_payloads,
+)
 from LtMAO.pyRitoFile.bin import BIN, BINEntry, BINField, BINType
 from LtMAO.pyRitoFile.bin_hash_extract import extract_bin_hashes
 from LtMAO.pyRitoFile.wad import WADHasher
@@ -112,6 +115,29 @@ class BinHashFastPathTests(unittest.TestCase):
             path,
         )
         resolver.assert_called_once()
+
+
+class OrderedBatchMergeTests(unittest.TestCase):
+    def test_out_of_order_completion_preserves_input_merge_order(self):
+        completed = {
+            1: {"same-hash": "second batch"},
+            2: {"same-hash": "third batch"},
+        }
+        merged = {}
+
+        def merge(batch):
+            merged.update(batch)
+
+        next_index = _merge_ordered_batch_results(completed, 0, merge)
+        self.assertEqual(next_index, 0)
+        self.assertEqual(merged, {})
+
+        completed[0] = {"same-hash": "first batch"}
+        next_index = _merge_ordered_batch_results(completed, next_index, merge)
+
+        self.assertEqual(next_index, 3)
+        self.assertEqual(merged, {"same-hash": "third batch"})
+        self.assertEqual(completed, {})
 
 
 class WADPayloadDeduplicationTests(unittest.TestCase):

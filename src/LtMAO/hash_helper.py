@@ -17,7 +17,7 @@ def _startup_log(message):
     if stream is None:
         return
     try:
-        stream.write(f'{message}\\n')
+        stream.write(f'{message}\n')
         stream.flush()
     except Exception:
         pass

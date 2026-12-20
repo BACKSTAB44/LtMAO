@@ -2,7 +2,7 @@ class Keeper:
     def __init__(self):
         pass
 
-from threading import Lock, Thread, current_thread
+from threading import Lock, Thread
 
 class SafeThread:
     cached = {}

@@ -454,7 +454,7 @@ class Bum:
             })
 
         # PTCH records belong to the BIN, not to each object entry.
-        patch_refs = []
+        patch_refs = {}
         for patch in bin_file.patches or ():
             found = []
             _walk_typed_paths(
@@ -463,14 +463,13 @@ class Bum:
             )
             for path, kind in found:
                 if _is_copyable_asset(path):
-                    ref_key = _relative_path(path)
-                    if ref_key not in patch_refs:
-                        patch_refs.append(ref_key)
-                        entries.append({
-                            "hash": "patch",
-                            "name": "PTCH",
-                            "references": [path],
-                        })
+                    patch_refs.setdefault(_relative_path(path), path)
+        if patch_refs:
+            entries.append({
+                "hash": "__patches__",
+                "name": "BIN patch references",
+                "references": list(patch_refs.values()),
+            })
 
         self._scan_cache[unify_file] = (
             signature,
@@ -551,7 +550,10 @@ class Bum:
                     for item in metadata["entries"]:
                         entry_hash = item["hash"]
                         self.entry_name.setdefault(entry_hash, item["name"])
-                        self.entry_prefix.setdefault(entry_hash, "bum")
+                        self.entry_prefix.setdefault(
+                            entry_hash,
+                            "Uneditable" if entry_hash == "__patches__" else "bum"
+                        )
                         entry_refs = self.scanned_tree.setdefault(entry_hash, {})
                         for path in item["references"]:
                             key = self._source_key(path)
@@ -750,13 +752,15 @@ class Bum:
             file_name = f"{stem}_vfx.bin"
             link_name = f"{stem[:1].upper() + stem[1:]}_vfx.bin"
 
-        data_root = os.path.abspath(output_dir)
         current = os.path.dirname(os.path.abspath(bin_path))
+        data_root = None
         while current and current != os.path.dirname(current):
             if os.path.basename(current).lower() == "data":
                 data_root = os.path.dirname(current)
                 break
             current = os.path.dirname(current)
+        if data_root is None:
+            data_root = os.path.dirname(os.path.abspath(bin_path))
         data_dir = os.path.join(data_root, "data")
         new_bin_path = os.path.join(data_dir, file_name)
         new_bin = pyRitoFile.bin.BIN(

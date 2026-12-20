@@ -428,17 +428,28 @@ def after_window_shown():
     helper.SafeThread.start('check_version', check_version)
 
     def create_launch_shortcut():
-        # Most installations already have the launcher shortcut. Avoid importing
-        # win32com and the wider Windows helper module on every normal launch.
+        # Avoid importing win32com on normal launches, but migrate old desktop
+        # and launch shortcuts when a user starts the newly branded folder.
         root_dir = os.path.dirname(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
         launch_file = os.path.join(root_dir, 'LtMAO-nxt.lnk')
-        if os.path.exists(launch_file):
+        needs_migration = os.path.exists(os.path.join(root_dir, 'LtMAO.lnk'))
+        try:
+            import userpaths
+            desktop_dir = userpaths.get_desktop()
+            needs_migration = needs_migration or os.path.exists(
+                os.path.join(desktop_dir, 'LtMAO.lnk')
+            )
+        except Exception:
+            pass
+
+        if os.path.exists(launch_file) and not needs_migration:
             return
 
         from .. import winLT
         try:
+            winLT.Shortcut.update_shortcuts(qtwidgets.theme_paths['appicon'])
             winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
         except Exception:
             import traceback

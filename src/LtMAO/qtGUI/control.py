@@ -1856,9 +1856,25 @@ def build_changelog(widget: QWidget):
     layout = QVBoxLayout()
     qtwidgets.changelog = changelog = QPlainTextEdit()
     changelog.setReadOnly(True)
-    changelog.setPlainText(getattr(qtwidgets, 'changelog_text', ''))
+
+    # Display the local cache immediately, then refresh only when the user
+    # actually opens the Changelog page. This avoids an unused startup request.
+    cached_text = getattr(qtwidgets, 'changelog_text', '')
+    local_file = './pref/changelog.txt'
+    if not cached_text and os.path.isfile(local_file):
+        try:
+            with open(local_file, 'r', encoding='utf-8') as source:
+                cached_text = source.read()
+        except OSError as error:
+            print(f'get_changelog: Error: Read local changelog: {error}')
+    qtwidgets.changelog_text = cached_text
+    changelog.setPlainText(cached_text)
+
     layout.addWidget(changelog, stretch=1)
     widget.setLayout(layout)
+
+    from . import sync_changelog
+    helper.SafeThread.start('sync_changelog', sync_changelog)
 
 def build_setting(widget: QWidget):
     layout = QVBoxLayout()

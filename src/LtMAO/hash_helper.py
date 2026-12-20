@@ -154,8 +154,14 @@ class CDTBHashes:
     @staticmethod
     def sync_hashes(*filenames):
         def sync_hash(filename):
+            sync_started = perf_counter()
+            import_elapsed = 0.0
+            request_elapsed = 0.0
+            response_status = 'error'
             try:
+                import_started = perf_counter()
                 import requests
+                import_elapsed = perf_counter() - import_started
                 local_file = CDTBHashes.local_file(filename)
                 remote_file = CDTBHashes.remote_file(filename)
                 etag_local = CDTBHashes.ETAG.get(filename)
@@ -167,15 +173,21 @@ class CDTBHashes:
                 if etag_local and local_exists:
                     headers['If-None-Match'] = etag_local
 
+                request_started = perf_counter()
                 with requests.get(
                     remote_file,
                     headers=headers,
                     stream=True,
                     timeout=(10, 60),
                 ) as response:
+                    response_status = response.status_code
                     if response.status_code == 304 and local_exists:
+                        request_elapsed = perf_counter() - request_started
                         _startup_log(
-                            f'hash_helper: Finish: Sync hash (unchanged): {local_file}'
+                            f'hash_helper: Finish: Sync hash (unchanged): {local_file} '
+                            f'(HTTP 304, import {import_elapsed:.2f}s, '
+                            f'request {request_elapsed:.2f}s, '
+                            f'total {perf_counter() - sync_started:.2f}s)'
                         )
                         return
 
@@ -221,9 +233,18 @@ class CDTBHashes:
                     if etag_remote is not None:
                         CDTBHashes.ETAG[filename] = etag_remote
 
-                _startup_log(f'hash_helper: Finish: Sync hash: {local_file}')
+                request_elapsed = perf_counter() - request_started
+                _startup_log(
+                    f'hash_helper: Finish: Sync hash: {local_file} '
+                    f'(HTTP {response_status}, import {import_elapsed:.2f}s, '
+                    f'request {request_elapsed:.2f}s, '
+                    f'total {perf_counter() - sync_started:.2f}s)'
+                )
             except Exception as e:
-                _startup_log(f'hash_helper: Error: Sync hash: {filename}: {e}')
+                _startup_log(
+                    f'hash_helper: Error: Sync hash: {filename}: {e} '
+                    f'(after {perf_counter() - sync_started:.2f}s)'
+                )
                 _startup_log(traceback.format_exc())
             
         threads = [
@@ -241,6 +262,7 @@ class CDTBHashes:
 
     @staticmethod
     def sync_all():
+        sync_started = perf_counter()
         # read etags
         CDTBHashes.ETAG = {}
         if os.path.exists(CDTBHashes.etag_path):
@@ -250,6 +272,10 @@ class CDTBHashes:
         # write etags
         with open(CDTBHashes.etag_path, 'w+', encoding='utf-8') as f:
             json.dump(CDTBHashes.ETAG, f, indent=4, ensure_ascii=False)
+        _startup_log(
+            f'hash_helper: Finish: Sync all hashes: '
+            f'{perf_counter() - sync_started:.2f}s'
+        )
 
 
 class ExtractedHashes:

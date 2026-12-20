@@ -267,8 +267,10 @@ jobs:
           resize_window.resize(500, 400)
           resize_window.setCentralWidget(QWidget())
           qtGUI.build_grips(resize_window)
-          resize_window.show()
           resize_window.resize(501, 401)
+          resize_window.resizeEvent(
+              type("ResizeEvent", (), {"accept": lambda self: None})()
+          )
           app.processEvents()
           resize_grips = {
               grip.objectName(): grip

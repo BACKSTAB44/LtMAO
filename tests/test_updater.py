@@ -59,34 +59,32 @@ class UpdaterPathTests(unittest.TestCase):
         )
 
 
-    def test_uses_staged_helper_when_release_adds_or_changes_it(self):
+    def test_incremental_plan_always_downloads_the_independent_helper(self):
+        helper_path = "src/LtMAO/updater_helper.ps1"
+        plan = updater._include_helper_in_plan(
+            ["src/LtMAO/updater.py"],
+            {helper_path: "helper-blob", "src/LtMAO/updater.py": "updater-blob"},
+        )
+        self.assertEqual(
+            plan,
+            ["src/LtMAO/updater.py", "src/LtMAO/updater_helper.ps1"],
+        )
+
+    def test_uses_only_the_staged_helper_from_the_target_release(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             staged = root / "new" / "src" / "LtMAO" / "updater_helper.ps1"
             staged.parent.mkdir(parents=True)
             staged.write_text("incoming helper", encoding="utf-8")
-            selected = updater._select_helper_source(root / "new", None, True)
+            selected = updater._select_helper_source(root / "new")
             self.assertEqual(selected, staged)
 
-    def test_reuses_installed_helper_only_when_release_keeps_it_unchanged(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            staged = root / "new"
-            staged.mkdir()
-            installed = root / "installed-helper.ps1"
-            installed.write_text("existing helper", encoding="utf-8")
-            selected = updater._select_helper_source(
-                staged,
-                {"src/LtMAO/updater_helper.ps1": "same-blob"},
-                False,
-                installed_helper=installed,
-            )
-            self.assertEqual(selected, installed)
-
-    def test_rejects_release_that_removes_the_updater_helper(self):
+    def test_rejects_release_that_removes_or_omits_the_updater_helper(self):
+        with self.assertRaises(updater.UpdaterError):
+            updater._include_helper_in_plan(["src/LtMAO/updater.py"], {})
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises(updater.UpdaterError):
-                updater._select_helper_source(Path(temporary), {}, False)
+                updater._select_helper_source(Path(temporary))
 
 
 class UpdaterReleaseBoundaryTests(unittest.TestCase):

@@ -130,20 +130,22 @@ def _blob_sha(data):
     return hashlib.sha1(header + data).hexdigest()
 
 
-def _select_helper_source(new_root, target_files, full_snapshot_fallback, installed_helper=None):
-    """Use the incoming helper on first install/when changed; reuse it only when unchanged."""
-    relative = "src/LtMAO/updater_helper.ps1"
-    staged_helper = Path(new_root) / relative
-    if staged_helper.is_file():
-        return staged_helper
+UPDATER_HELPER_PATH = "src/LtMAO/updater_helper.ps1"
 
-    if full_snapshot_fallback or target_files is None or relative not in target_files:
+
+def _include_helper_in_plan(changed_paths, target_files):
+    """Always stage the independent helper from the exact target release."""
+    if target_files is None or UPDATER_HELPER_PATH not in target_files:
         raise UpdaterError("The target release does not contain the independent Windows update helper.")
+    return sorted(set(changed_paths) | {UPDATER_HELPER_PATH})
 
-    current_helper = Path(installed_helper) if installed_helper is not None else Path(__file__).with_name("updater_helper.ps1")
-    if not current_helper.is_file():
-        raise UpdaterError("The installed Windows update helper is missing and the release did not stage a replacement.")
-    return current_helper
+
+def _select_helper_source(new_root):
+    """Return only the helper downloaded from the target release snapshot."""
+    staged_helper = Path(new_root) / UPDATER_HELPER_PATH
+    if not staged_helper.is_file():
+        raise UpdaterError("The independent Windows update helper is missing from the staged release.")
+    return staged_helper
 
 
 def _progress(callback, message):
@@ -245,13 +247,14 @@ def prepare_update(release, install_root, progress_callback=None):
             changed = _download_snapshot(release, new_root, progress_callback)
             deleted = []
         else:
+            changed = _include_helper_in_plan(changed, target)
             _download_changed(release, changed, target, new_root, progress_callback)
 
         version_file = new_root / "version"
         if not version_file.is_file() or version_file.read_text(encoding="utf-8").strip() != release["version"]:
             raise UpdaterError("The staged version file is missing or does not match the release.")
 
-        helper_source = _select_helper_source(new_root, target, fallback)
+        helper_source = _select_helper_source(new_root)
         shutil.copy2(helper_source, stage / "ApplyUpdate.ps1")
 
         manifest = {

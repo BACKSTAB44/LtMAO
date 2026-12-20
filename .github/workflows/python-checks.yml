@@ -68,10 +68,8 @@ jobs:
           cpy\python.exe -c "import pywin32_bootstrap, win32api,
           win32com.client; print('Bundled pywin32: PASS')"
 
-      - name: Smoke-test bundled FBX SDK manager lifecycle
-        run: >-
-          cpy\python.exe -c "import fbx; manager = fbx.FbxManager();
-          manager.Destroy(); print('Bundled FBX SDK manager lifecycle PASS')"
+      - name: Diagnose bundled FBX SDK process shutdown
+        run: cpy\python.exe scripts\ci_probe_fbx_exit.py
 
       - name: Run the complete test suite with bundled Python
         if: always()

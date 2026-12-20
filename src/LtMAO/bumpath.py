@@ -20,6 +20,8 @@ BINHasher = pyRitoFile.bin.BINHasher
 WADHasher = pyRitoFile.wad.WADHasher
 MAX_VALUE_DEPTH = 64
 CONSOLIDATABLE_EXTS = (".tex", ".dds", ".png", ".jpg", ".scb", ".sco")
+AUDIO_FILE_EXTENSIONS = (".bnk", ".wpk", ".wem", ".ogg", ".wav", ".mp3")
+OPTIONAL_AUDIO_EXTENSIONS = (".bnk", ".wpk")
 
 
 def _normalize(path):
@@ -106,6 +108,22 @@ def _is_repathable_path(value):
 
 def _is_copyable_asset(value):
     return _is_repathable_path(value) and not _normalize(value).endswith(".bin")
+
+
+def _is_audio_file(value):
+    """Recognize standalone audio/bank payloads referenced by BINs."""
+    return (
+        isinstance(value, str)
+        and _normalize(value).endswith(AUDIO_FILE_EXTENSIONS)
+    )
+
+
+def _is_optional_audio_file(value):
+    """BNK/WPK files may be intentionally absent from a selected source set."""
+    return (
+        isinstance(value, str)
+        and _normalize(value).endswith(OPTIONAL_AUDIO_EXTENSIONS)
+    )
 
 
 def _is_consolidatable_asset(value):
@@ -578,7 +596,18 @@ class Bum:
             value, value_type, hashtables, self._custom_file_paths
         )
 
-    def _collect_references_for_bin(self, bin_file, hashtables):
+    def _skip_audio_reference(self, path, skip_audio_files=False):
+        if not _is_audio_file(path):
+            return False
+        # Explicit opt-out always preserves the original reference. Missing
+        # BNK/WPK payloads are also left alone so the base-game asset can still
+        # resolve instead of pointing at a copied file that does not exist.
+        if skip_audio_files:
+            return True
+        return _is_optional_audio_file(path) and self._source_key(path) is None
+
+    def _collect_references_for_bin(self, bin_file, hashtables,
+                                    skip_audio_files=False):
         references = set()
         for entry in bin_file.entries or ():
             prefix = self.entry_prefix.get(entry.hash, "bum")
@@ -588,6 +617,8 @@ class Bum:
                     field, hashtables, found, 0, self._custom_file_paths
                 )
                 for path, kind in found:
+                    if self._skip_audio_reference(path, skip_audio_files):
+                        continue
                     if _is_copyable_asset(path):
                         references.add((path, prefix))
         for patch in bin_file.patches or ():
@@ -597,24 +628,37 @@ class Bum:
                 self._custom_file_paths
             )
             for path, kind in found:
+                if self._skip_audio_reference(path, skip_audio_files):
+                    continue
                 if _is_copyable_asset(path):
                     references.add((path, "bum"))
         return references
 
+
+
     def _repath_typed_value(self, value, value_type, prefix, hashtables,
-                            file_hash_paths, depth=0):
+                            file_hash_paths, depth=0,
+                            skip_audio_files=False):
         if depth >= MAX_VALUE_DEPTH:
             return value
 
         if value_type in (BINType.STRING, BINType.FILE, BINType.HASH, BINType.LINK):
             is_field = _value_field(value)
             raw = value.data if is_field else value
+            updated = raw
             if value_type == BINType.STRING:
-                updated = bum_path(raw, prefix) if _is_asset_string(raw) else raw
+                if (
+                    _is_asset_string(raw)
+                    and not self._skip_audio_reference(raw, skip_audio_files)
+                ):
+                    updated = bum_path(raw, prefix)
             else:
                 path = self._resolve_path(raw, value_type, hashtables)
-                updated = raw
-                if path and _is_repathable_path(path):
+                if (
+                    path
+                    and _is_repathable_path(path)
+                    and not self._skip_audio_reference(path, skip_audio_files)
+                ):
                     bumped = bum_path(path, prefix)
                     if value_type == BINType.FILE or (
                         value_type == BINType.HASH and len(str(raw)) == 16
@@ -635,7 +679,8 @@ class Bum:
             value.data = [
                 self._repath_typed_value(
                     item, value.value_type, prefix, hashtables,
-                    file_hash_paths, next_depth
+                    file_hash_paths, next_depth,
+                    skip_audio_files=skip_audio_files
                 )
                 for item in (value.data or ())
             ]
@@ -643,30 +688,37 @@ class Bum:
             for nested_field in value.data or ():
                 self._repath_field(
                     nested_field, prefix, hashtables, file_hash_paths,
-                    next_depth
+                    next_depth, skip_audio_files=skip_audio_files
                 )
         elif value_type == BINType.MAP:
             value.data = {
                 self._repath_typed_value(
                     key, value.key_type, prefix, hashtables,
-                    file_hash_paths, next_depth
+                    file_hash_paths, next_depth,
+                    skip_audio_files=skip_audio_files
                 ): self._repath_typed_value(
                     item, value.value_type, prefix, hashtables,
-                    file_hash_paths, next_depth
+                    file_hash_paths, next_depth,
+                    skip_audio_files=skip_audio_files
                 )
-                for key, item in (value.data or {}).items()
+                for key, item in (value.data or ()).items()
             }
         elif value_type == BINType.OPTION and value.data is not None:
             value.data = self._repath_typed_value(
                 value.data, value.value_type, prefix, hashtables,
-                file_hash_paths, next_depth
+                file_hash_paths, next_depth,
+                skip_audio_files=skip_audio_files
             )
         return value
 
-    def _repath_field(self, field, prefix, hashtables, file_hash_paths, depth=0):
+    def _repath_field(self, field, prefix, hashtables, file_hash_paths,
+                      depth=0, skip_audio_files=False):
         self._repath_typed_value(
-            field, field.type, prefix, hashtables, file_hash_paths, depth
+            field, field.type, prefix, hashtables, file_hash_paths, depth,
+            skip_audio_files=skip_audio_files
         )
+
+
 
     def _combine_linked(self, seed, linked_bins, bin_outputs):
         main_path = bin_outputs.get(seed)
@@ -1033,7 +1085,7 @@ class Bum:
         return moved
 
     def bum(self, output_dir, ignore_missing=False, combine_linked=False,
-            split_vfx=True, consolidate_assets=True):
+            split_vfx=True, consolidate_assets=True, skip_audio_files=False):
         """Write a repathed copy of the selected source BINs and their assets."""
         with self._scan_lock:
             selected = [
@@ -1094,13 +1146,17 @@ class Bum:
                 for key, bin_file in bins.items():
                     references.update(
                         self._collect_references_for_bin(
-                            bin_file, hash_helper.Storage.hashtables
+                            bin_file, hash_helper.Storage.hashtables,
+                            skip_audio_files=skip_audio_files
                         )
                     )
 
                 missing = []
                 for path, entry_prefix in references:
-                    if self._source_key(path) is None:
+                    if (
+                        self._source_key(path) is None
+                        and not _is_optional_audio_file(path)
+                    ):
                         missing.append(path)
                 if missing and not ignore_missing:
                     preview = "\n".join(f"  - {path}" for path in sorted(set(missing))[:30])
@@ -1131,19 +1187,25 @@ class Bum:
                     # Linked paths are repathed just like string references, but
                     # champion-root links remain untouched.
                     for index, link in enumerate(bin_file.links or ()):
-                        if not is_character_bin(link) and _is_repathable_path(link):
+                        if (
+                            not is_character_bin(link)
+                            and _is_repathable_path(link)
+                            and not self._skip_audio_reference(link, skip_audio_files)
+                        ):
                             bin_file.links[index] = bum_path(link, "bum")
                     for entry in bin_file.entries or ():
                         prefix = self.entry_prefix.get(entry.hash, "bum")
                         for field in entry.data or ():
                             self._repath_field(
                                 field, prefix, hash_helper.Storage.hashtables,
-                                file_hash_paths, 0
+                                file_hash_paths, 0,
+                                skip_audio_files=skip_audio_files
                             )
                     for patch in bin_file.patches or ():
                         patch.data = self._repath_typed_value(
                             patch.data, patch.type, "bum",
-                            hash_helper.Storage.hashtables, file_hash_paths, 0
+                            hash_helper.Storage.hashtables, file_hash_paths, 0,
+                            skip_audio_files=skip_audio_files
                         )
 
                     output_path = _safe_join(output_dir, _relative_path(relative_path))

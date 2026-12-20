@@ -428,18 +428,18 @@ def after_window_shown():
     helper.SafeThread.start('check_version', check_version)
 
     def create_launch_shortcut():
-        # Avoid importing win32com on normal launches, but migrate old desktop
-        # and launch shortcuts when a user starts the newly branded folder.
+        # Avoid importing win32com on normal launches, but migrate shortcuts
+        # created by the temporary LtMAO-nxt filename back to LtMAO.
         root_dir = os.path.dirname(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
-        launch_file = os.path.join(root_dir, 'LtMAO-nxt.lnk')
-        needs_migration = os.path.exists(os.path.join(root_dir, 'LtMAO.lnk'))
+        launch_file = os.path.join(root_dir, 'LtMAO.lnk')
+        needs_migration = os.path.exists(os.path.join(root_dir, 'LtMAO-nxt.lnk'))
         try:
             import userpaths
             desktop_dir = userpaths.get_desktop()
             needs_migration = needs_migration or os.path.exists(
-                os.path.join(desktop_dir, 'LtMAO.lnk')
+                os.path.join(desktop_dir, 'LtMAO-nxt.lnk')
             )
         except Exception:
             pass

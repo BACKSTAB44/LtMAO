@@ -502,16 +502,16 @@ class Shortcut:
     def create_desktop(icon_file):
         import userpaths
         desktop_dir = userpaths.get_desktop()
-        desktop_file = f'{desktop_dir}/LtMAO-nxt.lnk'.replace('\\', '/')
-        legacy_file = f'{desktop_dir}/LtMAO.lnk'.replace('\\', '/')
+        desktop_file = f'{desktop_dir}/LtMAO.lnk'.replace('\\', '/')
+        legacy_file = f'{desktop_dir}/LtMAO-nxt.lnk'.replace('\\', '/')
         Shortcut._migrate_legacy_shortcut(legacy_file, desktop_file)
         Shortcut.create_shortcut(desktop_file, icon_file)
         print(f'winLT: Finish: Create Desktop Shortcut: {desktop_file}')
 
     @staticmethod
     def create_launch(icon_file):
-        launch_file = os.path.join(ROOT_DIR, 'LtMAO-nxt.lnk')
-        legacy_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
+        launch_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
+        legacy_file = os.path.join(ROOT_DIR, 'LtMAO-nxt.lnk')
         Shortcut._migrate_legacy_shortcut(legacy_file, launch_file)
         if not os.path.exists(launch_file):
             Shortcut.create_shortcut(launch_file, icon_file)
@@ -521,13 +521,13 @@ class Shortcut:
     def update_shortcuts(icon_file):
         import userpaths
         desktop_dir = userpaths.get_desktop()
-        desktop_file = f'{desktop_dir}/LtMAO-nxt.lnk'.replace('\\', '/')
-        legacy_file = f'{desktop_dir}/LtMAO.lnk'.replace('\\', '/')
+        desktop_file = f'{desktop_dir}/LtMAO.lnk'.replace('\\', '/')
+        legacy_file = f'{desktop_dir}/LtMAO-nxt.lnk'.replace('\\', '/')
         Shortcut._migrate_legacy_shortcut(legacy_file, desktop_file)
         if os.path.exists(desktop_file):
             Shortcut.create_shortcut(desktop_file, icon_file)
-        launch_file = os.path.join(ROOT_DIR, 'LtMAO-nxt.lnk')
-        legacy_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
+        launch_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
+        legacy_file = os.path.join(ROOT_DIR, 'LtMAO-nxt.lnk')
         Shortcut._migrate_legacy_shortcut(legacy_file, launch_file)
         if os.path.exists(launch_file):
             Shortcut.create_shortcut(launch_file, icon_file)

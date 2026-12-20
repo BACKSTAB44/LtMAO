@@ -69,7 +69,10 @@ class FileInspectorTests(unittest.TestCase):
 
     def test_blnd_inspection_uses_decoder_and_writes_json(self):
         parsed = {
-            "clips": [],
+            "file": r"C:\\Users\\Win 10\\Desktop\\BLND-DECODER SCRIPT\\rengarSkin02.blnd",
+            "format_evidence": {"legacy_corpus": "decoder research metadata"},
+            "header": {"clip_count": 48},
+            "clips": [{"name": "Idle"}],
             "resources": [],
             "event_bundles": [],
             "resource_runtime_slots": [0, 0],
@@ -94,6 +97,10 @@ class FileInspectorTests(unittest.TestCase):
         parse_blnd.assert_called_once_with(str(source))
         self.assertEqual(output["format"], "r3d2blnd")
         self.assertEqual(output["schema_version"], 1)
+        self.assertEqual(output["file"], "rengarSkin02.blnd")
+        self.assertNotIn("format_evidence", output)
+        self.assertEqual(output["header"]["clip_count"], 48)
+        self.assertEqual(output["clips"], [{"name": "Idle"}])
         self.assertEqual(output["resource_runtime_slots"], [0, 0])
         self.assertNotIn("annotation_comment", output)
 

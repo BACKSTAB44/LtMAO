@@ -236,6 +236,10 @@ class CDTBHashes:
 
                     response.raise_for_status()
                     etag_remote = response.headers.get('ETag')
+                    if etag_remote is None:
+                        # Drop stale validators even if the body transfer fails;
+                        # the next retry must be unconditional as well.
+                        CDTBHashes.ETAG.pop(filename, None)
                     needs_download = (
                         not local_exists
                         or etag_remote is None
@@ -283,10 +287,6 @@ class CDTBHashes:
 
                     if etag_remote is not None:
                         CDTBHashes.ETAG[filename] = etag_remote
-                    else:
-                        # Do not keep sending a validator the server no longer
-                        # advertises; that can cause needless repeated downloads.
-                        CDTBHashes.ETAG.pop(filename, None)
 
                 with sync_success_lock:
                     sync_success[filename] = True

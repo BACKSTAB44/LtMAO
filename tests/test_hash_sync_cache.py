@@ -152,6 +152,67 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
             self.assertTrue(CDTBHashes.sync_all())
             self.assert_sync_called(sync_hashes)
 
+    def test_unconditional_download_with_identical_bytes_is_not_an_update(self):
+        filename = ALL_HASHES[0]
+        local_file = Path(CDTBHashes.local_file(filename))
+        existing_bytes = local_file.read_bytes()
+
+        class FakeResponse:
+            status_code = 200
+            headers = {"ETag": '"same-content"'}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def raise_for_status(self):
+                return None
+
+            def iter_content(self, chunk_size):
+                yield existing_bytes
+
+        changed_files = []
+        with patch("requests.get", return_value=FakeResponse()):
+            self.assertTrue(
+                CDTBHashes.sync_hashes(filename, changed_files=changed_files)
+            )
+
+        self.assertEqual(changed_files, [])
+        self.assertEqual(local_file.read_bytes(), existing_bytes)
+        self.assertEqual(CDTBHashes.ETAG[filename], '"same-content"')
+
+    def test_unconditional_download_with_different_bytes_is_an_update(self):
+        filename = ALL_HASHES[0]
+        local_file = Path(CDTBHashes.local_file(filename))
+        downloaded_bytes = b"new server table content\n"
+
+        class FakeResponse:
+            status_code = 200
+            headers = {"ETag": '"new-content"'}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def raise_for_status(self):
+                return None
+
+            def iter_content(self, chunk_size):
+                yield downloaded_bytes
+
+        changed_files = []
+        with patch("requests.get", return_value=FakeResponse()):
+            self.assertTrue(
+                CDTBHashes.sync_hashes(filename, changed_files=changed_files)
+            )
+
+        self.assertEqual(changed_files, [filename])
+        self.assertEqual(local_file.read_bytes(), downloaded_bytes)
+
     def test_force_refresh_bypasses_recent_sync_cache(self):
         self.write_valid_cache()
 

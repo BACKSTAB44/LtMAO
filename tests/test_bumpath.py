@@ -22,7 +22,9 @@ class TestBumpath(unittest.TestCase):
         self.assertFalse(
             bumpath.is_character_bin("assets/characters/rengar/skins/base/skin0.bin")
         )
-        self.assertFalse(bumpath.is_character_bin("assets/characters/khazix/khazix.bin"))
+        self.assertFalse(
+            bumpath.is_character_bin("assets/characters/khazix/skins/khazix_skin.bin")
+        )
 
     def test_flat_list_linked_bins_returns_transitive_dependencies_once(self):
         linked_bins = {

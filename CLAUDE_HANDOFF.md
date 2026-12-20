@@ -6,8 +6,9 @@
 - Working branch: `hash-helper-optimization`
 - Production/base branch: `ritobin-update`
 - Base commit: `17a65ad9d3c4e821cfec4adb7707b70c6f1a6cce`
-- Branch head at the time of this handoff: `1f3b13d4e4344f722a36ada38c38b6276c7278cc`
-- Branch is 20 commits ahead and 0 behind `ritobin-update`.
+- Latest implementation commit before the handoff document: `1f3b13d4e4344f722a36ada38c38b6276c7278cc`
+- Branch head including this handoff document: `0d8a5a533411396ae8c264b9975f0fce42384c5d`
+- Branch is 21 commits ahead and 0 behind `ritobin-update`.
 - `ritobin-update` was not modified. Keep further work isolated on `hash-helper-optimization` unless explicitly asked otherwise.
 
 ## Goal and user feedback
@@ -18,7 +19,7 @@ No benchmark suite or Windows runtime test has been run by the assistant. Do not
 
 ## Current changes relative to `ritobin-update`
 
-The branch changes seven existing/new paths:
+The optimization changes eight source/test paths (five implementation files and three test files), plus this handoff document:
 
 1. `src/LtMAO/hash_helper.py`
 2. `src/LtMAO/pyRitoFile/bin_hash_extract.py`

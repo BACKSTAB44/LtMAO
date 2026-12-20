@@ -130,6 +130,22 @@ def _blob_sha(data):
     return hashlib.sha1(header + data).hexdigest()
 
 
+def _select_helper_source(new_root, target_files, full_snapshot_fallback, installed_helper=None):
+    """Use the incoming helper on first install/when changed; reuse it only when unchanged."""
+    relative = "src/LtMAO/updater_helper.ps1"
+    staged_helper = Path(new_root) / relative
+    if staged_helper.is_file():
+        return staged_helper
+
+    if full_snapshot_fallback or target_files is None or relative not in target_files:
+        raise UpdaterError("The target release does not contain the independent Windows update helper.")
+
+    current_helper = Path(installed_helper) if installed_helper is not None else Path(__file__).with_name("updater_helper.ps1")
+    if not current_helper.is_file():
+        raise UpdaterError("The installed Windows update helper is missing and the release did not stage a replacement.")
+    return current_helper
+
+
 def _progress(callback, message):
     if callback:
         try:
@@ -235,9 +251,7 @@ def prepare_update(release, install_root, progress_callback=None):
         if not version_file.is_file() or version_file.read_text(encoding="utf-8").strip() != release["version"]:
             raise UpdaterError("The staged version file is missing or does not match the release.")
 
-        helper_source = Path(__file__).with_name("updater_helper.ps1")
-        if not helper_source.is_file():
-            raise UpdaterError("The independent Windows update helper is missing.")
+        helper_source = _select_helper_source(new_root, target, fallback)
         shutil.copy2(helper_source, stage / "ApplyUpdate.ps1")
 
         manifest = {

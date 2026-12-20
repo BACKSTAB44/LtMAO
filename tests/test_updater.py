@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -56,6 +57,36 @@ class UpdaterPathTests(unittest.TestCase):
             updater._blob_sha(b""),
             "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
         )
+
+
+    def test_uses_staged_helper_when_release_adds_or_changes_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "new" / "src" / "LtMAO" / "updater_helper.ps1"
+            staged.parent.mkdir(parents=True)
+            staged.write_text("incoming helper", encoding="utf-8")
+            selected = updater._select_helper_source(root / "new", None, True)
+            self.assertEqual(selected, staged)
+
+    def test_reuses_installed_helper_only_when_release_keeps_it_unchanged(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "new"
+            staged.mkdir()
+            installed = root / "installed-helper.ps1"
+            installed.write_text("existing helper", encoding="utf-8")
+            selected = updater._select_helper_source(
+                staged,
+                {"src/LtMAO/updater_helper.ps1": "same-blob"},
+                False,
+                installed_helper=installed,
+            )
+            self.assertEqual(selected, installed)
+
+    def test_rejects_release_that_removes_the_updater_helper(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaises(updater.UpdaterError):
+                updater._select_helper_source(Path(temporary), {}, False)
 
 
 class UpdaterReleaseBoundaryTests(unittest.TestCase):

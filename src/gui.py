@@ -72,12 +72,12 @@ def report_startup_error(error):
         pass
 
     message = (
-        f'LtMAO could not start: {error}\n\n'
+        f'LtMAO-nxt could not start: {error}\n\n'
         f'Full details were saved to:\n{log_file}'
     )
     try:
         ctypes.windll.user32.MessageBoxW(
-            None, message, 'LtMAO startup error', 0x10
+            None, message, 'LtMAO-nxt startup error', 0x10
         )
     except Exception:
         pass

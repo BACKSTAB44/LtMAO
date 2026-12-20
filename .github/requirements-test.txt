@@ -6,3 +6,6 @@ natsort==8.4.0
 PyAudio==0.2.14
 audioop-lts==0.2.1
 ruff==0.14.10
+Pillow==11.1.0
+pefile==2024.8.26
+PyYAML==6.0.2

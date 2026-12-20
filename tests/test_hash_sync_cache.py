@@ -342,6 +342,26 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
             downloaded_bytes,
         )
 
+    def test_failed_refresh_invalidates_previous_success_cache(self):
+        self.write_valid_cache()
+
+        with patch.object(
+            CDTBHashes, "sync_hashes", return_value=False
+        ) as failed_sync:
+            self.assertFalse(CDTBHashes.sync_all(force=True))
+            self.assert_sync_called(failed_sync)
+
+        marker = json.loads(
+            Path(CDTBHashes.sync_marker_path).read_text(encoding="ascii")
+        )
+        self.assertEqual(marker["synced_at"], 0)
+
+        with patch.object(
+            CDTBHashes, "sync_hashes", return_value=True
+        ) as retry_sync:
+            self.assertTrue(CDTBHashes.sync_all())
+            self.assert_sync_called(retry_sync)
+
     def test_force_refresh_bypasses_recent_sync_cache(self):
         self.write_valid_cache()
 

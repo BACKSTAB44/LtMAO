@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 try:
     from LtMAO import bnk_tool
-    from LtMAO.pyRitoFile.wpk import WPK
+    from LtMAO.pyRitoFile.wpk import WPK, WPKWem
 except ImportError as error:  # bnk_tool's audio preview requires PyAudio.
     bnk_tool = None
     WPK = None
@@ -23,6 +23,42 @@ else:
 
 @unittest.skipIf(bnk_tool is None, f"bnk_tool dependencies unavailable: {BNK_TOOL_IMPORT_ERROR}")
 class WPKFolderRoundTripTests(unittest.TestCase):
+    def test_inspector_save_as_preserves_imported_version_and_layout(self):
+        payloads = {
+            501: b"first cached WEM payload",
+            202: b"second cached WEM payload with a different length",
+        }
+        wems = [WPKWem(id=501), WPKWem(id=202)]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_dir = Path(temp_dir) / "cache"
+            cache_dir.mkdir()
+            output = Path(temp_dir) / "saved.wpk"
+
+            for wem_id, payload in payloads.items():
+                (cache_dir / f"{wem_id}.wem").write_bytes(payload)
+
+            inspector = object.__new__(bnk_tool.Inspector)
+            inspector.is_bnk = False
+            inspector.audio = WPK(signature="r3d2", version=41, wems=wems)
+            inspector.wems = wems
+            inspector.get_cache_wem_file = (
+                lambda wem_id: str(cache_dir / f"{wem_id}.wem")
+            )
+
+            inspector.pack(str(output))
+
+            parsed = WPK().read(str(output))
+            self.assertEqual(parsed.version, 41)
+            self.assertEqual([wem.id for wem in parsed.wems], [501, 202])
+            self.assertTrue(all(wem.offset % 8 == 0 for wem in parsed.wems))
+
+            raw = output.read_bytes()
+            self.assertEqual(
+                [raw[wem.offset:wem.offset + wem.size] for wem in parsed.wems],
+                [payloads[501], payloads[202]],
+            )
+
     def test_unpack_pack_preserves_wpk_version_order_and_wems(self):
         payloads = {
             900: b"first source payload",

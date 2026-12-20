@@ -220,9 +220,16 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
         self.write_valid_cache()
         changed_filename = "hashes.game.txt"
         local_file = Path(CDTBHashes.local_file(changed_filename))
-        original_size = local_file.stat().st_size
+        original_stat = local_file.stat()
         local_file.write_text("edited data\n", encoding="utf-8")
-        self.assertEqual(local_file.stat().st_size, original_size)
+        self.assertEqual(local_file.stat().st_size, original_stat.st_size)
+        # Windows filesystem timestamp granularity can make two immediate
+        # same-size writes appear to have identical metadata. Force a distinct
+        # mtime so this test checks cache invalidation, not clock resolution.
+        os.utime(
+            local_file,
+            ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns + 1_000_000_000),
+        )
 
         etags_seen_by_sync = {}
 

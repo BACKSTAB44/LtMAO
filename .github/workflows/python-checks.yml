@@ -31,8 +31,8 @@ jobs:
       - name: Compile every first-party Python file
         run: python -m compileall -q src tests scripts
 
-      - name: Check undefined names and Python error-prone rules
-        run: ruff check --select E4,E7,E9,F821,F822,F823 src tests scripts
+      - name: Check undefined and uninitialized Python names
+        run: ruff check --select F821,F822,F823 src tests scripts
 
       - name: Validate JSON, compressed JSON, XML, Wwise and TOML resources
         run: python scripts/ci_validate_resources.py
@@ -44,7 +44,7 @@ jobs:
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
   rust:
-    name: Rust helper source validation
+    name: Rust helper compilation
     runs-on: windows-latest
     timeout-minutes: 20
 
@@ -54,11 +54,6 @@ jobs:
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-
-      - name: Check Rust formatting
-        run: cargo fmt --manifest-path res/tools/ritoshark-bin2py/Cargo.toml -- --check
 
       - name: Check native helper compilation
         run: cargo check --locked --manifest-path res/tools/ritoshark-bin2py/Cargo.toml

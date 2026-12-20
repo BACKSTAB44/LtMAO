@@ -26,13 +26,13 @@ class UpdaterError(RuntimeError):
 
 
 def _json(url, params=None):
-    response = requests.get(url, params=params, headers=HEADERS, timeout=(5, 30))
+    response = requests.get(url, params=params, headers=HEADERS, timeout=(3, 8))
     response.raise_for_status()
     return response.json()
 
 
 def _version(sha):
-    response = requests.get(f"{RAW}/{sha}/version", headers=HEADERS, timeout=(5, 30))
+    response = requests.get(f"{RAW}/{sha}/version", headers=HEADERS, timeout=(3, 8))
     response.raise_for_status()
     return response.text.strip()
 

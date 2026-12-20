@@ -623,6 +623,20 @@ def build_app(on_shown=None):
             window.show()
             window.activateWindow()
             after_window_shown(on_shown)
+
+            # The external updater waits for this signal before discarding its
+            # backup. It proves the updated application has shown its main window.
+            def signal_update_ready():
+                ready_file = os.environ.pop('LTMAO_UPDATE_READY_FILE', None)
+                if not ready_file:
+                    return
+                try:
+                    with open(ready_file, 'w', encoding='ascii') as output:
+                        output.write('ready')
+                except OSError as error:
+                    print(f'updater: Error: Could not signal GUI readiness: {error}')
+
+            QTimer.singleShot(0, signal_update_ready)
         except Exception as error:
             import traceback
 

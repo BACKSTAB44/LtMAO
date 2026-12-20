@@ -55,7 +55,7 @@ function Resolve-InstallPath([string]$RelativePath, [string]$Root, [string]$Root
     return $destination
 }
 
-function Start-LtMAO([string]$Root) {
+function Start-LtMAO([string]$Root, [string]$ReadyFile = '') {
     $pythonw = Join-Path $Root 'cpy\pythonw.exe'
     $gui = Join-Path $Root 'src\gui.py'
     if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) { throw "Bundled Python is missing: $pythonw" }
@@ -65,6 +65,9 @@ function Start-LtMAO([string]$Root) {
     $startInfo.Arguments = '"' + $gui + '"'
     $startInfo.WorkingDirectory = $Root
     $startInfo.UseShellExecute = $false
+    if (-not [string]::IsNullOrWhiteSpace($ReadyFile)) {
+        $startInfo.EnvironmentVariables['LTMAO_UPDATE_READY_FILE'] = $ReadyFile
+    }
     return [System.Diagnostics.Process]::Start($startInfo)
 }
 
@@ -181,11 +184,29 @@ try {
         throw 'Updated GUI entry point is missing.'
     }
 
-    $newProcess = Start-LtMAO $root
+    $appReadyFile = Join-Path $stageRoot 'app-ready'
+    if (Test-Path -LiteralPath $appReadyFile) { Remove-Item -LiteralPath $appReadyFile -Force }
+    $newProcess = Start-LtMAO $root $appReadyFile
     if ($null -eq $newProcess) { throw 'Windows did not return a process for the updated LtMAO launch.' }
-    Start-Sleep -Seconds 10
-    $newProcess.Refresh()
-    if ($newProcess.HasExited) { throw 'Updated LtMAO exited during startup.' }
+
+    # Do not discard the backup until the updated GUI confirms that its main
+    # window was shown. If startup fails or hangs, stop it and roll back.
+    $readyDeadline = (Get-Date).AddSeconds(45)
+    while (-not (Test-Path -LiteralPath $appReadyFile -PathType Leaf)) {
+        $newProcess.Refresh()
+        if ($newProcess.HasExited) { throw 'Updated LtMAO exited before showing its main window.' }
+        if ((Get-Date) -ge $readyDeadline) {
+            try {
+                $newProcess.Kill()
+                $newProcess.WaitForExit(5000)
+            } catch {
+                Write-UpdateLog "Could not stop unresponsive updated process: $($_.Exception.Message)"
+            }
+            throw 'Updated LtMAO did not report that its main window was ready within 45 seconds.'
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    Remove-Item -LiteralPath $appReadyFile -Force
 
     Write-UpdateLog "Update to version $($manifest.TargetVersion) completed successfully."
     if (Test-Path -LiteralPath $markerPath) { Remove-Item -LiteralPath $markerPath -Force }

@@ -515,12 +515,20 @@ def bnk2dir(input_file, output_dir, events_file='', bin_file=''):
     inspector = Inspector(input_file, events_file, bin_file)
     inspector.extract(output_dir, convert_wavs=False)
 
-    # Save the ENTIRE original BKHD chunk
-    if input_file.lower().endswith('.bnk'):
+    # Save source metadata needed for a faithful folder round-trip.
+    if inspector.is_bnk:
         bkhd_file = lepath.join(output_dir, '.bkhd')
-
         with open(bkhd_file, 'wb') as f:
             f.write(BankHelper.get_bkhd_chunk(input_file))
+    else:
+        wpk_metadata = {
+            'signature': inspector.audio.signature,
+            'version': inspector.audio.version,
+            'wem_ids': [wem.id for wem in inspector.wems],
+        }
+        metadata_file = lepath.join(output_dir, '.wpk_metadata.json')
+        with open(metadata_file, 'w', encoding='utf-8') as f:
+            json.dump(wpk_metadata, f, indent=4)
 
     print(f'wad_tool: Finish: Unpack: {output_dir}')
 
@@ -556,6 +564,51 @@ def dir2bnk(input_dir, output_file, is_bnk):
                     wem_datas.append(f.read())
 
                 audio.didx.wems.append(wem)
+
+        audio.write(output_file, wem_datas)
+    else:
+        # Restore WPK metadata when this folder came from wpk2dir. New or
+        # manually assembled folders fall back to the normal WPK defaults.
+        metadata_file = lepath.join(input_dir, '.wpk_metadata.json')
+        metadata = {}
+        if os.path.isfile(metadata_file):
+            with open(metadata_file, 'r', encoding='utf-8') as f:
+                metadata = json.load(f)
+
+        signature = metadata.get('signature') or 'r3d2'
+        version = metadata.get('version', 1)
+        if not isinstance(version, int) or isinstance(version, bool) or not 0 <= version <= 0xffffffff:
+            raise ValueError(f'bnk_tool: Error: Invalid WPK version in {metadata_file}: {version!r}')
+
+        wem_files_by_id = {}
+        for wem_file in wem_files:
+            wem_id = lepath.ext(os.path.basename(wem_file), '.wem', '')
+            if wem_id.isnumeric():
+                wem_files_by_id[int(wem_id)] = wem_file
+
+        # Retain the source WPK's WEM order where possible; append newly added
+        # WEMs in numeric order for deterministic output.
+        ordered_wem_ids = []
+        for wem_id in metadata.get('wem_ids', []):
+            try:
+                wem_id = int(wem_id)
+            except (TypeError, ValueError):
+                continue
+            if wem_id in wem_files_by_id and wem_id not in ordered_wem_ids:
+                ordered_wem_ids.append(wem_id)
+        ordered_wem_ids.extend(sorted(set(wem_files_by_id) - set(ordered_wem_ids)))
+
+        audio = pyRitoFile.wpk.WPK(
+            signature=signature,
+            version=version,
+            wems=[],
+        )
+        wem_datas = []
+        for wem_id in ordered_wem_ids:
+            wem_file = wem_files_by_id[wem_id]
+            audio.wems.append(pyRitoFile.wpk.WPKWem(id=wem_id))
+            with open(wem_file, 'rb') as f:
+                wem_datas.append(f.read())
 
         audio.write(output_file, wem_datas)
 

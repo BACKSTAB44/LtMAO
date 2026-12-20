@@ -338,17 +338,33 @@ class RITOBIN:
                 )
             command.extend(('--manifest', manifest_path))
 
+            custom_hash_dir = None
             if dir_hashes:
                 # Resolve configured locations before passing them to the sidecar.
                 hash_helper.init()
                 hash_directories = (
                     ('--cdtb-dir', hash_helper.CDTBHashes.local_dir),
                     ('--extracted-dir', hash_helper.ExtractedHashes.local_dir),
-                    ('--custom-dir', hash_helper.CustomHashes.local_dir),
                 )
                 for option, directory in hash_directories:
                     if directory:
                         command.extend((option, lepath.abs(directory)))
+                custom_hash_dir = hash_helper.CustomHashes.local_dir
+
+            # The bundled native EXE may predate direct files.txt support. Feed it
+            # the same plain path list through a temporary standard game-hash table;
+            # the mod's own files.txt remains untouched and path-only.
+            files_txt_overlay = RITOBIN._prepare_native_files_txt_overlay(
+                temp_dir,
+                (
+                    file_pairs[index]
+                    for index in range(0, len(file_pairs), 2)
+                ),
+                custom_hash_dir,
+            )
+            effective_custom_dir = files_txt_overlay or custom_hash_dir
+            if effective_custom_dir:
+                command.extend(('--custom-dir', lepath.abs(effective_custom_dir)))
 
             process = subprocess.run(
                 command,
@@ -428,6 +444,46 @@ class RITOBIN:
                 print(f'ritobin: Could not read {files_txt}: {exc}')
 
         return resolved
+
+    @staticmethod
+    def _prepare_native_files_txt_overlay(temp_dir, bin_paths, custom_hash_dir=None):
+        """Build a temporary hash-table overlay for the bundled native helper.
+
+        `files.txt` itself is a plain path list. This adapter hashes those paths
+        and writes the helper's existing `<hash> <path>` table format outside the
+        mod, allowing even an older bundled EXE to resolve the paths.
+        """
+        files_txt_hashes = RITOBIN._load_files_txt_hashes(bin_paths)
+        if not files_txt_hashes:
+            return None
+
+        import shutil
+
+        overlay_dir = os.path.join(temp_dir, 'files-txt-hashes')
+        os.makedirs(overlay_dir, exist_ok=True)
+
+        # The native helper accepts one custom directory. Preserve the user's
+        # custom tables there before adding the per-conversion files.txt overlay.
+        if custom_hash_dir and os.path.isdir(custom_hash_dir):
+            table_names = (
+                'hashes.binentries.txt',
+                'hashes.binhashes.txt',
+                'hashes.bintypes.txt',
+                'hashes.binfields.txt',
+                'hashes.game.txt',
+                'hashes.lcu.txt',
+            )
+            for filename in table_names:
+                source = os.path.join(custom_hash_dir, filename)
+                if os.path.isfile(source):
+                    shutil.copy2(source, os.path.join(overlay_dir, filename))
+
+        game_table = os.path.join(overlay_dir, 'hashes.game.txt')
+        with open(game_table, 'a', encoding='utf-8', newline='\\n') as stream:
+            for hash_value, path in sorted(files_txt_hashes.items()):
+                stream.write(f'{hash_value} {path}\\n')
+
+        return overlay_dir
 
     @staticmethod
     def run(file_pairs, dir_hashes=None):

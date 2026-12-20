@@ -7,8 +7,8 @@
 - Production/base branch: `ritobin-update`
 - Base commit: `17a65ad9d3c4e821cfec4adb7707b70c6f1a6cce`
 - Latest implementation commit before the handoff document: `1f3b13d4e4344f722a36ada38c38b6276c7278cc`
-- Branch head including this handoff document: `0d8a5a533411396ae8c264b9975f0fce42384c5d`
-- Branch is 21 commits ahead and 0 behind `ritobin-update`.
+- Three documentation commits were added for this handoff and its corrections; the branch is now 23 commits ahead and 0 behind `ritobin-update`.
+- Use the live `hash-helper-optimization` branch HEAD for the current commit; the code implementation commit above is separate from the handoff-document commits.
 - `ritobin-update` was not modified. Keep further work isolated on `hash-helper-optimization` unless explicitly asked otherwise.
 
 ## Goal and user feedback

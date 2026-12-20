@@ -217,6 +217,14 @@ class WadReaderFastPathTests(unittest.TestCase):
                     self.assertEqual(chunk.subchunk_start, subchunk)
                     self.assertEqual(chunk.checksum, checksum if major >= 2 else 0)
 
+    def test_bulk_reader_rejects_truncated_chunk_table(self):
+        raw = bytearray(b"RW\x01\x00")
+        raw.extend(struct.pack("<HH", 0, 24))
+        raw.extend(struct.pack("<I", 1))
+
+        with self.assertRaisesRegex(ValueError, "Truncated WAD chunk table"):
+            WAD().read(bytes(raw), raw=True)
+
     def test_common_path_extensions_use_fast_suffix_lookup(self):
         cases = {
             "assets/test/file.bin": "bin",

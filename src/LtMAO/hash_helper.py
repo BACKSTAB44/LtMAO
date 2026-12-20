@@ -2,12 +2,15 @@
 # sync worker so importing hash_helper never delays the GUI.
 import os, os.path, json, traceback, threading, sys
 from collections import deque
-from time import perf_counter
+from time import perf_counter, time
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import lepath, pyRitoFile, setting
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
+
+# Hash tables rarely change; avoid six network requests on every GUI launch.
+CDTB_SYNC_INTERVAL_SECONDS = 6 * 60 * 60
 
 # Keep pre-GUI hash messages in memory rather than creating a startup log file.
 _STARTUP_LOG_LOCK = threading.Lock()
@@ -149,10 +152,15 @@ class CDTBHashes:
         return to_human(total_size)
 
     etag_path = f'{local_dir}/etag.json'
+    sync_marker_path = f'{local_dir}/.sync-complete'
     ETAG = {}
+    _sync_lock = threading.Lock()
 
     @staticmethod
     def sync_hashes(*filenames):
+        sync_success = {}
+        sync_success_lock = threading.Lock()
+
         def sync_hash(filename):
             sync_started = perf_counter()
             import_elapsed = 0.0
@@ -182,6 +190,8 @@ class CDTBHashes:
                 ) as response:
                     response_status = response.status_code
                     if response.status_code == 304 and local_exists:
+                        with sync_success_lock:
+                            sync_success[filename] = True
                         request_elapsed = perf_counter() - request_started
                         _startup_log(
                             f'hash_helper: Finish: Sync hash (unchanged): {local_file} '
@@ -233,6 +243,8 @@ class CDTBHashes:
                     if etag_remote is not None:
                         CDTBHashes.ETAG[filename] = etag_remote
 
+                with sync_success_lock:
+                    sync_success[filename] = True
                 request_elapsed = perf_counter() - request_started
                 _startup_log(
                     f'hash_helper: Finish: Sync hash: {local_file} '
@@ -241,6 +253,8 @@ class CDTBHashes:
                     f'total {perf_counter() - sync_started:.2f}s)'
                 )
             except Exception as e:
+                with sync_success_lock:
+                    sync_success[filename] = False
                 _startup_log(
                     f'hash_helper: Error: Sync hash: {filename}: {e} '
                     f'(after {perf_counter() - sync_started:.2f}s)'
@@ -259,23 +273,65 @@ class CDTBHashes:
         for thread in threads:
             thread.join()
         _startup_log('hash_helper: Finish: Sync all hashes.')
+        return all(sync_success.get(filename, False) for filename in filenames)
 
     @staticmethod
-    def sync_all():
-        sync_started = perf_counter()
-        # read etags
-        CDTBHashes.ETAG = {}
-        if os.path.exists(CDTBHashes.etag_path):
-            with open(CDTBHashes.etag_path, 'r', encoding='utf-8') as f:
-                CDTBHashes.ETAG = json.load(f)
-        CDTBHashes.sync_hashes(*ALL_HASHES)
-        # write etags
-        with open(CDTBHashes.etag_path, 'w+', encoding='utf-8') as f:
-            json.dump(CDTBHashes.ETAG, f, indent=4, ensure_ascii=False)
-        _startup_log(
-            f'hash_helper: Finish: Sync all hashes: '
-            f'{perf_counter() - sync_started:.2f}s'
-        )
+    def sync_all(force=False):
+        with CDTBHashes._sync_lock:
+            sync_started = perf_counter()
+
+            # A successful sync is cached for six hours. The GUI already loads
+            # the local hash tables immediately, so repeating six remote checks
+            # on every relaunch only delays the completion log without helping
+            # the current session. Missing local tables always force a refresh.
+            local_files_exist = all(
+                os.path.isfile(CDTBHashes.local_file(filename))
+                for filename in ALL_HASHES
+            )
+            try:
+                marker_mtime = os.path.getmtime(CDTBHashes.sync_marker_path)
+            except OSError:
+                marker_mtime = 0
+
+            if (
+                not force
+                and local_files_exist
+                and marker_mtime
+                and time() - marker_mtime < CDTB_SYNC_INTERVAL_SECONDS
+            ):
+                age = max(0, int(time() - marker_mtime))
+                _startup_log(
+                    f'hash_helper: Finish: Sync all hashes (local cache, '
+                    f'{age // 3600}h {(age % 3600) // 60}m old): '
+                    f'{perf_counter() - sync_started:.2f}s'
+                )
+                return True
+
+            # read etags
+            CDTBHashes.ETAG = {}
+            if os.path.exists(CDTBHashes.etag_path):
+                with open(CDTBHashes.etag_path, 'r', encoding='utf-8') as f:
+                    CDTBHashes.ETAG = json.load(f)
+
+            sync_succeeded = CDTBHashes.sync_hashes(*ALL_HASHES)
+
+            # write etags regardless of partial failures, preserving any
+            # validators learned from successful requests.
+            with open(CDTBHashes.etag_path, 'w+', encoding='utf-8') as f:
+                json.dump(CDTBHashes.ETAG, f, indent=4, ensure_ascii=False)
+
+            if sync_succeeded:
+                os.makedirs(os.path.dirname(CDTBHashes.sync_marker_path), exist_ok=True)
+                temporary_marker = CDTBHashes.sync_marker_path + '.tmp'
+                with open(temporary_marker, 'w', encoding='ascii') as marker:
+                    marker.write(str(time()))
+                os.replace(temporary_marker, CDTBHashes.sync_marker_path)
+
+            _startup_log(
+                f'hash_helper: Finish: Sync all hashes: '
+                f'{perf_counter() - sync_started:.2f}s'
+            )
+            return sync_succeeded
 
 
 class ExtractedHashes:
@@ -1181,6 +1237,7 @@ def init():
         return value if os.path.isabs(value) else os.path.abspath(os.path.join(ROOT_DIR, value))
     CDTBHashes.local_dir = resolve_path(setting.get('CDTBHashes.local_dir', CDTBHashes.local_dir))
     CDTBHashes.etag_path = lepath.join(CDTBHashes.local_dir, 'etag.json')
+    CDTBHashes.sync_marker_path = lepath.join(CDTBHashes.local_dir, '.sync-complete')
     ExtractedHashes.local_dir = resolve_path(setting.get('ExtractedHashes.local_dir', ExtractedHashes.local_dir))
     CustomHashes.local_dir = resolve_path(setting.get('CustomHashes.local_dir', CustomHashes.local_dir))
     # ensure folder

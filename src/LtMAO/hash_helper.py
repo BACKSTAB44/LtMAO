@@ -2,7 +2,7 @@
 # sync worker so importing hash_helper never delays the GUI.
 import os, os.path, json, traceback, threading, sys
 from collections import deque
-from time import perf_counter, time
+from time import time
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import lepath, pyRitoFile, setting
 
@@ -162,14 +162,8 @@ class CDTBHashes:
         sync_success_lock = threading.Lock()
 
         def sync_hash(filename):
-            sync_started = perf_counter()
-            import_elapsed = 0.0
-            request_elapsed = 0.0
-            response_status = 'error'
             try:
-                import_started = perf_counter()
                 import requests
-                import_elapsed = perf_counter() - import_started
                 local_file = CDTBHashes.local_file(filename)
                 remote_file = CDTBHashes.remote_file(filename)
                 etag_local = CDTBHashes.ETAG.get(filename)
@@ -181,23 +175,17 @@ class CDTBHashes:
                 if etag_local and local_exists:
                     headers['If-None-Match'] = etag_local
 
-                request_started = perf_counter()
                 with requests.get(
                     remote_file,
                     headers=headers,
                     stream=True,
                     timeout=(10, 60),
                 ) as response:
-                    response_status = response.status_code
                     if response.status_code == 304 and local_exists:
                         with sync_success_lock:
                             sync_success[filename] = True
-                        request_elapsed = perf_counter() - request_started
                         _startup_log(
-                            f'hash_helper: Finish: Sync hash (unchanged): {local_file} '
-                            f'(HTTP 304, import {import_elapsed:.2f}s, '
-                            f'request {request_elapsed:.2f}s, '
-                            f'total {perf_counter() - sync_started:.2f}s)'
+                            f'hash_helper: Finish: Sync hash (unchanged): {local_file}'
                         )
                         return
 
@@ -245,19 +233,12 @@ class CDTBHashes:
 
                 with sync_success_lock:
                     sync_success[filename] = True
-                request_elapsed = perf_counter() - request_started
-                _startup_log(
-                    f'hash_helper: Finish: Sync hash: {local_file} '
-                    f'(HTTP {response_status}, import {import_elapsed:.2f}s, '
-                    f'request {request_elapsed:.2f}s, '
-                    f'total {perf_counter() - sync_started:.2f}s)'
-                )
+                _startup_log(f'hash_helper: Finish: Sync hash: {local_file}')
             except Exception as e:
                 with sync_success_lock:
                     sync_success[filename] = False
                 _startup_log(
-                    f'hash_helper: Error: Sync hash: {filename}: {e} '
-                    f'(after {perf_counter() - sync_started:.2f}s)'
+                    f'hash_helper: Error: Sync hash: {filename}: {e}'
                 )
                 _startup_log(traceback.format_exc())
             
@@ -272,14 +253,11 @@ class CDTBHashes:
             thread.start()
         for thread in threads:
             thread.join()
-        _startup_log('hash_helper: Finish: Sync all hashes.')
         return all(sync_success.get(filename, False) for filename in filenames)
 
     @staticmethod
     def sync_all(force=False):
         with CDTBHashes._sync_lock:
-            sync_started = perf_counter()
-
             # A successful sync is cached for six hours. The GUI already loads
             # the local hash tables immediately, so repeating six remote checks
             # on every relaunch only delays the completion log without helping
@@ -302,8 +280,7 @@ class CDTBHashes:
                 age = max(0, int(time() - marker_mtime))
                 _startup_log(
                     f'hash_helper: Finish: Sync all hashes (local cache, '
-                    f'{age // 3600}h {(age % 3600) // 60}m old): '
-                    f'{perf_counter() - sync_started:.2f}s'
+                    f'{age // 3600}h {(age % 3600) // 60}m old).'
                 )
                 return True
 
@@ -327,10 +304,7 @@ class CDTBHashes:
                     marker.write(str(time()))
                 os.replace(temporary_marker, CDTBHashes.sync_marker_path)
 
-            _startup_log(
-                f'hash_helper: Finish: Sync all hashes: '
-                f'{perf_counter() - sync_started:.2f}s'
-            )
+            _startup_log('hash_helper: Finish: Sync all hashes.')
             return sync_succeeded
 
 
@@ -359,16 +333,6 @@ class ExtractedHashes:
     
     @staticmethod
     def extract(*file_paths):
-        extract_started = perf_counter()
-        wad_elapsed = 0.0
-        direct_elapsed = 0.0
-        persistence_elapsed = 0.0
-        wad_index_elapsed = 0.0
-        wad_unhash_elapsed = 0.0
-        wad_filter_elapsed = 0.0
-        wad_sniff_elapsed = 0.0
-        wad_payload_elapsed = 0.0
-        wad_parse_elapsed = 0.0
         wad_unknown_count = 0
         wad_asset_count = 0
         wad_bin_count = 0
@@ -698,23 +662,16 @@ class ExtractedHashes:
 
         def extract_wad(path):
             nonlocal wad_candidate_count, wad_duplicate_count
-            nonlocal wad_index_elapsed, wad_unhash_elapsed, wad_filter_elapsed
-            nonlocal wad_sniff_elapsed, wad_payload_elapsed, wad_parse_elapsed
             nonlocal wad_unknown_count, wad_asset_count, wad_bin_count
             nonlocal wad_skn_count, wad_skl_count, wad_decompressed_bytes
 
-            stage_started = perf_counter()
             wad = pyRitoFile.wad.WAD().read(path)
-            wad_index_elapsed += perf_counter() - stage_started
 
             # Use known WAD paths to avoid decompressing already identified
             # non-BIN assets (textures, audio, meshes, etc.). Unknown hashes
             # still need a lightweight content sniff to identify BIN/SKN/SKL.
-            stage_started = perf_counter()
             wad.un_hash(Storage.hashtables)
-            wad_unhash_elapsed += perf_counter() - stage_started
 
-            stage_started = perf_counter()
             candidates = [
                 chunk for chunk in wad.chunks
                 if (
@@ -725,7 +682,6 @@ class ExtractedHashes:
                     )
                 )
             ]
-            wad_filter_elapsed += perf_counter() - stage_started
             wad_candidate_count += len(candidates)
             if not candidates:
                 return
@@ -751,9 +707,6 @@ class ExtractedHashes:
                 # so the summary can distinguish file I/O/decompression from BIN parsing.
                 target = new_tables()
                 stats = {
-                    'sniff': 0.0,
-                    'payload': 0.0,
-                    'parse': 0.0,
                     'unknown': 0,
                     'assets': 0,
                     'bin': 0,
@@ -765,9 +718,7 @@ class ExtractedHashes:
                     try:
                         if chunk.extension is None:
                             stats['unknown'] += 1
-                            sniff_started = perf_counter()
                             prefix = chunk.read_prefix(stream, size=8)
-                            stats['sniff'] += perf_counter() - sniff_started
                             extension = pyRitoFile.wad.WADExtensioner.guess_asset_extension(prefix)
                             if extension not in ('bin', 'skn', 'skl'):
                                 continue
@@ -776,13 +727,10 @@ class ExtractedHashes:
                         if chunk.extension not in ('bin', 'skn', 'skl'):
                             continue
 
-                        payload_started = perf_counter()
                         chunk.read_data(stream)
-                        stats['payload'] += perf_counter() - payload_started
                         stats['bytes'] += chunk.decompressed_size or 0
                         stats['assets'] += 1
 
-                        parse_started = perf_counter()
                         if chunk.extension == 'bin':
                             stats['bin'] += 1
                             extract_bin(chunk.data, raw=True, target=target)
@@ -792,7 +740,6 @@ class ExtractedHashes:
                         elif chunk.extension == 'skl':
                             stats['skl'] += 1
                             extract_skl(chunk.data, raw=True, target=target)
-                        stats['parse'] += perf_counter() - parse_started
                     except Exception:
                         # Continue with other assets if one chunk is unsupported.
                         pass
@@ -801,15 +748,11 @@ class ExtractedHashes:
                 return target, stats
 
             def merge_batch(result):
-                nonlocal wad_sniff_elapsed, wad_payload_elapsed, wad_parse_elapsed
                 nonlocal wad_unknown_count, wad_asset_count, wad_bin_count
                 nonlocal wad_skn_count, wad_skl_count, wad_decompressed_bytes
                 extracted, stats = result
                 for filename, entries in extracted.items():
                     hashtables[filename].update(entries)
-                wad_sniff_elapsed += stats['sniff']
-                wad_payload_elapsed += stats['payload']
-                wad_parse_elapsed += stats['parse']
                 wad_unknown_count += stats['unknown']
                 wad_asset_count += stats['assets']
                 wad_bin_count += stats['bin']
@@ -872,11 +815,7 @@ class ExtractedHashes:
             CustomHashes.read_wad_hashes()
         for wad_path in wad_paths:
             wad_count += 1
-            wad_started = perf_counter()
             extract_wad(wad_path)
-            wad_elapsed += perf_counter() - wad_started
-
-        direct_started = perf_counter()
 
         def process_direct_batch(batch):
             target = new_tables()
@@ -925,11 +864,8 @@ class ExtractedHashes:
                             pending.add(pool.submit(process_direct_batch, next(batch_iterator)))
                         except StopIteration:
                             pass
-        direct_elapsed = perf_counter() - direct_started
-
         # Persist only newly discovered mappings. Keep older unique extracted
         # mappings, but do not duplicate anything already supplied by CDTB/custom.
-        persistence_started = perf_counter()
         for filename, hashtable in hashtables.items():
             local_file = ExtractedHashes.local_file(filename)
             existing_extracted = CustomHashes._read_table(local_file, filename)
@@ -960,23 +896,15 @@ class ExtractedHashes:
 
             Storage._loaded_signatures.pop(filename, None)
 
-        persistence_elapsed = perf_counter() - persistence_started
-        total_elapsed = perf_counter() - extract_started
         print(
             f'hash_helper: Finish: Extract: {len(file_paths)} input(s), '
             f'{wad_count} WAD(s), {wad_candidate_count} candidate WAD chunks, '
             f'{wad_duplicate_count} duplicate payloads skipped, '
             f'{len(direct_assets)} direct assets, '
             f'{raw_scan_fallback_count} BIN recovery scans; '
-            f'WAD {wad_elapsed:.2f}s '
-            f'(index {wad_index_elapsed:.2f}s, unhash {wad_unhash_elapsed:.2f}s, '
-            f'select {wad_filter_elapsed:.2f}s, worker sniff {wad_sniff_elapsed:.2f}s, '
-            f'read/decompress {wad_payload_elapsed:.2f}s, parse {wad_parse_elapsed:.2f}s; '
             f'{wad_asset_count} assets: {wad_bin_count} BIN, {wad_skn_count} SKN, '
             f'{wad_skl_count} SKL, {wad_unknown_count} unknown candidates, '
-            f'{wad_decompressed_bytes / (1024 * 1024):.1f} MiB); '
-            f'direct {direct_elapsed:.2f}s, save {persistence_elapsed:.2f}s, '
-            f'total {total_elapsed:.2f}s.'
+            f'{wad_decompressed_bytes / (1024 * 1024):.1f} MiB.'
         )
 
 class CustomHashes:

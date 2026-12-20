@@ -3,7 +3,7 @@ name: Full branch audit
 on:
   push:
     branches:
-      - hash-helper-optimization
+      - nxt
   pull_request:
     branches:
       - hash-helper-optimization
@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: full-branch-audit-hash-helper-optimization-fbx-worker
+  group: full-branch-audit-nxt-fbx-worker
   cancel-in-progress: true
 
 jobs:

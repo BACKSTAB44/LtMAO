@@ -854,7 +854,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
         max_button,
         close_button,
     ):
-        titlebar_button.setFixedSize(36, widget.height())
+        titlebar_button.setFixedSize(46, widget.height())
         button_font = titlebar_button.font()
         button_font.setPointSize(14)
         titlebar_button.setFont(button_font)

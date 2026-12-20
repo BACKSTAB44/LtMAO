@@ -703,8 +703,7 @@ class ExtractedHashes:
                     with streams_lock:
                         opened_streams.append(stream)
 
-                # One output map per batch. Timings are accumulated per worker
-                # so the summary can distinguish file I/O/decompression from BIN parsing.
+                # One output map per batch to reduce temporary allocations.
                 target = new_tables()
                 stats = {
                     'unknown': 0,

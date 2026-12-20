@@ -811,16 +811,20 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
         update_hashes_button.setEnabled(False)
 
         def check_and_sync():
-            try:
-                from .. import hash_helper
-                hash_helper.CDTBHashes.sync_all(
-                    force=True,
-                    report_up_to_date=True,
-                )
-            finally:
-                qtwidgets.hash_update_bridge.finished.emit()
+            from .. import hash_helper
+            hash_helper.CDTBHashes.sync_all(
+                force=True,
+                report_up_to_date=True,
+            )
 
-        helper.SafeThread.start('hash_helper_update_button', check_and_sync)
+        started = helper.SafeThread.start(
+            'hash_helper_update_button',
+            check_and_sync,
+            on_finished=qtwidgets.hash_update_bridge.finished.emit,
+        )
+        if not started:
+            # Another worker already owns the slot; leave the control usable.
+            update_hashes_button.setEnabled(True)
 
     update_hashes_button.clicked.connect(update_hashes_cmd)
 

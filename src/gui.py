@@ -32,7 +32,7 @@ def relaunch_with_bundled_runtime():
 
 
 def start_hash_sync():
-    """Start CDTB hash downloads before importing the Qt GUI."""
+    """Start CDTB hash downloads after the GUI is visible."""
     import threading
     import traceback
 
@@ -40,10 +40,8 @@ def start_hash_sync():
         try:
             from LtMAO import hash_helper
 
-            # The GUI and this worker start concurrently. Once this import
-            # returns, hash_helper is fully initialized and its public flush
-            # function is guaranteed to exist. If the GUI logger is not ready
-            # yet, the buffered messages remain queued for log.link_main_window.
+            # Import and refresh hash data off the GUI thread after the first
+            # screen is shown. At this point the main-window logger is connected.
             hash_helper.flush_startup_log()
             hash_helper.init()
             hash_helper.CDTBHashes.sync_all()

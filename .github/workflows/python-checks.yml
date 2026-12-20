@@ -68,11 +68,8 @@ jobs:
           cpy\python.exe -c "import pywin32_bootstrap, win32api,
           win32com.client; print('Bundled pywin32: PASS')"
 
-      - name: Diagnose bundled FBX SDK process shutdown
-        run: cpy\python.exe scripts\ci_probe_fbx_exit.py
-
-      - name: Test alternative Autodesk FBX CPython 3.13 binding
-        run: python scripts\ci_probe_fbx_candidate.py cpy\python.exe
+      - name: Test isolated bundled FBX worker and export/import round-trip
+        run: cpy\python.exe scripts\ci_test_fbx_worker.py
 
       - name: Run the complete test suite with bundled Python
         if: always()

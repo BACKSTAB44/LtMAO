@@ -71,6 +71,9 @@ jobs:
       - name: Diagnose bundled FBX SDK process shutdown
         run: cpy\python.exe scripts\ci_probe_fbx_exit.py
 
+      - name: Test alternative Autodesk FBX CPython 3.13 binding
+        run: python scripts\ci_probe_fbx_candidate.py cpy\python.exe
+
       - name: Run the complete test suite with bundled Python
         if: always()
         run: cpy\python.exe -m unittest discover -s tests -p "test_*.py" -v

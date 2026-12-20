@@ -32,20 +32,19 @@ def relaunch_with_bundled_runtime():
 
 
 def start_hash_sync():
-    """Start CDTB hash downloads after the GUI is visible."""
+    """Start CDTB hash downloads before importing the Qt GUI."""
     import threading
     import traceback
 
+    from LtMAO import setting, hash_helper
+
+    # Resolve user-configured hash paths before the worker starts.
+    setting.init()
+    hash_helper.init()
+
     def sync_hashes():
         try:
-            from LtMAO import hash_helper
-
-            # Import and refresh hash data off the GUI thread after the first
-            # screen is shown. At this point the main-window logger is connected.
-            hash_helper.flush_startup_log()
-            hash_helper.init()
             hash_helper.CDTBHashes.sync_all()
-            hash_helper.flush_startup_log()
         except Exception:
             log_file = os.path.join(ROOT_DIR, 'pref', 'hash_sync_error.log')
             try:
@@ -95,13 +94,12 @@ if __name__ == '__main__':
         if relaunch_with_bundled_runtime():
             raise SystemExit(0)
 
-        # Load the small settings file before Qt, but defer hash/parser imports
-        # and network refresh until the first GUI screen has been displayed.
-        from LtMAO import setting
-        setting.init()
+        # Begin downloading hash tables before importing PySide6 and building
+        # the GUI. The worker runs concurrently with the remaining startup.
+        start_hash_sync()
 
         from LtMAO import qtGUI
-        qtGUI.show(after_first_paint=start_hash_sync)
+        qtGUI.show()
     except SystemExit:
         raise
     except Exception as error:

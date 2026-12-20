@@ -1,18 +1,18 @@
-# LtMAO-ritobin-update
+# LtMAO-nxt
 
 # Installation
-1. Download: [LtMAO-ritobin-update.zip](https://github.com/BACKSTAB44/LtMAO/archive/refs/heads/ritobin-update.zip)
-2. Extract: `LtMAO-ritobin-update.zip`
+1. Download: [LtMAO-nxt.zip](https://github.com/BACKSTAB44/LtMAO/archive/refs/heads/nxt.zip)
+2. Extract: `LtMAO-nxt.zip`
 3. Run `start.bat`
 
 # Updates
-1. LtMAO always checks for latest version when you open the app. If there is a newer version, the app will display update message in title bar.
+1. LtMAO-nxt always checks for latest version when you open the app. If there is a newer version, the app will display update message in title bar.
 2. To fully update: re-download the whole app from github and extract it to same location.
-3. To lazily update LtMAO: press "Redownload LtMAO" button from setting page. This is not recommended but if it works, it works.
+3. To lazily update LtMAO-nxt: press "Redownload LtMAO-nxt" button from setting page. This is not recommended but if it works, it works.
 
 # Documentation
 ## Shortcut
-1. Launch shortcut: When running the app for first time, a `LtMAO.lnk` (shortcut file) will be created in same folder as `start.bat`.
+1. Launch shortcut: When running the app for first time, a `LtMAO-nxt.lnk` (shortcut file) will be created in same folder as `start.bat`.
 
 ![](https://i.imgur.com/5eIWMKJ.png)
 
@@ -35,7 +35,7 @@
     - game:
         - File path that starts with `assets/` or `data/` in BIN. If file type is `.dds`, extract 2x, 4x dds too.
 3. Custom Hashes:
-    - Custom Hashes are used by LtMAO functions such as ritobin and wad_tool.
+    - Custom Hashes are used by LtMAO-nxt functions such as ritobin and wad_tool.
     - Custom Hashes = CDTB Hashes + Extracted Hashes + User Manually Added Hashes
 
 `hash_helper` also has generate wad & bin hash tool. Those generated hashes can be added to Custom Hashes with buttons.
@@ -105,7 +105,7 @@ Convert audio files.
 ![](https://i.postimg.cc/6Q3cYhVH/screenshot-12.png)
 
 ## winLT
-Custom LtMAO explorer context menu.
+Custom LtMAO-nxt Explorer context menu.
 
 ![](https://i.imgur.com/f3XIP4M.png)
 

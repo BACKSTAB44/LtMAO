@@ -145,8 +145,14 @@ class UpdaterReleaseBoundaryTests(unittest.TestCase):
         self.assertFalse(release["full_snapshot_fallback"])
 
         branch_call, history_call = get_json.call_args_list
-        self.assertTrue(branch_call.args[0].endswith("/git/ref/heads/nxt"))
-        self.assertEqual(branch_call.kwargs["headers"]["Cache-Control"], "no-cache")
+        self.assertTrue(
+            branch_call.args[0].startswith(f"{updater.API}/git/ref/heads/nxt?")
+        )
+        self.assertIn("cache_bust=", branch_call.args[0])
+        self.assertEqual(
+            branch_call.kwargs["headers"]["Cache-Control"],
+            "no-cache, no-store, max-age=0",
+        )
         self.assertEqual(branch_call.kwargs["headers"]["Pragma"], "no-cache")
         self.assertEqual(history_call.args[1]["sha"], "immutable-branch-head")
         self.assertEqual(history_call.args[1]["path"], "version")

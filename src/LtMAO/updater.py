@@ -53,10 +53,17 @@ def check_for_update(local_version):
 
     # The branch name is mutable. Force HTTP caches to revalidate this one
     # reference lookup, then pin every subsequent request to its returned SHA.
+    # GitHub documents a 60-second cache window for some REST responses.
+    # A unique query string ensures the moving branch reference cannot reuse
+    # a cached response from the previous release check.
+    branch_ref_url = (
+        f"{API}/git/ref/heads/{quote(BRANCH, safe='')}"
+        f"?cache_bust={time.time_ns()}"
+    )
     branch_ref = _json(
-        f"{API}/git/ref/heads/{quote(BRANCH, safe='')}",
+        branch_ref_url,
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-store, max-age=0",
             "Pragma": "no-cache",
         },
     )

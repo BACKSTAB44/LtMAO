@@ -219,9 +219,10 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
     def test_modified_local_hash_table_is_downloaded_again(self):
         self.write_valid_cache()
         changed_filename = "hashes.game.txt"
-        Path(CDTBHashes.local_file(changed_filename)).write_text(
-            "manually modified local content\n", encoding="utf-8"
-        )
+        local_file = Path(CDTBHashes.local_file(changed_filename))
+        original_size = local_file.stat().st_size
+        local_file.write_text("edited data\n", encoding="utf-8")
+        self.assertEqual(local_file.stat().st_size, original_size)
 
         etags_seen_by_sync = {}
 

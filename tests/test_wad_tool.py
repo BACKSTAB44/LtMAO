@@ -168,7 +168,7 @@ class WadReaderFastPathTests(unittest.TestCase):
                 if major == 1:
                     raw.extend(struct.pack("<HH", 0, 24))
                 elif major == 2:
-                    raw.extend(b"\\x00" + bytes(83))
+                    raw.extend(b"\x00" + bytes(83))
                     raw.extend(struct.pack("<Q", 0))
                     raw.extend(struct.pack("<HH", 0, 32))
                 else:

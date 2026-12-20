@@ -1,6 +1,6 @@
 # requests costs ~0.5 s to import on Windows. It is imported lazily inside the
 # sync worker so importing hash_helper never delays the GUI.
-import os, os.path, json, hashlib, filecmp, traceback, threading, sys
+import os, os.path, json, hashlib, traceback, threading, sys
 from collections import deque
 from time import time
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
@@ -81,6 +81,24 @@ def _unique_wad_payloads(chunks):
         seen.add(identity)
         unique.append(chunk)
     return unique, duplicates
+
+
+def _files_equal(first_path, second_path, chunk_size=1024**2):
+    """Compare file contents without filecmp's process-wide stat cache."""
+    try:
+        if os.path.getsize(first_path) != os.path.getsize(second_path):
+            return False
+
+        with open(first_path, 'rb') as first, open(second_path, 'rb') as second:
+            while True:
+                first_chunk = first.read(chunk_size)
+                second_chunk = second.read(chunk_size)
+                if first_chunk != second_chunk:
+                    return False
+                if not first_chunk:
+                    return True
+    except OSError:
+        return False
 
 
 def _extract_worker_count(batch_count):
@@ -247,12 +265,9 @@ class CDTBHashes:
                                             f'{to_human(bytes_downloaded)}'
                                         )
                                         bytes_downloaded_log = 0
-                            try:
-                                same_content = local_exists and filecmp.cmp(
-                                    temp_file, local_file, shallow=False
-                                )
-                            except OSError:
-                                same_content = False
+                            same_content = (
+                                local_exists and _files_equal(temp_file, local_file)
+                            )
 
                             if same_content:
                                 os.remove(temp_file)
@@ -268,6 +283,10 @@ class CDTBHashes:
 
                     if etag_remote is not None:
                         CDTBHashes.ETAG[filename] = etag_remote
+                    else:
+                        # Do not keep sending a validator the server no longer
+                        # advertises; that can cause needless repeated downloads.
+                        CDTBHashes.ETAG.pop(filename, None)
 
                 with sync_success_lock:
                     sync_success[filename] = True
@@ -355,6 +374,16 @@ class CDTBHashes:
                 for filename in ALL_HASHES:
                     if previous_signatures.get(filename) != current_signatures.get(filename):
                         modified_tables.append(filename)
+            else:
+                # Older releases stored only a timestamp in .sync-complete and
+                # had no record of local table metadata. We cannot distinguish
+                # untouched files from edits made before this upgrade, so force
+                # one unconditional refresh of the six authoritative CDTB tables.
+                modified_tables = list(ALL_HASHES)
+                _startup_log(
+                    'hash_helper: Previous sync has no local table snapshot; '
+                    'refreshing CDTB tables once.'
+                )
 
             if (
                 not force

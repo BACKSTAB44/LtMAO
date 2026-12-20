@@ -226,15 +226,23 @@ class CDTBHashes:
                     stream=True,
                     timeout=(10, 60),
                 ) as response:
-                    if response.status_code == 304 and local_exists:
-                        with sync_success_lock:
-                            sync_success[filename] = True
-                        _startup_log(
-                            f'hash_helper: Finish: Sync hash (unchanged): {local_file}'
+                    if response.status_code == 304:
+                        if local_exists:
+                            with sync_success_lock:
+                                sync_success[filename] = True
+                            _startup_log(
+                                f'hash_helper: Finish: Sync hash (unchanged): {local_file}'
+                            )
+                            return
+                        raise RuntimeError(
+                            f'Received HTTP 304 without a local hash table: {filename}'
                         )
-                        return
 
                     response.raise_for_status()
+                    if response.status_code != 200:
+                        raise RuntimeError(
+                            f'Unexpected HTTP status {response.status_code} for {filename}'
+                        )
                     etag_remote = response.headers.get('ETag')
                     if etag_remote is None:
                         # Drop stale validators even if the body transfer fails;

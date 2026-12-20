@@ -58,22 +58,17 @@ class GuiStartupTests(unittest.TestCase):
             )
         )
 
-        settings_index = next(
-            index for index, statement in enumerate(main_guard.body)
-            if contains_call(statement, "setting.init")
+        settings_call = next(
+            child for child in ast.walk(main_guard)
+            if isinstance(child, ast.Call)
+            and dotted_name(child.func) == "setting.init"
         )
-        show_index = next(
-            index for index, statement in enumerate(main_guard.body)
-            if contains_call(statement, "qtGUI.show")
-        )
-        self.assertLess(settings_index, show_index)
-
         show_call = next(
-            child for statement in main_guard.body
-            for child in ast.walk(statement)
+            child for child in ast.walk(main_guard)
             if isinstance(child, ast.Call)
             and dotted_name(child.func) == "qtGUI.show"
         )
+        self.assertLess(settings_call.lineno, show_call.lineno)
         callbacks = {keyword.arg: keyword.value for keyword in show_call.keywords}
         self.assertIsInstance(callbacks.get("after_first_paint"), ast.Name)
         self.assertEqual(callbacks["after_first_paint"].id, "start_hash_sync")
@@ -99,7 +94,7 @@ class GuiStartupTests(unittest.TestCase):
             isinstance(node, ast.ImportFrom)
             and node.module == "LtMAO"
             and any(alias.name == "hash_helper" for alias in node.names)
-            for node in worker.body
+            for node in ast.walk(worker)
         ))
 
     def test_network_checks_wait_until_after_initial_render(self):

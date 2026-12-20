@@ -512,7 +512,7 @@ def build_main_window(window: QMainWindow):
     # visible frame already includes it. The online check runs independently.
     qtwidgets.local_version = read_local_version()
 
-    geometry = setting.get('qtGUI.geometry', [428, 214, 1280, 640])
+    geometry = setting.get('qtGUI.geometry', [0, 0, 1280, 640])
     window.setGeometry(*geometry)
     window.setWindowIcon(QIcon(qtwidgets.theme_paths['appicon']))
     window.setWindowFlags(Qt.Window|Qt.FramelessWindowHint|Qt.WindowMinMaxButtonsHint)

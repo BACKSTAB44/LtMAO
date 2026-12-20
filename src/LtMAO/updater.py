@@ -390,7 +390,7 @@ def prepare_update(release, install_root, progress_callback=None):
                     fallback = True
                 else:
                     changed, deleted = _file_plan(old, target)
-            except requests.RequestException as error:
+            except (requests.RequestException, GitHubRateLimitError) as error:
                 _progress(progress_callback, f"Git tree lookup failed; using full snapshot: {error}")
                 fallback = True
 

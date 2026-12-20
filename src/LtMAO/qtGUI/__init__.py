@@ -458,7 +458,7 @@ def after_window_shown(on_ready=None):
         try:
             updater_ref['module'].launch_update(stage_root)
         except Exception as launch_error:
-            updater.discard_stage(stage_root)
+            updater_ref['module'].discard_stage(stage_root)
             print(f'updater: Error: Could not launch update helper: {launch_error}')
             QMessageBox.warning(
                 qtwidgets.main_window,
@@ -469,7 +469,6 @@ def after_window_shown(on_ready=None):
             continue_normal_startup()
             return
 
-        print('updater: Staged update handed off to the Windows updater helper.')
         # The helper waits for this process to exit before touching any files.
         # Hash synchronization and normal startup continue in the new process.
         qtwidgets.app.quit()

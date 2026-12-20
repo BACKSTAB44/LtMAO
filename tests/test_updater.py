@@ -49,6 +49,19 @@ class UpdaterHttpTests(unittest.TestCase):
         )
         self.assertEqual(headers["Pragma"], "no-cache")
 
+    @patch("LtMAO.updater.requests.get")
+    def test_json_converts_github_rate_limit_403(self, get):
+        response = Mock()
+        response.status_code = 403
+        response.json.return_value = {"message": "API rate limit exceeded"}
+        response.raise_for_status.side_effect = updater.requests.HTTPError(
+            "403 Client Error"
+        )
+        get.return_value = response
+
+        with self.assertRaises(updater.GitHubRateLimitError):
+            updater._json("https://api.github.com/test")
+
 
 class UpdaterPathTests(unittest.TestCase):
     def test_pref_is_always_excluded(self):

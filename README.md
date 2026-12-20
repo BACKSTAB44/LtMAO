@@ -46,6 +46,20 @@ Edit MaskData's weights inside animation BINs.
 
 ![](https://i.postimg.cc/TPY7BxxJ/screenshot-2.png)
 
+## hapiBin
+Copy or repair selected BIN data between individual BINs or matching files in folders.
+
+Available operations:
+- Copy linked lists.
+- Copy VFX emitter and material colors.
+- Copy loadscreen and HUD icon paths.
+- Add VFX emitters from the source BIN.
+- Repair VFX shape properties and BirthTranslation in the source BIN.
+
+Folder mode also processes BIN chunks inside matching WAD files. Backups are enabled by default.
+
+![](https://i.postimg.cc/kgChF8hZ/screenshot-3.png)
+
 ## wad_tool
 Simple tool to unpack, pack WAD files.
 

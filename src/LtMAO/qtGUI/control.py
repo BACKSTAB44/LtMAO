@@ -98,6 +98,7 @@ def on_page_id_changed(event, page_id):
 all = [
     Control('📖\nhash_helper', 1, lambda widget: build_hash_helper(widget)),
     Control('🎬\nmask_viewer', 2, lambda widget: build_mask_viewer(widget)),
+    Control('🐱\nhapiBin', 3, lambda widget: build_hapiBin(widget)),
     Control('🍑\nbumpath', 5, lambda widget: build_bumpath(widget)),
     Control('📦\nwad_tool', 6, lambda widget: build_wad_tool(widget)),
     Control('🛠️\nsborf', 7, lambda widget: build_sborf(widget)),
@@ -542,6 +543,134 @@ def build_mask_viewer(widget: QWidget):
             elif path.endswith('.bin'):
                 anm_bin_line.setText(path)
     helper.link_dnd_cmd(widget, dnd_cmd)
+
+
+
+
+def build_hapiBin(widget: QWidget):
+    from .. import hapiBin
+
+    layout = QVBoxLayout()
+
+    # Help text and backup preference.
+    layout2 = QHBoxLayout()
+    label = QLabel("""
+💡 Target type (if needed) must match source type.
+    📝 BIN: run functions directly on the selected BIN.
+    📁 Folder: run functions on BINs inside WADs or subfolders.
+Hover over a function button to see its description.
+    """)
+    layout2.addWidget(label, stretch=99)
+
+    backup_checkbox = QCheckBox('💿 Backup file')
+    backup_checkbox.setChecked(setting.get('hapiBin.backup', True))
+
+    def backup_cmd():
+        setting.set('hapiBin.backup', backup_checkbox.isChecked())
+        setting.save()
+
+    backup_checkbox.clicked.connect(backup_cmd)
+    layout2.addWidget(backup_checkbox, stretch=1)
+    layout.addLayout(layout2)
+
+    # Source and target selectors.
+    def browse_cmd(line, browse_type):
+        dialog = QFileDialog()
+        final_path = ''
+        if browse_type == 'BIN':
+            filepath = dialog.getOpenFileName(
+                widget,
+                'Select BIN',
+                setting.get('qtGUI.default_folder', ''),
+                'BIN Files (*.bin)',
+            )[0]
+            if filepath:
+                final_path = filepath
+        else:
+            dirpath = dialog.getExistingDirectory(
+                widget,
+                'Select Folder',
+                setting.get('qtGUI.default_folder', ''),
+            )
+            if dirpath:
+                final_path = dirpath
+
+        if final_path:
+            line.setText(final_path)
+
+    src_line = QLineEdit()
+    src_line.setPlaceholderText('Source BIN or Folder')
+    layout.addWidget(src_line)
+
+    layout2 = QHBoxLayout()
+    layout2.addStretch()
+    for browse_type in ('BIN', 'Folder'):
+        button = QToolButton()
+        button.setText(f'🏹 Browse Source {browse_type}')
+        button.clicked.connect(
+            lambda checked=False, line=src_line, kind=browse_type:
+                browse_cmd(line, kind)
+        )
+        layout2.addWidget(button)
+    layout.addLayout(layout2)
+
+    dst_line = QLineEdit()
+    dst_line.setPlaceholderText('Target BIN or Folder (when required)')
+    layout.addWidget(dst_line)
+
+    layout2 = QHBoxLayout()
+    layout2.addStretch()
+    for browse_type in ('BIN', 'Folder'):
+        button = QToolButton()
+        button.setText(f'🎯 Browse Target {browse_type}')
+        button.clicked.connect(
+            lambda checked=False, line=dst_line, kind=browse_type:
+                browse_cmd(line, kind)
+        )
+        layout2.addWidget(button)
+    layout.addLayout(layout2)
+
+    def run_hp_command(hp_command, require_dst):
+        def run_hp_thread():
+            hapiBin.Helper.run_command(
+                src=src_line.text(),
+                dst=dst_line.text(),
+                hp_command=hp_command,
+                require_dst=require_dst,
+                backup=setting.get('hapiBin.backup', True),
+            )
+
+        helper.SafeThread.start('hapiBin', run_hp_thread)
+
+    # Put the operation buttons inside a proper scroll-area content widget.
+    scrollarea = QScrollArea()
+    scrollarea.setWidgetResizable(True)
+    button_widget = QWidget()
+    button_grid = QGridLayout(button_widget)
+
+    row_index = 0
+    col_index = 0
+    for name, description, hp_command, require_dst in hapiBin.Helper.qt_datas:
+        button = QToolButton()
+        button.setText(name)
+        button.setToolTip(description)
+        button.clicked.connect(
+            lambda checked=False, command=hp_command, needs_target=require_dst:
+                run_hp_command(command, needs_target)
+        )
+        button_grid.addWidget(button, row_index, col_index)
+        col_index += 1
+        if col_index == 2:
+            col_index = 0
+            row_index += 1
+
+    button_grid.setColumnStretch(0, 1)
+    button_grid.setColumnStretch(1, 1)
+    button_grid.setRowStretch(row_index + 1, 1)
+    scrollarea.setWidget(button_widget)
+    layout.addWidget(scrollarea, stretch=999)
+
+    widget.setLayout(layout)
 
 
 def build_bumpath(widget: QWidget):

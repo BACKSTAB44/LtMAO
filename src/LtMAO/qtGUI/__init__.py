@@ -7,7 +7,6 @@ from PySide6.QtCore import (
     Slot,
 )
 from PySide6.QtGui import (
-    QPainter,
     QFont,
     QPixmap,
     QImage,
@@ -38,46 +37,11 @@ from PySide6.QtWidgets import (
 from . import helper, log
 
 # The control module imports every tool page's widget classes. Load it only
-# after QApplication exists and the splash has been painted.
+# after QApplication exists and main-window construction has started.
 from .. import setting
 import os.path
 
 qtwidgets = helper.Keeper()
-
-
-class FastSplash(QWidget):
-    """Minimal stand-in for QSplashScreen.
-
-    The first QSplashScreen.show() call blocks for a constant ~1.0 s (measured
-    on Windows and Linux with a bare PySide6 script, independent of fonts and
-    of any LtMAO code), while a plain top-level QWidget with the same window
-    flags shows in a few milliseconds. This keeps QSplashScreen's behaviour:
-    a frameless always-on-top window sized to its pixmap and centred on screen.
-    """
-
-    def __init__(self):
-        super().__init__(
-            None,
-            Qt.WindowType.SplashScreen
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint,
-        )
-        self._pixmap = QPixmap()
-
-    def setPixmap(self, pixmap):
-        self._pixmap = pixmap
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, pixmap.hasAlpha())
-        self.setFixedSize(pixmap.deviceIndependentSize().toSize())
-
-    def showEvent(self, event):
-        screen = self.screen()
-        if screen is not None:
-            self.move(screen.availableGeometry().center() - self.rect().center())
-        super().showEvent(event)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.drawPixmap(0, 0, self._pixmap)
 
 
 class ChangelogBridge(QObject):
@@ -127,13 +91,9 @@ class HashUpdateBridge(QObject):
         self.button.setEnabled(True)
 
 # main
-def show(on_splash=None, on_shown=None):
-    """Build and run the GUI.
-
-    on_splash runs once the splash is painted (before the heavy imports);
-    on_shown runs after the main window is visible.
-    """
-    build_app(on_splash, on_shown)
+def show(on_shown=None):
+    """Build and run the GUI, invoking on_shown after the main window appears."""
+    build_app(on_shown)
 
 # utils
 def read_background_rgba(path):
@@ -209,8 +169,7 @@ def init_theme():
     theme_dir = './res/themes/raora'
     app_icon = f'{theme_dir}/appicon.ico'
     theme_paths = {
-        # One multi-purpose icon is used for both the splash and Windows icons.
-        'splash': app_icon,
+        # Shared by the main window, taskbar, tray icon, and launch shortcut.
         'background': f'{theme_dir}/background.webp',
         'titlebaricon': f'{theme_dir}/titlebaricon.png',
         'appicon': app_icon
@@ -436,7 +395,7 @@ def sync_changelog():
     print('qtGUI: Finish: Sync changelog.')
 
 # events
-def before_splash():
+def prepare_theme():
     set_font()
     qtwidgets.theme_paths = init_theme()
     
@@ -484,33 +443,24 @@ def after_window_shown():
 
 
 # builds
-def build_app(on_splash=None, on_shown=None):
-    # Create the lightweight Qt shell first; do not import tool controls yet.
+def build_app(on_shown=None):
+    # Create the Qt application and schedule imports/layout work after the
+    # event loop starts. No splash window or splash image is created.
     qtwidgets.app = app = QApplication([])
     qtwidgets.changelog_text = ''
     qtwidgets.changelog_bridge = ChangelogBridge()
     qtwidgets.version_bridge = VersionBridge()
     setup_application_style(app)
-    before_splash()
-
-    qtwidgets.splash = splash = FastSplash()
-    build_splash_screen(splash)
-    splash.show()
-    splash.activateWindow()
-    # Force the splash paint before the queued main-window construction starts.
-    splash.repaint()
+    prepare_theme()
 
     def create_main_window():
         try:
-            if on_splash is not None:
-                on_splash()
             before_main_window()
 
             qtwidgets.main_window = window = QMainWindow()
             build_main_window(window)
             after_main_window()
 
-            splash.close()
             window.show()
             window.activateWindow()
             after_window_shown()
@@ -527,32 +477,17 @@ def build_app(on_splash=None, on_shown=None):
             except OSError:
                 pass
 
-            qtwidgets.splash_label.setText(
-                'LtMAO failed to start. See pref/startup_error.log.'
-            )
             QMessageBox.critical(
-                splash,
+                getattr(qtwidgets, 'main_window', None),
                 'LtMAO startup error',
-                f'{error}\n\nFull details: pref/startup_error.log',
+                f'{error}\\n\\nFull details: pref/startup_error.log',
             )
             app.quit()
 
-    # app.exec() begins processing events before this callback performs the
-    # heavier control import and constructs the main window.
+    # Let Qt enter its event loop before importing the controls and building
+    # the window, preserving deferred-construction behavior.
     QTimer.singleShot(0, create_main_window)
     app.exec()
-
-def build_splash_screen(splash: FastSplash):
-    pixmap = QPixmap(qtwidgets.theme_paths['splash']).scaled(400, 400, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-    splash.setPixmap(pixmap)
-    layout = QVBoxLayout()
-    label = QLabel()
-    qtwidgets.splash_label = label
-    label.setStyleSheet('background-color: rgba(0, 0, 0, 127); color: rgba(255, 255, 255, 255);')
-    layout.addWidget(label, stretch=1, alignment=Qt.AlignmentFlag.AlignBottom)
-    splash.setLayout(layout)
-    log.link_splash(label)
-    print('qtGUI: Finish: Build splash screen.')
 
 def build_main_window(window: QMainWindow):
     # Read the local version before constructing the title bar, so the first
@@ -567,7 +502,7 @@ def build_main_window(window: QMainWindow):
     window.setContentsMargins(0, 0, 0, 0)
     window.setStyleSheet(qtwidgets.window_stylesheet)
     # Decode and attach the current theme background before showing the
-    # window. The splash remains visible throughout this short operation.
+    # window, avoiding an empty background frame.
     background_pixmap = load_theme_pixmap(qtwidgets.theme_paths['background'])
     background_widget = QLabel()
     background_widget.setObjectName('backgroundWidget')

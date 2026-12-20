@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
     QStatusBar,
     QToolButton, 
     QSystemTrayIcon,
-    QScrollArea,
     QSizePolicy,
     QMessageBox,
 )
@@ -925,32 +924,14 @@ def build_midcontent(widget: QWidget, layout: QBoxLayout):
         c.widget = control_button
         control_button.clicked.connect(lambda event, page_id=c.page_id: control.on_page_id_changed(event, page_id))
         control_layout.addWidget(control_button, stretch=1)
-        # Isolate each tool page's minimum-size hints so page contents
-        # cannot resize the top-level window when switched into view.
+        # Keep tool pages directly in the expanding main layout.
+        # This lets each page's fields share the available window space,
+        # matching the original LtMAO layout without page-level scrollbars.
         content_widget = QWidget()
-        content_widget.setMinimumWidth(0)
-        content_widget.setSizePolicy(
-            QSizePolicy.Policy.Ignored,
-            QSizePolicy.Policy.Expanding,
-        )
-        scroll_area = QScrollArea()
-        scroll_area.setWidgetResizable(True)
-        scroll_area.setMinimumWidth(0)
-        scroll_area.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Expanding,
-        )
-        scroll_area.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-        scroll_area.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        scroll_area.setWidget(content_widget)
-        scroll_area.setVisible(False)
+        content_widget.setVisible(False)
         c.content = content_widget
-        c.container = scroll_area
-        layout.addWidget(scroll_area, stretch=99)
+        c.container = None
+        layout.addWidget(content_widget, stretch=99)
     control_layout.addStretch()
 
     print('qtGUI: Finish: Build mid content.')

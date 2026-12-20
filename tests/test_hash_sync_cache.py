@@ -72,6 +72,35 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
             self.assertTrue(CDTBHashes.sync_all())
             sync_hashes.assert_not_called()
 
+    def test_legacy_sync_marker_without_table_snapshot_forces_one_refresh(self):
+        # Previous releases stored only a timestamp, so there is no way to
+        # know whether one of the local tables was edited before this upgrade.
+        legacy_etags = {
+            filename: f'"legacy-{filename}"'
+            for filename in ALL_HASHES
+        }
+        Path(CDTBHashes.etag_path).write_text(
+            json.dumps(legacy_etags), encoding="utf-8"
+        )
+        Path(CDTBHashes.sync_marker_path).write_text(
+            str(time.time()), encoding="ascii"
+        )
+
+        etags_seen_by_sync = []
+
+        def sync_hashes(*filenames, changed_files=None):
+            etags_seen_by_sync.append(dict(CDTBHashes.ETAG))
+            return True
+
+        with patch.object(
+            CDTBHashes, "sync_hashes", side_effect=sync_hashes
+        ) as sync_mock:
+            self.assertTrue(CDTBHashes.sync_all())
+            self.assert_sync_called(sync_mock)
+
+        self.assertEqual(etags_seen_by_sync, [{}])
+        self.assertTrue(os.path.isfile(CDTBHashes.sync_marker_path))
+
     def test_manual_etag_rename_invalidates_recent_cache(self):
         self.write_valid_cache()
         etags = json.loads(Path(CDTBHashes.etag_path).read_text(encoding="utf-8"))
@@ -212,6 +241,36 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
 
         self.assertEqual(changed_files, [filename])
         self.assertEqual(local_file.read_bytes(), downloaded_bytes)
+
+    def test_server_without_etag_drops_old_validator(self):
+        filename = ALL_HASHES[0]
+        downloaded_bytes = b"fresh table without an ETag\n"
+        CDTBHashes.ETAG[filename] = '"stale-validator"'
+
+        class FakeResponse:
+            status_code = 200
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def raise_for_status(self):
+                return None
+
+            def iter_content(self, chunk_size):
+                yield downloaded_bytes
+
+        with patch("requests.get", return_value=FakeResponse()):
+            self.assertTrue(CDTBHashes.sync_hashes(filename))
+
+        self.assertNotIn(filename, CDTBHashes.ETAG)
+        self.assertEqual(
+            Path(CDTBHashes.local_file(filename)).read_bytes(),
+            downloaded_bytes,
+        )
 
     def test_force_refresh_bypasses_recent_sync_cache(self):
         self.write_valid_cache()

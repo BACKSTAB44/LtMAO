@@ -157,6 +157,11 @@ def build_hash_helper(widget: QWidget):
                 if abspath in (abspath_extracted, abspath_custom):
                     raise Exception(f'hash_helper: Error: Set hash path: {abspath} is already selected as another hash path. All hash paths must be different.')
                 hash_helper.CDTBHashes.local_dir = abspath
+                hash_helper.CDTBHashes.etag_path = lepath.join(abspath, 'etag.json')
+                hash_helper.CDTBHashes.sync_marker_path = lepath.join(
+                    abspath, '.sync-complete'
+                )
+                hash_helper.CDTBHashes.ETAG = {}
                 setting.set('CDTBHashes.local_dir', abspath)
             elif hash_id == 1:
                 if abspath in (abspath_cdtb, abspath_custom):

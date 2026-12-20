@@ -31,20 +31,6 @@ def relaunch_with_bundled_runtime():
     return True
 
 
-def warm_requests_in_background():
-    """Import requests (~0.5 s on Windows) in a thread, overlapping Qt startup,
-    so the hash sync can reach the network as soon as the window is visible."""
-    import threading
-
-    def warm():
-        try:
-            import requests  # noqa: F401
-        except Exception:
-            pass
-
-    threading.Thread(target=warm, name='warm_requests', daemon=True).start()
-
-
 def start_hash_sync():
     """Start CDTB hash downloads in the background (after the window is shown)."""
     import threading
@@ -109,8 +95,6 @@ if __name__ == '__main__':
         # after the main window appears.
         from LtMAO import setting
         setting.init()  # cheap (JSON); the theme and window geometry need it
-
-        warm_requests_in_background()
 
         from LtMAO import qtGUI
         qtGUI.show(on_shown=start_hash_sync)

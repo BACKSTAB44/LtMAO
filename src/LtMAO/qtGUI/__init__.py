@@ -75,8 +75,8 @@ class VersionBridge(QObject):
             label.setText(title)
 
 # main
-def show(after_first_paint=None):
-    build_app(after_first_paint)
+def show():
+    build_app()
 
 # utils
 def read_background_rgba(path):
@@ -386,7 +386,7 @@ def after_main_window():
     # The log page is created eagerly so logging works from the first frame.
     log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
 
-def after_window_shown(after_first_paint=None):
+def after_window_shown():
     # Build the selected tool page after the first main-window paint.
     def build_initial_page():
         control.on_page_id_changed(
@@ -396,17 +396,9 @@ def after_window_shown(after_first_paint=None):
 
     QTimer.singleShot(0, build_initial_page)
 
-    # Hash/parser imports and downloads are intentionally kept off the critical
-    # startup path. Let the initial page render before starting that worker.
-    if callable(after_first_paint):
-        QTimer.singleShot(1500, after_first_paint)
-
-    # These network checks are useful but are not required to display the GUI.
-    def start_network_tasks():
-        helper.SafeThread.start('check_version', check_version)
-        helper.SafeThread.start('sync_changelog', sync_changelog)
-
-    QTimer.singleShot(3000, start_network_tasks)
+    # Run the standard startup checks once the main window is visible.
+    helper.SafeThread.start('check_version', check_version)
+    helper.SafeThread.start('sync_changelog', sync_changelog)
 
     def create_launch_shortcut():
         from .. import winLT
@@ -421,8 +413,9 @@ def after_window_shown(after_first_paint=None):
 
     helper.SafeThread.start('create_launch_shortcut', create_launch_shortcut)
 
+
 # builds
-def build_app(after_first_paint=None):
+def build_app():
     # Create the lightweight Qt shell first; do not import tool controls yet.
     qtwidgets.app = app = QApplication([])
     qtwidgets.changelog_text = ''
@@ -449,7 +442,7 @@ def build_app(after_first_paint=None):
             splash.close()
             window.show()
             window.activateWindow()
-            after_window_shown(after_first_paint)
+            after_window_shown()
         except Exception as error:
             import traceback
 

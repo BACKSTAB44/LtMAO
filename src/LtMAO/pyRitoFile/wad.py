@@ -78,20 +78,16 @@ class WADExtensioner:
         if data.startswith(b'\x33\x22\x11\x00'):
             return 'skn'
 
-    _SIMPLE_EXTENSIONS = frozenset(
-        extension
-        for extension in signature_to_extension.values()
-        if '.' not in extension
-    )
-    _COMPOUND_EXTENSIONS = tuple(sorted(
-        (
-            extension
-            for extension in signature_to_extension.values()
-            if '.' in extension
-        ),
-        key=len,
-        reverse=True,
-    ))
+    # Keep these explicit: class-scope comprehensions cannot resolve
+    # earlier class attributes on Python 3.
+    _SIMPLE_EXTENSIONS = frozenset({
+        'ogg', 'ttf', 'webm', 'otf', 'dds', 'svg', 'bin', 'bnk',
+        'blnd', 'scb', 'anm', 'skl', 'wpk', 'skn', 'preload',
+        'luabin', 'luabin64', 'troybin', 'sco', 'mapgeo', 'tex',
+        'wad', 'png', 'jpg', 'xcf', 'psd', 'blend', 'fbx', 'mb',
+        'swatches', 'py', 'json',
+    })
+    _COMPOUND_EXTENSIONS = ('template.html', 'min.js')
 
     @staticmethod
     def get_extension(path):

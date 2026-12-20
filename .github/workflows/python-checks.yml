@@ -58,7 +58,7 @@ jobs:
       - name: Smoke-test the actual bundled Python runtime and native extensions
         run: >-
           cpy\python.exe -c "import sys, PIL, PySide6, requests, natsort, pyzstd,
-          xxhash, pyaudio, win32api, win32com.client, fbx;
+          xxhash, pyaudio, pywin32_bootstrap, win32api, win32com.client, fbx;
           print('Bundled runtime:', sys.version);
           print('Bundled runtime imports: PASS')"
 

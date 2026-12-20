@@ -2746,8 +2746,33 @@ def build_setting(widget: QWidget):
     button = QToolButton()
     button.setText('♻️ Restart LtMAO-nxt')
     def restart_cmd():
-        print(f'Start: Restart LtMAO-nxt')
-        os.system(lepath.join(lepath.abs(os.path.curdir),'start.bat'))
+        import subprocess
+
+        root_dir = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), '..', '..', '..')
+        )
+        pythonw_file = os.path.join(root_dir, 'cpy', 'pythonw.exe')
+        gui_file = os.path.join(root_dir, 'src', 'gui.py')
+
+        try:
+            # Launch the new GUI directly. Passing an argument list avoids
+            # command-shell quoting issues when the install path contains spaces.
+            subprocess.Popen(
+                [pythonw_file, gui_file],
+                cwd=root_dir,
+                close_fds=True,
+            )
+        except OSError as error:
+            print(f'Restart LtMAO-nxt: Error: Could not launch: {error}')
+            QMessageBox.warning(
+                widget,
+                'Restart failed',
+                f'Could not start LtMAO-nxt:\n\n{error}\n\n'
+                'The current instance will remain open.',
+            )
+            return
+
+        # Popen returned successfully, so the new process has been created.
         qtwidgets.app.quit()
         
     button.clicked.connect(restart_cmd)

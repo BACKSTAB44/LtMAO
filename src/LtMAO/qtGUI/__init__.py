@@ -7,6 +7,7 @@ from PySide6.QtCore import (
     Slot,
 )
 from PySide6.QtGui import (
+    QPainter,
     QFont,
     QPixmap,
     QImage,
@@ -20,7 +21,6 @@ from PySide6.QtGui import (
     
 from PySide6.QtWidgets import (
     QApplication, 
-    QSplashScreen,
     QMainWindow, 
     QWidget, 
     QBoxLayout,
@@ -43,6 +43,41 @@ from .. import setting
 import os.path
 
 qtwidgets = helper.Keeper()
+
+
+class FastSplash(QWidget):
+    """Minimal stand-in for QSplashScreen.
+
+    The first QSplashScreen.show() call blocks for a constant ~1.0 s (measured
+    on Windows and Linux with a bare PySide6 script, independent of fonts and
+    of any LtMAO code), while a plain top-level QWidget with the same window
+    flags shows in a few milliseconds. This keeps QSplashScreen's behaviour:
+    a frameless always-on-top window sized to its pixmap and centred on screen.
+    """
+
+    def __init__(self):
+        super().__init__(
+            None,
+            Qt.WindowType.SplashScreen
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint,
+        )
+        self._pixmap = QPixmap()
+
+    def setPixmap(self, pixmap):
+        self._pixmap = pixmap
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, pixmap.hasAlpha())
+        self.setFixedSize(pixmap.deviceIndependentSize().toSize())
+
+    def showEvent(self, event):
+        screen = self.screen()
+        if screen is not None:
+            self.move(screen.availableGeometry().center() - self.rect().center())
+        super().showEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, self._pixmap)
 
 
 class ChangelogBridge(QObject):
@@ -429,7 +464,7 @@ def build_app(on_splash=None, on_shown=None):
     setup_application_style(app)
     before_splash()
 
-    qtwidgets.splash = splash = QSplashScreen()
+    qtwidgets.splash = splash = FastSplash()
     build_splash_screen(splash)
     splash.show()
     splash.activateWindow()
@@ -478,8 +513,7 @@ def build_app(on_splash=None, on_shown=None):
     QTimer.singleShot(0, create_main_window)
     app.exec()
 
-def build_splash_screen(splash: QSplashScreen):
-    splash.setWindowFlags(splash.windowFlags() | Qt.WindowStaysOnTopHint)
+def build_splash_screen(splash: FastSplash):
     pixmap = QPixmap(qtwidgets.theme_paths['splash']).scaled(400, 400, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
     splash.setPixmap(pixmap)
     layout = QVBoxLayout()

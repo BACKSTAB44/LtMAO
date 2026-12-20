@@ -74,6 +74,7 @@ jobs:
           manager.Destroy(); print('Bundled FBX SDK manager lifecycle PASS')"
 
       - name: Run the complete test suite with bundled Python
+        if: always()
         run: cpy\python.exe -m unittest discover -s tests -p "test_*.py" -v
 
   rust:

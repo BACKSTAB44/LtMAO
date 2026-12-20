@@ -45,6 +45,19 @@ Edit MaskData's weights inside animation BINs.
 
 ![](https://i.postimg.cc/TPY7BxxJ/screenshot-2.png)
 
+## bumpath
+Rebuild asset paths referenced by selected BIN files and copy the referenced assets into a prefixed output tree.
+
+1. Add one or more source folders, or drag and drop them into the page.
+2. Select the source BIN files to scan. The tree shows referenced files and linked BIN dependencies, including missing files.
+3. Select BIN entries to change their output prefix (default: `bum`).
+4. Choose an output folder and run **Bum**.
+
+Options:
+- **Show Missing Files Only** filters the scan tree to unresolved references.
+- **Ignore Missing Files** allows output even when some referenced assets are absent.
+- **Combine Linked BINs to Source BINs** merges the scanned linked BIN entries into their source BIN.
+
 ## wad_tool
 Simple tool to unpack, pack WAD files.
 

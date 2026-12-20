@@ -159,14 +159,23 @@ def check_metadata(path: Path, text: str) -> None:
                 raise ValueError(f"absolute RECORD path on row {row_number}")
             target = (SITE_PACKAGES / Path(*relative.parts)).resolve()
             if target.is_file():
-                if row[2] and int(row[2]) != target.stat().st_size:
-                    raise ValueError(f"RECORD size mismatch: {row[0]}")
-                if row[1]:
-                    algorithm, expected = row[1].split("=", 1)
-                    digest = hashlib.new(algorithm, target.read_bytes()).digest()
-                    actual = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-                    if actual != expected:
-                        raise ValueError(f"RECORD hash mismatch: {row[0]}")
+                # Windows Git checkout can normalize text-file line endings,
+                # changing RECORD byte counts/hashes without changing content.
+                # Check exact sizes and hashes only for binary package assets.
+                if target.suffix.lower() in {
+                    ".exe", ".dll", ".pyd", ".zip", ".png", ".gif",
+                    ".webp", ".ico", ".pem", ".cat",
+                }:
+                    if row[2] and int(row[2]) != target.stat().st_size:
+                        raise ValueError(f"RECORD size mismatch: {row[0]}")
+                    if row[1]:
+                        algorithm, expected = row[1].split("=", 1)
+                        digest = hashlib.new(algorithm, target.read_bytes()).digest()
+                        actual = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+                        if actual != expected:
+                            raise ValueError(f"RECORD hash mismatch: {row[0]}")
+                else:
+                    notes["text RECORD entries skipped due to possible line-ending normalization"] += 1
             else:
                 notes["missing optional RECORD entries (usually omitted bytecode)"] += 1
 
@@ -297,8 +306,14 @@ def check_file(relative: str) -> None:
         return
 
     if suffix == ".html":
+        try:
+            html_text = read_text(path)
+        except UnicodeDecodeError:
+            # Bundled pywin32 help files predate UTF-8 and contain Windows-1252
+            # punctuation. Decode them with their legacy Windows text encoding.
+            html_text = path.read_bytes().decode("cp1252")
         parser = RepositoryHTMLParser(convert_charrefs=True)
-        parser.feed(read_text(path))
+        parser.feed(html_text)
         parser.close()
         counts["HTML documents parsed"] += 1
         return

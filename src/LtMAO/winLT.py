@@ -72,14 +72,13 @@ class Context:
             'LFI': True,
         },
         'sco': {
+            'sco2scb': True,
             'UVEE': True,
             'LFI': True,
-            'sco2scb': True,
         },
         'scb': {
             'UVEE': True,
             'LFI': True,
-            'sco2scb': True,
         },
         'anm': {
             'LFI': True,
@@ -94,9 +93,9 @@ class Context:
         },
         'dds': {
             'dds2tex': True,
-            'mipmapstrip': True,
             'dds2png': True,
             'dds2x4x': True,
+            'mipmapstrip': True,
         },
         'png': {
             'png2ddsmm': True,
@@ -227,7 +226,7 @@ class Context:
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="dds2texdir" -src="%V"'
         },
         'mipmapstrip': {
-            'desc': 'Ritoddstex: Strip all MipMaps',
+            'desc': 'Ritoddstex: Strip all Mipmaps',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="mipmapstrip" -src="%V"'
         },
         'dds2png': {

@@ -110,6 +110,14 @@ def _extract_worker_count(batch_count):
     return max(1, min(3, reserved_budget, batch_count))
 
 
+def _merge_ordered_batch_results(completed_batches, next_batch_index, merge):
+    """Merge only contiguous completed batches, preserving input order."""
+    while next_batch_index in completed_batches:
+        merge(completed_batches.pop(next_batch_index))
+        next_batch_index += 1
+    return next_batch_index
+
+
 def to_human(size): return str(size >> ((max(size.bit_length()-1, 0)//10)*10)) + \
     ["", " KB", " MB", " GB", " TB", " PB",
         " EB"][max(size.bit_length()-1, 0)//10]
@@ -931,31 +939,44 @@ class ExtractedHashes:
                     merge_batch(process_batch(candidates))
                 else:
                     workers = _extract_worker_count(batch_count)
-                    max_pending = workers
-                    batch_iterator = (
-                        candidates[index:index + batch_size]
-                        for index in range(0, len(candidates), batch_size)
-                    )
                     pending = set()
+                    future_batch_indices = {}
+                    completed_batches = {}
+                    next_batch_index = 0
+                    next_batch_to_merge = 0
 
                     with ThreadPoolExecutor(
                         max_workers=workers,
                         thread_name_prefix='hash-extract'
                     ) as pool:
-                        for _ in range(min(max_pending, batch_count)):
-                            try:
-                                pending.add(pool.submit(process_batch, next(batch_iterator)))
-                            except StopIteration:
-                                break
+                        def submit_available_batches():
+                            nonlocal next_batch_index
+                            # Bound completed-but-not-yet-merged results as well
+                            # as active work when an early batch is unusually slow.
+                            while (
+                                next_batch_index < batch_count
+                                and next_batch_index - next_batch_to_merge < workers
+                            ):
+                                start = next_batch_index * batch_size
+                                batch = candidates[start:start + batch_size]
+                                future = pool.submit(process_batch, batch)
+                                pending.add(future)
+                                future_batch_indices[future] = next_batch_index
+                                next_batch_index += 1
 
+                        submit_available_batches()
                         while pending:
                             done, pending = wait(pending, return_when=FIRST_COMPLETED)
                             for future in done:
-                                merge_batch(future.result())
-                                try:
-                                    pending.add(pool.submit(process_batch, next(batch_iterator)))
-                                except StopIteration:
-                                    pass
+                                batch_index = future_batch_indices.pop(future)
+                                completed_batches[batch_index] = future.result()
+
+                            next_batch_to_merge = _merge_ordered_batch_results(
+                                completed_batches,
+                                next_batch_to_merge,
+                                merge_batch,
+                            )
+                            submit_available_batches()
             finally:
                 for stream in opened_streams:
                     try:
@@ -1001,33 +1022,45 @@ class ExtractedHashes:
             batch_size = 8
             batch_count = (len(direct_assets) + batch_size - 1) // batch_size
             workers = _extract_worker_count(batch_count)
-            batch_iterator = (
-                direct_assets[index:index + batch_size]
-                for index in range(0, len(direct_assets), batch_size)
-            )
             pending = set()
-            max_pending = workers
+            future_batch_indices = {}
+            completed_batches = {}
+            next_batch_index = 0
+            next_batch_to_merge = 0
 
             with ThreadPoolExecutor(
                 max_workers=workers,
                 thread_name_prefix='hash-files'
             ) as pool:
-                for _ in range(min(max_pending, batch_count)):
-                    try:
-                        pending.add(pool.submit(process_direct_batch, next(batch_iterator)))
-                    except StopIteration:
-                        break
+                def submit_available_batches():
+                    nonlocal next_batch_index
+                    while (
+                        next_batch_index < batch_count
+                        and next_batch_index - next_batch_to_merge < workers
+                    ):
+                        start = next_batch_index * batch_size
+                        batch = direct_assets[start:start + batch_size]
+                        future = pool.submit(process_direct_batch, batch)
+                        pending.add(future)
+                        future_batch_indices[future] = next_batch_index
+                        next_batch_index += 1
 
+                submit_available_batches()
                 while pending:
                     done, pending = wait(pending, return_when=FIRST_COMPLETED)
                     for future in done:
-                        extracted = future.result()
-                        for filename, entries in extracted.items():
+                        batch_index = future_batch_indices.pop(future)
+                        completed_batches[batch_index] = future.result()
+
+                    next_batch_to_merge = _merge_ordered_batch_results(
+                        completed_batches,
+                        next_batch_to_merge,
+                        lambda extracted: [
                             hashtables[filename].update(entries)
-                        try:
-                            pending.add(pool.submit(process_direct_batch, next(batch_iterator)))
-                        except StopIteration:
-                            pass
+                            for filename, entries in extracted.items()
+                        ],
+                    )
+                    submit_available_batches()
         # Persist only newly discovered mappings. Keep older unique extracted
         # mappings, but do not duplicate anything already supplied by CDTB/custom.
         for filename, hashtable in hashtables.items():

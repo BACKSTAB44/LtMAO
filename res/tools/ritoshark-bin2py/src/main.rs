@@ -1,5 +1,5 @@
 use ritoshark::bin::{self, Bin, BinValue};
-use ritoshark::hash::HashMapper;
+use ritoshark::hash::{xxh64, HashMapper};
 use ritoshark::prelude::Parse;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -122,6 +122,70 @@ fn load_bin_hashes(mapper: &mut HashMapper, directories: &[PathBuf]) -> usize {
         }
     }
     loaded
+}
+
+/// Find the mod root the same way Quartz does: the nearest ancestor containing
+/// a `data` or `assets` directory. Its plain-path `files.txt` lives here.
+fn mod_root(bin_path: &Path) -> Option<PathBuf> {
+    let mut current = bin_path.parent();
+    while let Some(directory) = current {
+        if directory.join("data").is_dir() || directory.join("assets").is_dir() {
+            return Some(directory.to_path_buf());
+        }
+        current = directory.parent();
+    }
+    None
+}
+
+/// Register only the `FILE` hashes this conversion actually needs from each
+/// mod root's `files.txt`. The file is one relative asset path per line (no
+/// hash column); XXH64 uses the same lowercase path convention as WAD paths.
+///
+/// Existing dictionary entries win, and the wanted set excludes numeric
+/// Hash64 values so those can never be mistaken for file paths.
+fn register_files_txt(
+    mapper: &mut HashMapper,
+    pairs: &[[String; 2]],
+    wanted_file_hashes: &HashSet<u64>,
+) -> usize {
+    if wanted_file_hashes.is_empty() {
+        return 0;
+    }
+
+    let roots: HashSet<PathBuf> = pairs
+        .iter()
+        .filter_map(|pair| mod_root(Path::new(&pair[0])))
+        .collect();
+
+    let mut registered = 0usize;
+    for root in roots {
+        let files_path = root.join("files.txt");
+        let contents = match fs::read_to_string(&files_path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                eprintln!("Warning: could not read {}: {error}", files_path.display());
+                continue;
+            }
+        };
+
+        for line in contents.lines() {
+            // This is deliberately a plain path list. Never parse a hash prefix.
+            let path = line.trim();
+            if path.is_empty() {
+                continue;
+            }
+
+            let hash = xxh64(path);
+            if !wanted_file_hashes.contains(&hash) || mapper.get(hash).is_some() {
+                continue;
+            }
+
+            mapper.insert(hash, path.to_string());
+            registered += 1;
+        }
+    }
+    registered
 }
 
 fn collect_bin_hashes(
@@ -628,11 +692,22 @@ fn run(options: Options) -> Result<(), String> {
         .difference(&wide_hash_values)
         .copied()
         .collect();
+
+    // Quartz's files.txt is a plain newline-separated list of paths. Add its
+    // mappings before the WAD dictionary fallback, but only for referenced
+    // FILE values that the normal BIN tables have not already resolved.
+    let files_txt_count =
+        register_files_txt(&mut mapper, &pairs, &resolvable_file_hashes);
+    let unresolved_file_hashes: HashSet<u64> = resolvable_file_hashes
+        .iter()
+        .filter(|hash| mapper.get(**hash).is_none())
+        .copied()
+        .collect();
     let file_hash_count =
-        resolve_file_hashes(&mut mapper, &directories, &resolvable_file_hashes);
+        resolve_file_hashes(&mut mapper, &directories, &unresolved_file_hashes);
     eprintln!(
-        "RitoShark BIN-to-PY: {} BIN names, {} referenced FILE paths.",
-        bin_hash_count, file_hash_count
+        "RitoShark BIN-to-PY: {} BIN names, {} files.txt paths, {} WAD dictionary paths.",
+        bin_hash_count, files_txt_count, file_hash_count
     );
 
     let mut successes = 0usize;
@@ -680,6 +755,77 @@ fn run(options: Options) -> Result<(), String> {
     Ok(())
 }
 
+
+
+#[cfg(test)]
+mod files_txt_tests {
+    use super::register_files_txt;
+    use ritoshark::hash::{xxh64, HashMapper};
+    use std::collections::HashSet;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_mod_root() -> std::path::PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "ltmao-files-txt-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn reads_plain_path_lines_and_only_registers_referenced_file_hashes() {
+        let root = temp_mod_root();
+        let bin_path = root.join("data/characters/Rengar/skin0.bin");
+        fs::create_dir_all(bin_path.parent().unwrap()).unwrap();
+        fs::write(
+            root.join("files.txt"),
+            "assets/file1.anm\nassets/file2.anm\n\n",
+        )
+        .unwrap();
+
+        let first = xxh64("assets/file1.anm");
+        let second = xxh64("assets/file2.anm");
+        let wanted = HashSet::from([first]);
+        let pairs = vec![[
+            bin_path.to_string_lossy().into_owned(),
+            bin_path.with_extension("py").to_string_lossy().into_owned(),
+        ]];
+        let mut mapper = HashMapper::new();
+
+        let count = register_files_txt(&mut mapper, &pairs, &wanted);
+
+        assert_eq!(count, 1);
+        assert!(mapper.get(first).is_some());
+        assert!(mapper.get(second).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn files_txt_does_not_override_an_existing_hash_mapping() {
+        let root = temp_mod_root();
+        let bin_path = root.join("data/characters/Rengar/skin0.bin");
+        fs::create_dir_all(bin_path.parent().unwrap()).unwrap();
+        fs::write(root.join("files.txt"), "assets/file1.anm\n").unwrap();
+
+        let hash = xxh64("assets/file1.anm");
+        let wanted = HashSet::from([hash]);
+        let pairs = vec![[
+            bin_path.to_string_lossy().into_owned(),
+            bin_path.with_extension("py").to_string_lossy().into_owned(),
+        ]];
+        let mut mapper = HashMapper::new();
+        mapper.insert(hash, "known/from/dictionary.anm".to_string());
+
+        let count = register_files_txt(&mut mapper, &pairs, &wanted);
+
+        assert_eq!(count, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
 
 #[cfg(test)]
 mod output_format_tests {

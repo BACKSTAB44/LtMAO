@@ -39,7 +39,10 @@ Do not reintroduce permanent elapsed-time instrumentation unless explicitly requ
 12. `tests/test_hash_sync_cache.py` (new)
 13. `tests/test_safe_thread.py` (new)
 14. `tests/test_wad_tool.py` (modified)
-15. `CLAUDE_HANDOFF.md` (this document)
+15. `scripts/ci_validate_resources.py` (new)
+16. `.github/workflows/python-checks.yml` (expanded)
+17. `.github/requirements-test.txt` (expanded)
+18. `CLAUDE_HANDOFF.md` (this document)
 
 ## Implementation summary
 
@@ -169,14 +172,38 @@ Covers:
 - Covers LCU priority and preservation of unknown hashes.
 - Existing WAD round-trip/threaded extraction tests remain in the module.
 
+## Full repository CI
+
+Workflow: `.github/workflows/python-checks.yml` — **Full repository checks**, triggered on push, pull request, and manual dispatch.
+
+### Windows/Python job
+
+- Python 3.13 on `windows-latest`, with test/lint dependencies pinned in `.github/requirements-test.txt`.
+- `compileall` on all first-party Python directories: `src`, `tests`, and `scripts`. The embedded `cpy/` runtime is intentionally excluded because it is a vendored interpreter and third-party package tree.
+- Ruff checks error-prone syntax/import/name rules (`E4,E7,E9,F821,F822,F823`) across all first-party Python files.
+- `scripts/ci_validate_resources.py` parses every non-vendored JSON/JSON.GZ, XML, XSD, Wwise `.wwu`/`.wproj`, and TOML/Cargo.lock resource.
+- `pip check` validates the installed Python dependency graph.
+- `unittest discover` runs every `tests/test_*.py` module, not only the hash-related tests.
+
+### Rust native-helper job
+
+- Uses stable Rust on `windows-latest`.
+- `cargo fmt --check` validates formatting of `res/tools/ritoshark-bin2py`.
+- `cargo check --locked` compiles/checks the native BIN helper source using the committed Cargo.lock.
+
+### Coverage boundaries
+
+- Maya `.mel` scripts are included in the repository inventory but cannot be executed/compiled without Autodesk Maya, which is not installed on a standard GitHub runner.
+- Prebuilt DLL/EXE/PYD binaries and image/media files are runtime artifacts; they are not meaningfully syntax-linted. Resource parsing validates the supported structured text formats.
+- The CI workflow itself is validated by GitHub's workflow parser when the workflow is accepted and executed.
+- This CI does not execute the full GUI interactively or benchmark startup time. Those still need a Windows application test.
+
 ## Validation status and remaining caveats
 
 - The assistant has not run tests inside the user's locally bundled `cpy` runtime.
-- A GitHub Actions workflow now runs on `windows-latest` with Python 3.13. It compiles all files under `src` and `tests`, then runs the focused hash, SafeThread, and WAD regression suites.
-- Test dependencies are pinned in `.github/requirements-test.txt` to match the bundled runtime versions: PySide6 6.8.2.1, pyzstd 0.16.2, xxhash 3.5.0, and requests 2.32.3.
-- The first CI run completed successfully on an earlier checkpoint. Check the latest run for the live branch HEAD before treating the latest splash/changelog changes as validated.
-- No benchmark was run; do not report measured performance gains. The user has confirmed subjectively that hash operations feel faster.
-- The source changes and test definitions were inspected through GitHub; actual interaction and startup timing still need a Windows GUI check.
+- The expanded workflow has just been committed; check the run for the latest branch HEAD before treating the full gate as green.
+- No benchmark was run; do not report measured performance gains without repeatable measurements.
+- The splash removal, lazy changelog update, deferred shortcut setup and hash-sync-on-shown startup path still need the user's Windows GUI smoke test.
 
 Recommended local validation from the repository root:
 

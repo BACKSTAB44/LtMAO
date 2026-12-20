@@ -123,6 +123,33 @@ class TestBumpath(unittest.TestCase):
         found = bumpath._collect_bin_paths(bin_file, {})
         self.assertIn((path, "string"), found)
 
+    def test_walk_and_repath_pointer_string_values(self):
+        original = "assets/characters/rengar/pointer.dds"
+        nested = BINField(type=BINType.STRING, data=original)
+        pointer = BINField(
+            type=BINType.POINTER,
+            hash_type="12345678",
+            data=[nested],
+        )
+
+        found = []
+        bumpath._walk_field_paths(pointer, {}, found)
+        self.assertIn((original, "string"), found)
+
+        bumpath.Bum()._repath_field(pointer, "bum", {}, {})
+        self.assertEqual(
+            nested.data,
+            "assets/bum/characters/rengar/pointer.dds",
+        )
+
+    def test_64_bit_hash_values_are_not_treated_as_file_hashes(self):
+        original = "assets/characters/rengar/value.dds"
+        file_hash = WADHasher.raw_to_hex(original)
+        hashtables = {"hashes.game.txt": {file_hash: original}}
+        self.assertIsNone(
+            bumpath._resolve_hashed_path(file_hash, BINType.HASH, hashtables)
+        )
+
     def test_repath_hashed_file_updates_hash_and_files_manifest(self):
         original = "assets/characters/rengar/skin0.dds"
         old_hash = WADHasher.raw_to_hex(original)

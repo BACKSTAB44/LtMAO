@@ -2445,6 +2445,28 @@ def build_setting(widget: QWidget):
     layout2.addWidget(label)
     layout2.addStretch()
     layout.addLayout(layout2)
+
+    # minimize to system tray
+    layout2 = QHBoxLayout()
+    minimize_to_tray_checkbox = QCheckBox('Minimize to system tray')
+    minimize_to_tray_checkbox.setChecked(
+        setting.get('qtGUI.minimize_to_tray', False)
+    )
+
+    def set_minimize_to_tray(enabled):
+        setting.set('qtGUI.minimize_to_tray', enabled)
+        setting.save()
+
+    minimize_to_tray_checkbox.toggled.connect(set_minimize_to_tray)
+    layout2.addWidget(minimize_to_tray_checkbox)
+    layout2.addWidget(
+        QLabel(
+            'Use the title-bar minimize button to hide LtMAO-nxt in the system tray.'
+        )
+    )
+    layout2.addStretch()
+    layout.addLayout(layout2)
+
     # restart + update + support
     layout2 = QHBoxLayout()
     button = QToolButton()

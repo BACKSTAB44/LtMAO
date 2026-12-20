@@ -544,12 +544,11 @@ def build_main_window(window: QMainWindow):
             if window.windowState() == Qt.WindowState.WindowNoState and qtwidgets.main_window.remember_maximized_state:
                 qtwidgets.main_window.showMaximized()
                 qtwidgets.main_window.remember_maximized_state = False
-            if window.windowState() == Qt.WindowState.WindowMaximized:
-                qtwidgets.nor_button.setVisible(True)
-                qtwidgets.max_button.setVisible(False)
-            else:
-                qtwidgets.nor_button.setVisible(False)
-                qtwidgets.max_button.setVisible(True)
+            is_maximized = window.isMaximized()
+            qtwidgets.maximize_button.setText('❐' if is_maximized else '□')
+            qtwidgets.maximize_button.setToolTip(
+                'Restore' if is_maximized else 'Maximize'
+            )
         event.accept()
     window.changeEvent = changeEvent
     
@@ -790,68 +789,85 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     update_hashes_button.clicked.connect(update_hashes_cmd)
 
-    # tray
+    # system tray
     qtwidgets.tray_icon = tray_icon = QSystemTrayIcon()
     tray_icon.setIcon(QIcon(qtwidgets.theme_paths['appicon']))
-    tray_button = QToolButton()
-    tray_button.setText('🟣 Tray')
-    tray_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    layout.addWidget(tray_button, stretch=3)
+
     def show_tray_cmd(reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            qtwidgets.main_window.show()
             tray_icon.hide()
+            qtwidgets.main_window.show()
+            qtwidgets.main_window.activateWindow()
+
     tray_icon.activated.connect(show_tray_cmd)
-    def hide_tray_cmd(event):
-        qtwidgets.main_window.hide()
-        tray_icon.show()
-    tray_button.clicked.connect(hide_tray_cmd)
-    # min
+
+    # minimize
     min_button = QToolButton()
-    min_button.setText('🟢 Minimize')
+    min_button.setText('−')
+    min_button.setToolTip('Minimize')
     min_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     qtwidgets.main_window.remember_maximized_state = False
-    def min_button_cmd(event):
+
+    def min_button_cmd(event=False):
+        if (
+            setting.get('qtGUI.minimize_to_tray', False)
+            and QSystemTrayIcon.isSystemTrayAvailable()
+        ):
+            tray_icon.show()
+            qtwidgets.main_window.hide()
+            return
+
         if qtwidgets.main_window.windowState() == Qt.WindowState.WindowMaximized:
             qtwidgets.main_window.showNormal()
             qtwidgets.main_window.remember_maximized_state = True
         qtwidgets.main_window.showMinimized()
+
     min_button.clicked.connect(min_button_cmd)
-    layout.addWidget(min_button, stretch=3)
-    # nor
-    qtwidgets.nor_button = nor_button = QToolButton()
-    nor_button.setText('🟡 Restore')
-    nor_button.setVisible(False)
-    nor_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    nor_button.clicked.connect(qtwidgets.main_window.showNormal)
-    layout.addWidget(nor_button, stretch=3)
-    # max
-    qtwidgets.max_button = max_button = QToolButton()
-    max_button.setText('🔵 Maximize')
+    layout.addWidget(min_button)
+
+    # maximize / restore
+    qtwidgets.maximize_button = max_button = QToolButton()
+    max_button.setText('□')
+    max_button.setToolTip('Maximize')
     max_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    max_button.clicked.connect(qtwidgets.main_window.showMaximized)
-    layout.addWidget(max_button, stretch=3)
+
+    def toggle_maximize(event=False):
+        if qtwidgets.main_window.isMaximized():
+            qtwidgets.main_window.showNormal()
+        else:
+            qtwidgets.main_window.showMaximized()
+
+    max_button.clicked.connect(toggle_maximize)
+    layout.addWidget(max_button)
+
     # close
     close_button = QToolButton()
-    close_button.setText('🔴 Close')
+    close_button.setText('×')
+    close_button.setToolTip('Close')
     close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     close_button.clicked.connect(qtwidgets.app.quit)
-    layout.addWidget(close_button, stretch=3)
+    layout.addWidget(close_button)
 
-    # Fill the complete title bar so hover hitboxes reach the window's top edge.
+    # Keep the window controls compact while retaining full-height hover areas.
     for titlebar_button in (
-        update_hashes_button,
-        tray_button,
         min_button,
-        nor_button,
         max_button,
         close_button,
     ):
-        titlebar_button.setFixedHeight(widget.height())
+        titlebar_button.setFixedSize(36, widget.height())
+        button_font = titlebar_button.font()
+        button_font.setPointSize(14)
+        titlebar_button.setFont(button_font)
         titlebar_button.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
             QSizePolicy.Policy.Fixed,
         )
+
+    update_hashes_button.setFixedHeight(widget.height())
+    update_hashes_button.setSizePolicy(
+        QSizePolicy.Policy.Preferred,
+        QSizePolicy.Policy.Fixed,
+    )
 
     # events
     def mousePressEvent(event):
@@ -973,7 +989,7 @@ def build_status_bar(widget: QWidget, layout: QBoxLayout):
     layout.addWidget(changelog_button, stretch=3)
 
     setting_button = QToolButton()
-    setting_button.setText('⚙️ Setting')
+    setting_button.setText('⚙️ Settings')
     setting_button.setCheckable(True)
     content_widget = QWidget()
     content_widget.setVisible(False)

@@ -399,127 +399,221 @@ class BNK:
                 section = BNKSection()
                 section.signature, = bs.read_s(4)
                 section.size, = bs.read_u32()
+                section_start = bs.tell()
+                section_end = section_start + section.size
+                if section_end > bs.end():
+                    raise ValueError(
+                        f"BNK: Section {section.signature!r} extends beyond the file."
+                    )
+
                 section.data = BNKSectionData()
                 if section.signature == 'BKHD':
-                    # bank header: data is depend of version
+                    if section.size < 8:
+                        raise ValueError("BNK: BKHD section is too small.")
                     self.bkhd = bkhd = section.data
                     bkhd.version, bkhd.id = bs.read_u32(2)
                     bkhd.unk = bs.read(section.size - 8)
+
                 elif section.signature == 'DIDX':
-                    # data index: contains list of wems(id, offset, size)
+                    if section.size % 12:
+                        raise ValueError("BNK: DIDX size is not divisible by 12.")
                     self.didx = didx = section.data
                     wem_count = section.size // 12
                     didx.wems = []
-                    for i in range(wem_count):
+                    for _ in range(wem_count):
                         wem = BNKWem()
                         wem.id, wem.offset, wem.size = bs.read_u32(3)
                         didx.wems.append(wem)
+
                 elif section.signature == 'DATA':
-                    # data: all wems data, should just save start offset
                     self.data = data = section.data
                     data.start_offset = bs.tell()
                     bs.pad(section.size)
+
                 elif section.signature == 'HIRC':
-                    # hierarchy: contains list of wwise objects
+                    if section.size < 4:
+                        raise ValueError("BNK: HIRC section is too small.")
+
                     self.hirc = hirc = section.data
                     object_count, = bs.read_u32()
+                    if object_count > (section.size - 4) // 9:
+                        raise ValueError(
+                            f"BNK: Invalid HIRC object count {object_count}."
+                        )
+
+                    version = self.bkhd.version if self.bkhd is not None else 0
+                    has_feedback = False
+                    if version <= 126 and self.bkhd is not None:
+                        bkhd_unk = getattr(self.bkhd, 'unk', b'')
+                        if len(bkhd_unk) >= 16:
+                            has_feedback = bool(
+                                int.from_bytes(bkhd_unk[12:16], 'little') & 1
+                            )
+
                     hirc.objects = []
-                    for i in range(object_count):
+                    for _ in range(object_count):
                         obj = BNKObject()
-                        obj.type = BNKObjectType(bs.read_u8()[0])
+                        type_value, = bs.read_u8()
+                        try:
+                            obj.type = BNKObjectType(type_value)
+                        except ValueError:
+                            # Unknown Wwise object types are still preserved as
+                            # opaque HIRC records for file_inspector.
+                            obj.type = type_value
+
                         obj.size, obj.id = bs.read_u32(2)
+                        if obj.size < 4:
+                            raise ValueError(
+                                f"BNK: HIRC object {obj.id} has invalid size {obj.size}."
+                            )
+
                         obj.data = BNKObjectData()
                         obj_offset = bs.tell()
+                        obj_end = obj_offset + obj.size - 4
+                        if obj_end > section_end:
+                            raise ValueError(
+                                f"BNK: HIRC object {obj.id} extends beyond the HIRC section."
+                            )
+
                         if obj.type == BNKObjectType.Sound:
                             sound = obj.data
-                            bs.pad(4)
-                            if self.bkhd.version == 88:
+                            bs.pad(4)  # source plugin ID
+                            if version <= 89:
                                 sound.stream_type, = bs.read_u32()
                             else:
                                 sound.stream_type, = bs.read_u8()
-                            sound.wem_id, sound.source_id, = bs.read_u32(
-                                2)
-                            if self.bkhd.version == 88:
-                                bs.pad(7)
-                            else:
-                                bs.pad(8)
+                            sound.wem_id, sound.source_id = bs.read_u32(2)
+                            bs.pad(7 if version <= 89 else 8)
                             sound.object_id, = bs.read_u32()
+
                         elif obj.type == BNKObjectType.Action:
                             action = obj.data
                             action.scope, = bs.read_u8()
                             action.type, = bs.read_u8()
                             if action.type == 25:
                                 bs.pad(5)
-                                BNKHelper.skip_init_params(bs)
+                                BNKHelper.skip_init_params(bs, version)
                                 action.switch_group_id, action.switch_id = bs.read_u32(2)
                             else:
-                                action.object_id, = bs.read_u32()       
+                                action.object_id, = bs.read_u32()
+
                         elif obj.type == BNKObjectType.Event:
                             event = obj.data
-                            if self.bkhd.version == 58:
+                            if version <= 122:
                                 action_id_count, = bs.read_u32()
                             else:
-                                action_id_count, = bs.read_u8()
-                            event.action_ids = bs.read_u32(action_id_count)
+                                action_id_count = BNKHelper.read_varint(bs)
+                            event.action_ids = BNKHelper.read_u32_array(
+                                bs,
+                                action_id_count,
+                                obj_end,
+                                obj.id,
+                                'event action',
+                            )
+
                         elif obj.type == BNKObjectType.RandomOrSequenceContainer:
                             container = obj.data
-                            container.switch_container_id, _ = BNKHelper.skip_base_params(bs, self.bkhd.version)
-                            bs.pad(24)
-                            container.sound_ids = bs.read_u32(bs.read_u32()[0])
+                            container.switch_container_id, _ = BNKHelper.skip_base_params(
+                                bs, version, has_feedback
+                            )
+                            BNKHelper.skip_ranseq_initial_values(bs, version)
+                            child_count, = bs.read_u32()
+                            container.sound_ids = BNKHelper.read_u32_array(
+                                bs,
+                                child_count,
+                                obj_end,
+                                obj.id,
+                                'random/sequence child',
+                            )
+
                         elif obj.type == BNKObjectType.SwitchContainer:
                             container = obj.data
-                            container.parent_id = BNKHelper.skip_base_params(bs, self.bkhd.version)
+                            container.parent_id = BNKHelper.skip_base_params(
+                                bs, version, has_feedback
+                            )
                             container.group_type, = bs.read_u8()
-                            if self.bkhd.version <= 0x59: bs.pad(3)
+                            if version <= 0x59:
+                                bs.pad(3)
                             container.group_id, = bs.read_u32()
-                            bs.pad(5)
+                            bs.pad(5)  # default switch ID + continuous-validation flag
                             child_count, = bs.read_u32()
-                            container.child_ids = bs.read_u32(child_count)
+                            container.child_ids = BNKHelper.read_u32_array(
+                                bs,
+                                child_count,
+                                obj_end,
+                                obj.id,
+                                'switch child',
+                            )
 
-                        elif obj.type in (BNKObjectType.MusicSegment, BNKObjectType.MusicPlaylistContainer):
+                        elif obj.type in (
+                            BNKObjectType.MusicSegment,
+                            BNKObjectType.MusicPlaylistContainer,
+                        ):
                             segment = obj.data
                             bs.pad(1)
-                            segment.sound_id, segment.music_switch_id = BNKHelper.skip_base_params(bs, self.bkhd.version)
-                            segment.music_track_ids = bs.read_u32(bs.read_u32()[0])
+                            segment.sound_id, segment.music_switch_id = BNKHelper.skip_base_params(
+                                bs, version, has_feedback
+                            )
+                            track_count, = bs.read_u32()
+                            segment.music_track_ids = BNKHelper.read_u32_array(
+                                bs,
+                                track_count,
+                                obj_end,
+                                obj.id,
+                                'music track',
+                            )
+
                         elif obj.type == BNKObjectType.MusicTrack:
-                            track = obj.data 
+                            track = obj.data
                             bs.pad(1)
                             bs.pad(14 * bs.read_u32()[0])
                             playlist_count, = bs.read_u32()
                             bs.pad(playlist_count * 44)
                             track.track_count, = bs.read_u32()
                             bs.pad(0 - 4 - playlist_count * 44)
-                            
+
                             track.wem_ids = [0] * track.track_count
-                            for i in range(playlist_count):
+                            for _ in range(playlist_count):
                                 track_index, wem_id, event_id = bs.read_u32(3)
                                 play_at, begin_strim_offset, end_trim_offset, source_duration = bs.read_f64(4)
-                                track.wem_ids[track_index] = wem_id
+                                if track_index < track.track_count:
+                                    track.wem_ids[track_index] = wem_id
                             bs.pad(4)
                             BNKHelper.skip_clip_automation(bs)
-                            track.parent_id, _ = BNKHelper.skip_base_params(bs, self.bkhd.version)
+                            track.parent_id, _ = BNKHelper.skip_base_params(
+                                bs, version, has_feedback
+                            )
                             if bs.read_u8()[0] == 3:
                                 track.has_switch_ids = True
                                 bs.pad(1)
                                 track.switch_group_id, = bs.read_u32()
-                                bs.pad(4+4)
+                                bs.pad(8)
                                 track.switch_ids = bs.read_u32(track.track_count)
 
                         elif obj.type == BNKObjectType.MusicSwitchContainer:
-                            container = obj.data 
+                            container = obj.data
                             bs.pad(1)
-                            container.parent_id, _ = BNKHelper.skip_base_params(bs, self.bkhd.version)
+                            container.parent_id, _ = BNKHelper.skip_base_params(
+                                bs, version, has_feedback
+                            )
                             child_count, = bs.read_u32()
-                            container.child_ids = bs.read_u32(child_count)
+                            container.child_ids = BNKHelper.read_u32_array(
+                                bs,
+                                child_count,
+                                obj_end,
+                                obj.id,
+                                'music-switch child',
+                            )
                             bs.pad(23)
                             bs.pad(24 * bs.read_u32()[0])
                             rule_count, = bs.read_u32()
-                            for i in range(rule_count):
+                            for _ in range(rule_count):
                                 bs.pad(4 * bs.read_u32()[0])
                                 bs.pad(4 * bs.read_u32()[0])
-                                bs.pad(45 if self.bkhd.version <= 0x84 else 47)
+                                bs.pad(45 if version <= 0x84 else 47)
                                 trans_obj, = bs.read_u8()
-                                if trans_obj > 0: bs.pad(30)
+                                if trans_obj > 0:
+                                    bs.pad(30)
                             bs.pad(1)
                             argument_count, = bs.read_u32()
                             container.argument_group_ids = bs.read_u32(argument_count)
@@ -528,21 +622,34 @@ class BNK:
                             bs.pad(1)
                             container.node_count = tree_size // 12
                             container.nodes = []
-                            for i in range(container.node_count):
+                            for _ in range(container.node_count):
                                 container.nodes.append(bs.read_u32(2))
                                 bs.pad(4)
 
-                        obj_size = bs.tell() - obj_offset + 4
-                        if obj_size < obj.size:
-                            bs.pad(obj.size-obj_size)
+                        parsed_size = bs.tell() - obj_offset + 4
+                        if parsed_size > obj.size:
+                            raise ValueError(
+                                f"BNK: HIRC parser over-read object {obj.id} "
+                                f"({obj.type}); parsed {parsed_size} bytes, "
+                                f"declared {obj.size}."
+                            )
+                        if parsed_size < obj.size:
+                            bs.pad(obj.size - parsed_size)
                         hirc.objects.append(obj)
+
                 else:
-                    # unknown sections to read
                     section.data = bs.read(section.size)
                     self.unknown_sections.append(section)
 
+                if bs.tell() > section_end:
+                    raise ValueError(
+                        f"BNK: Parser over-read section {section.signature!r}."
+                    )
+                if bs.tell() < section_end:
+                    bs.seek(section_end)
+
             return self
-        
+
     def write(self, path, wem_datas, raw=False):
         with BytesStream.writer(path, raw) as bs:
 

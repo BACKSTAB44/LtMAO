@@ -433,39 +433,60 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
         if object_size < 6:
             raise _LayoutError('BIN object is smaller than its header.')
 
-        wide_hashes = _EMPTY_HASH_OFFSETS
-        if not legacy:
-            body = data[body_start:body_end]
-            relative_wide_hashes = resolve_object_body_hash_widths(body)
-            if relative_wide_hashes:
-                wide_hashes = {
-                    record_start + offset for offset in relative_wide_hashes
-                }
-
         entry_hash = f'{_u32(data, body_start, body_end):08x}'
         field_count = _u16(data, body_start + 4, body_end)
-        field_position = body_start + 6
 
-        mapping = None
-        if entry_type == vfx_type:
-            mapping = {'field_hash': particle_path_hash, 'seen': False, 'found': False, 'value': None}
-        elif entry_type == static_material_type:
-            mapping = {'field_hash': name_hash, 'seen': False, 'found': False, 'value': None}
+        def scan_fields(wide_hashes):
+            # Keep the mapping state local to each attempt. If narrow Hash
+            # widths do not fit, the object is rescanned with resolved offsets.
+            mapping = None
+            if entry_type == vfx_type:
+                mapping = {
+                    'field_hash': particle_path_hash,
+                    'seen': False,
+                    'found': False,
+                    'value': None,
+                }
+            elif entry_type == static_material_type:
+                mapping = {
+                    'field_hash': name_hash,
+                    'seen': False,
+                    'found': False,
+                    'value': None,
+                }
 
-        for _ in range(field_count):
-            field_position = _scan_field(
-                data, field_position, body_end,
-                legacy=legacy,
-                wide_hashes=wide_hashes,
-                prefixes=prefixes,
-                max_prefix_length=max_prefix_length,
-                game_paths=game_paths,
-                start_game_path=start_game_path,
-                mapping=mapping,
-            )
+            field_position = body_start + 6
+            for _ in range(field_count):
+                field_position = _scan_field(
+                    data, field_position, body_end,
+                    legacy=legacy,
+                    wide_hashes=wide_hashes,
+                    prefixes=prefixes,
+                    max_prefix_length=max_prefix_length,
+                    game_paths=game_paths,
+                    start_game_path=start_game_path,
+                    mapping=mapping,
+                )
 
-        if field_position != body_end:
-            raise _LayoutError('BIN object size does not match its fields.')
+            if field_position != body_end:
+                raise _LayoutError('BIN object size does not match its fields.')
+            return mapping
+
+        # Four-byte Hash values are the normal/cheapest case. Try that layout
+        # first and invoke the recursive width resolver only when it fails.
+        # The resolver also prefers four-byte values whenever that layout fits,
+        # so a successful first pass is equivalent to resolving every object.
+        try:
+            mapping = scan_fields(_EMPTY_HASH_OFFSETS)
+        except _LayoutError:
+            if legacy:
+                raise
+            body = data[body_start:body_end]
+            relative_wide_hashes = resolve_object_body_hash_widths(body)
+            wide_hashes = {
+                record_start + offset for offset in relative_wide_hashes
+            }
+            mapping = scan_fields(wide_hashes)
 
         if mapping is not None:
             if not mapping['found']:

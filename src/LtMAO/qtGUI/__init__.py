@@ -75,8 +75,13 @@ class VersionBridge(QObject):
             label.setText(title)
 
 # main
-def show():
-    build_app()
+def show(on_splash=None, on_shown=None):
+    """Build and run the GUI.
+
+    on_splash runs once the splash is painted (before the heavy imports);
+    on_shown runs after the main window is visible.
+    """
+    build_app(on_splash, on_shown)
 
 # utils
 def read_background_rgba(path):
@@ -415,7 +420,7 @@ def after_window_shown():
 
 
 # builds
-def build_app():
+def build_app(on_splash=None, on_shown=None):
     # Create the lightweight Qt shell first; do not import tool controls yet.
     qtwidgets.app = app = QApplication([])
     qtwidgets.changelog_text = ''
@@ -433,6 +438,8 @@ def build_app():
 
     def create_main_window():
         try:
+            if on_splash is not None:
+                on_splash()
             before_main_window()
 
             qtwidgets.main_window = window = QMainWindow()
@@ -443,6 +450,8 @@ def build_app():
             window.show()
             window.activateWindow()
             after_window_shown()
+            if on_shown is not None:
+                on_shown()
         except Exception as error:
             import traceback
 

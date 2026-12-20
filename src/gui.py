@@ -31,16 +31,21 @@ def relaunch_with_bundled_runtime():
     return True
 
 
+def prepare_hash_sync():
+    """Resolve hash paths. Runs once the splash is on screen (imports pyRitoFile)."""
+    from LtMAO import setting, hash_helper
+
+    # setting.init() is cheap and idempotent; qtGUI already needs it earlier.
+    setting.init()
+    hash_helper.init()
+
+
 def start_hash_sync():
-    """Start CDTB hash downloads before importing the Qt GUI."""
+    """Start CDTB hash downloads in the background (after the window is shown)."""
     import threading
     import traceback
 
-    from LtMAO import setting, hash_helper
-
-    # Resolve user-configured hash paths before the worker starts.
-    setting.init()
-    hash_helper.init()
+    from LtMAO import hash_helper
 
     def sync_hashes():
         try:
@@ -94,12 +99,15 @@ if __name__ == '__main__':
         if relaunch_with_bundled_runtime():
             raise SystemExit(0)
 
-        # Begin downloading hash tables before importing PySide6 and building
-        # the GUI. The worker runs concurrently with the remaining startup.
-        start_hash_sync()
+        # Show the splash first. Hash-path setup (imports pyRitoFile, ~100 ms)
+        # runs right after the splash is painted, and the network sync starts
+        # only after the main window is visible so it never competes with
+        # imports or widget construction for the GIL.
+        from LtMAO import setting
+        setting.init()  # cheap (JSON); the theme and window geometry need it
 
         from LtMAO import qtGUI
-        qtGUI.show()
+        qtGUI.show(on_splash=prepare_hash_sync, on_shown=start_hash_sync)
     except SystemExit:
         raise
     except Exception as error:

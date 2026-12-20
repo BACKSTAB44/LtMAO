@@ -75,14 +75,14 @@ class FilesTxtBinToPyTests(unittest.TestCase):
             bin_path = mod_root / "data" / "characters" / "Rengar" / "skin0.bin"
             bin_path.parent.mkdir(parents=True)
             files_txt = mod_root / "files.txt"
-            original_files_txt = "assets/file1.anm\\nassets/file2.anm\\n"
+            original_files_txt = "assets/file1.anm\nassets/file2.anm\n"
             files_txt.write_text(original_files_txt, encoding="utf-8")
 
             custom_dir = temp_root / "custom_hashes"
             custom_dir.mkdir()
             custom_table = custom_dir / "hashes.game.txt"
             custom_table.write_text(
-                "0123456789abcdef known/custom/path.anm\\n",
+                "0123456789abcdef known/custom/path.anm\n",
                 encoding="utf-8",
             )
 

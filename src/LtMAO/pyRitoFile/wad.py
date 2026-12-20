@@ -443,6 +443,10 @@ class WAD:
             # of thousands of records, so bulk unpacking avoids that call overhead.
             chunk_count, = bs.read_u32()
             chunk_struct = _WAD_CHUNK_V2 if major >= 2 else _WAD_CHUNK_V1
+            table_offset = bs.tell()
+            remaining_bytes = bs.end() - table_offset
+            if chunk_count > remaining_bytes // chunk_struct.size:
+                raise ValueError('Truncated WAD chunk table.')
             table_size = chunk_count * chunk_struct.size
             chunk_table = bs.read(table_size)
             if len(chunk_table) != table_size:

@@ -53,6 +53,33 @@ def get_hash_separator(filename):
     return 16 if filename in WAD_HASHES else 8
 
 
+def _unique_wad_payloads(chunks):
+    """Drop repeated candidate records that point to the same WAD payload.
+
+    WAD duplicate chunks reuse the original file offset and compressed payload.
+    Hash extraction depends on asset bytes, not the chunk's path/hash, so an
+    identical payload only needs to be inspected once. Keep the extension in
+    the identity because known path extensions determine which parser is used.
+    """
+    seen = set()
+    unique = []
+    duplicates = 0
+    for chunk in chunks:
+        identity = (
+            chunk.offset,
+            chunk.compressed_size,
+            chunk.decompressed_size,
+            chunk.compression_type,
+            chunk.extension,
+        )
+        if identity in seen:
+            duplicates += 1
+            continue
+        seen.add(identity)
+        unique.append(chunk)
+    return unique, duplicates
+
+
 def _extract_worker_count(batch_count):
     """Use a small worker budget and leave CPU capacity for the GUI."""
     if batch_count <= 0:
@@ -220,6 +247,7 @@ class ExtractedHashes:
         persistence_elapsed = 0.0
         wad_count = 0
         wad_candidate_count = 0
+        wad_duplicate_count = 0
         raw_scan_fallback_count = 0
         raw_scan_fallback_lock = threading.Lock()
 
@@ -539,7 +567,7 @@ class ExtractedHashes:
                 recover_raw_mappings()
 
         def extract_wad(path):
-            nonlocal wad_candidate_count
+            nonlocal wad_candidate_count, wad_duplicate_count
             wad = pyRitoFile.wad.WAD().read(path)
 
             # Use known WAD paths to avoid decompressing already identified
@@ -557,6 +585,11 @@ class ExtractedHashes:
                 )
             ]
             wad_candidate_count += len(candidates)
+            if not candidates:
+                return
+
+            candidates, duplicates = _unique_wad_payloads(candidates)
+            wad_duplicate_count += duplicates
             if not candidates:
                 return
 
@@ -753,6 +786,7 @@ class ExtractedHashes:
         print(
             f'hash_helper: Finish: Extract: {len(file_paths)} input(s), '
             f'{wad_count} WAD(s), {wad_candidate_count} candidate WAD chunks, '
+            f'{wad_duplicate_count} duplicate payloads skipped, '
             f'{len(direct_assets)} direct assets, '
             f'{raw_scan_fallback_count} BIN recovery scans; '
             f'WAD {wad_elapsed:.2f}s, direct {direct_elapsed:.2f}s, '

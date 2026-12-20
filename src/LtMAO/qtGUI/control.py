@@ -209,6 +209,15 @@ def build_hash_helper(widget: QWidget):
     button.setText('❌ Clear Extract hash')
     button.clicked.connect(lambda event: hash_helper.ExtractedHashes.clear_extract_hashes(*hash_helper.ALL_HASHES))
     layout2.addWidget(button)
+    button = QToolButton()
+    button.setText('🔄 Sync CDTB now')
+    button.clicked.connect(
+        lambda event: helper.SafeThread.start(
+            'hash_helper_sync_manual',
+            lambda: hash_helper.CDTBHashes.sync_all(force=True),
+        )
+    )
+    layout2.addWidget(button)
     layout2.addStretch()
     layout.addLayout(layout2)
 

@@ -627,6 +627,7 @@ def build_bumpath(widget: QWidget):
 
     # action layout
     layout7 = QHBoxLayout()
+    layout7.setSpacing(4)
     reset_button = QToolButton()
     reset_button.setText('❌ Reset')
     reset_button.setMinimumWidth(130)
@@ -652,13 +653,21 @@ def build_bumpath(widget: QWidget):
     combine_checkbox.clicked.connect(combine_cmd)
     layout7.addWidget(combine_checkbox)
     layout7.addStretch()
+    # Keep the prefix editor and its button grouped tightly so the full
+    # "Apply Prefix" label remains visible in narrower windows.
+    prefix_layout = QHBoxLayout()
+    prefix_layout.setContentsMargins(0, 0, 0, 0)
+    prefix_layout.setSpacing(2)
     edit_line = QLineEdit()
     edit_line.setText('bum')
-    layout7.addWidget(edit_line)
+    edit_line.setMinimumWidth(80)
+    edit_line.setMaximumWidth(130)
+    prefix_layout.addWidget(edit_line, stretch=1)
     edit_button = QToolButton()
     edit_button.setText('🔗 Apply Prefix')
-    edit_button.setMinimumWidth(130)
-    layout7.addWidget(edit_button)
+    edit_button.setMinimumWidth(155)
+    prefix_layout.addWidget(edit_button)
+    layout7.addLayout(prefix_layout)
     bum_button = QToolButton()
     bum_button.setText('🍑 Bum')
     bum_button.setMinimumWidth(130)
@@ -691,6 +700,20 @@ def build_bumpath(widget: QWidget):
 
     consolidate_checkbox.clicked.connect(consolidate_cmd)
     options_layout.addWidget(consolidate_checkbox)
+    skip_audio_checkbox = QCheckBox()
+    skip_audio_checkbox.setText('🔇 Skip Audio Files')
+    skip_audio_checkbox.setChecked(
+        setting.get('bumpath.skip_audio_files', False)
+    )
+
+    def skip_audio_cmd():
+        setting.set(
+            'bumpath.skip_audio_files', skip_audio_checkbox.isChecked()
+        )
+        setting.save()
+
+    skip_audio_checkbox.clicked.connect(skip_audio_cmd)
+    options_layout.addWidget(skip_audio_checkbox)
     options_layout.addStretch()
     layout.addLayout(options_layout)
 
@@ -1017,6 +1040,7 @@ def build_bumpath(widget: QWidget):
                     setting.get('bumpath.combine_linked', False),
                     setting.get('bumpath.split_vfx', True),
                     setting.get('bumpath.consolidate_assets', True),
+                    setting.get('bumpath.skip_audio_files', False),
                 )
             helper.SafeThread.start('bumpath', bum_thrd)
 

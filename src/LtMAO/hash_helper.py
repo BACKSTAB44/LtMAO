@@ -357,6 +357,9 @@ class CDTBHashes:
                         if filename in ALL_HASHES
                         and isinstance(etag, str)
                         and etag
+                        and etag.isascii()
+                        and '\\r' not in etag
+                        and '\\n' not in etag
                     }
                     if etag_data == loaded_etags:
                         etag_fingerprint = hashlib.sha256(etag_bytes).hexdigest()

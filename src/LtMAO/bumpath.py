@@ -1,57 +1,280 @@
+"""Repath BIN asset references and their source files.
+
+The Qt frontend keeps LtMAO's existing workflow.  This module provides the
+Bumpath engine: source indexing, cached/cycle-safe dependency scanning,
+string and hashed-reference repathing, linked BIN combining, VFX splitting,
+and protected VFX-asset consolidation.
+"""
 from LtMAO import lepath, pyRitoFile, hash_helper
-import os, os.path, shutil
+
+import json
+import os
+import re
+import shutil
+import threading
+
+
+BINType = pyRitoFile.bin.BINType
+BINHasher = pyRitoFile.bin.BINHasher
+WADHasher = pyRitoFile.wad.WADHasher
+MAX_VALUE_DEPTH = 64
+CONSOLIDATABLE_EXTS = (".tex", ".dds", ".png", ".jpg", ".scb", ".sco")
+
+
+def _normalize(path):
+    return str(path).replace("\\", "/").strip().lower()
+
+
+def _relative_path(path):
+    return _normalize(path).lstrip("/")
+
+
+def _long_path(path):
+    """Return a Windows extended-length path without changing normal paths."""
+    value = os.path.abspath(os.fspath(path))
+    if os.name != "nt" or value.startswith("\\\\?\\"):
+        return value
+    if value.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + value.lstrip("\\")
+    return "\\\\?\\" + value
+
 
 def unify_path(path):
-    # if the path is straight up hex
-    # ex: ec9584b0506c2abb -> ec9584b0506c2abb
-    if pyRitoFile.wad.WADHasher.is_hash(path):
-        return path
-    # if the path is hashed file 
-    # ex: ec9584b0506c2abb.bin -> ec9584b0506c2abb
-    basename = path.split('.')[0]
-    if pyRitoFile.wad.WADHasher.is_hash(basename):
+    """Return the canonical WAD path key for a raw or already-hashed path."""
+    value = _relative_path(path)
+    if WADHasher.is_hash(value):
+        return value
+    basename = value.rsplit("/", 1)[-1].split(".", 1)[0]
+    if WADHasher.is_hash(basename):
         return basename
-    # if the path is pure raw
-    # ex: data/effects.bin -> ec9584b0506c2abb
-    return pyRitoFile.wad.WADHasher.raw_to_hex(path)
+    return WADHasher.raw_to_hex(value)
+
 
 def is_character_bin(path):
-    path = path.lower()
-    if 'characters/' in path and path.endswith('.bin'):
-        chars = path.split('characters/')[1].replace('.bin', '').split('/')
-        return chars[0] == chars[1]
-    return False
+    """True for a champion root BIN (characters/name/name.bin)."""
+    value = _normalize(path)
+    if "characters/" not in value or not value.endswith(".bin"):
+        return False
+    after = value.split("characters/", 1)[1][:-4]
+    parts = after.split("/")
+    return len(parts) >= 2 and parts[0] == parts[1]
+
 
 def bum_path(path, prefix):
-    if '/' in path:
-        first_slash = path.index('/')
-        path = path[:first_slash] + f'/{prefix}' + path[first_slash:]
+    """Insert prefix after the first segment, without inserting it twice."""
+    value = str(path).replace("\\", "/")
+    prefix = str(prefix or "").strip().strip("/")
+    if not value or not prefix:
+        return value
+    parts = value.split("/")
+    if len(parts) >= 2 and parts[1].casefold() == prefix.casefold():
+        return value
+    if parts and parts[0].casefold() == prefix.casefold():
+        return value
+    if len(parts) >= 2:
+        parts.insert(1, prefix)
+        return "/".join(parts)
+    return prefix + "/" + value
+
+
+def _is_asset_string(value):
+    if not isinstance(value, str):
+        return False
+    lower = _normalize(value)
+    return (
+        "assets/" in lower
+        or "data/" in lower
+        or "characters/" in lower
+        or "particles/" in lower
+        or "materials/" in lower
+        or lower.endswith((".tex", ".anm", ".dds", ".png", ".jpg"))
+    )
+
+
+def _is_copyable_asset(value):
+    if not isinstance(value, str):
+        return False
+    lower = _normalize(value)
+    return ("assets/" in lower or "data/" in lower) and not lower.endswith(".bin")
+
+
+def _is_consolidatable_asset(value):
+    if not isinstance(value, str):
+        return False
+    lower = _normalize(value)
+    return (
+        ("assets/" in lower)
+        and lower.endswith(CONSOLIDATABLE_EXTS)
+    )
+
+
+def _hash_text(value):
+    return isinstance(value, str) and len(value) in (8, 16) and all(
+        char in "0123456789abcdefABCDEF" for char in value
+    )
+
+
+def _resolve_hashed_path(value, value_type, hashtables, custom_file_paths=None):
+    """Resolve a typed BIN path hash to its original path when known."""
+    if not _hash_text(value):
+        return None
+    custom_file_paths = custom_file_paths or {}
+    key = value.lower()
+    if value_type == BINType.FILE or len(key) == 16:
+        if key in custom_file_paths:
+            return custom_file_paths[key]
+        resolved = WADHasher.hex_to_raw(hashtables, key)
+    elif value_type in (BINType.HASH, BINType.LINK):
+        resolved = BINHasher.hex_to_raw(hashtables, key)
     else:
-        path = f'{prefix}/' + path
-    return path
+        return None
+    if not isinstance(resolved, str) or _hash_text(resolved):
+        return None
+    return resolved
+
+
+def _value_field(value):
+    """Nested complex values are represented by BINField instances."""
+    return isinstance(value, pyRitoFile.bin.BINField)
+
+
+def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
+                      custom_file_paths=None):
+    """Append (path, kind) tuples found anywhere inside a typed value tree."""
+    if depth >= MAX_VALUE_DEPTH:
+        return
+    if value_type == BINType.STRING:
+        if _is_asset_string(value):
+            output.append((value, "string"))
+        return
+    if value_type in (BINType.FILE, BINType.HASH, BINType.LINK):
+        path = _resolve_hashed_path(
+            value, value_type, hashtables, custom_file_paths
+        )
+        if path and _is_asset_string(path):
+            output.append((path, "file" if value_type == BINType.FILE else "hash"))
+        return
+
+    if not _value_field(value):
+        return
+    next_depth = depth + 1
+    if value_type in (BINType.LIST, BINType.LIST2):
+        for item in value.data or ():
+            _walk_typed_paths(
+                item, value.value_type, hashtables, output, next_depth,
+                custom_file_paths
+            )
+    elif value_type in (BINType.POINTER, BINType.EMBED):
+        for field in value.data or ():
+            _walk_field_paths(
+                field, hashtables, output, next_depth, custom_file_paths
+            )
+    elif value_type == BINType.MAP:
+        for key, item in (value.data or {}).items():
+            _walk_typed_paths(
+                key, value.key_type, hashtables, output, next_depth,
+                custom_file_paths
+            )
+            _walk_typed_paths(
+                item, value.value_type, hashtables, output, next_depth,
+                custom_file_paths
+            )
+    elif value_type == BINType.OPTION and value.data is not None:
+        _walk_typed_paths(
+            value.data, value.value_type, hashtables, output, next_depth,
+            custom_file_paths
+        )
+
+
+def _walk_field_paths(field, hashtables, output, depth=0, custom_file_paths=None):
+    _walk_typed_paths(
+        field.data, field.type, hashtables, output, depth, custom_file_paths
+    )
+
+
+def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None):
+    paths = []
+    for entry in bin_file.entries or ():
+        for field in entry.data or ():
+            _walk_field_paths(field, hashtables, paths, 0, custom_file_paths)
+    for patch in bin_file.patches or ():
+        _walk_typed_paths(
+            patch.data, patch.type, hashtables, paths, 0, custom_file_paths
+        )
+    return paths
+
 
 def flat_list_linked_bins(source_unify_file, linked_bins):
-    res = []
-    def list_linked_bins(unify_file):
-        for linked_unify_file in linked_bins[unify_file]:
-            if linked_unify_file not in res and linked_unify_file != source_unify_file:
-                res.append(linked_unify_file)
-                list_linked_bins(linked_unify_file)
-    list_linked_bins(source_unify_file)
-    return res
+    """Flatten a linked-BIN graph once, with cycle protection."""
+    result = []
+    seen = {source_unify_file}
+    stack = list(reversed(linked_bins.get(source_unify_file, ())))
+    while stack:
+        linked = stack.pop()
+        if linked in seen:
+            continue
+        seen.add(linked)
+        result.append(linked)
+        stack.extend(reversed(linked_bins.get(linked, ())))
+    return result
 
-        
+
+def _strip_prefix_segment(path):
+    parts = [part for part in _relative_path(path).split("/") if part]
+    if len(parts) < 3 or parts[0] not in ("data", "assets"):
+        return _relative_path(path)
+    return "/".join([parts[0], *parts[2:]])
+
+
+def _inside_directory(root, path):
+    root_abs = os.path.abspath(root)
+    path_abs = os.path.abspath(path)
+    try:
+        return os.path.commonpath((root_abs, path_abs)) == root_abs
+    except ValueError:
+        return False
+
+
+def _safe_join(root, relative):
+    normalized = str(relative).replace("\\", "/").lstrip("/")
+    destination = os.path.abspath(os.path.join(root, *normalized.split("/")))
+    if not _inside_directory(root, destination):
+        raise ValueError(f"Refusing to write outside output directory: {relative}")
+    return destination
+
+
+def _read_bin(path):
+    return pyRitoFile.bin.BIN().read(
+        _long_path(path), skip_ambiguous_entries=True
+    )
+
+
+def _write_bin(bin_file, path):
+    parent = os.path.dirname(os.fspath(path))
+    if parent:
+        os.makedirs(_long_path(parent), exist_ok=True)
+    bin_file.write(_long_path(path))
+
+
+def _copy_file(source, destination):
+    os.makedirs(_long_path(os.path.dirname(destination)), exist_ok=True)
+    shutil.copy2(_long_path(source), _long_path(destination))
+
+
+def _move_file(source, destination):
+    os.makedirs(_long_path(os.path.dirname(destination)), exist_ok=True)
+    try:
+        os.replace(_long_path(source), _long_path(destination))
+    except OSError:
+        shutil.copy2(_long_path(source), _long_path(destination))
+        try:
+            os.remove(_long_path(source))
+        except OSError:
+            pass
+
+
 class Bum:
     def __init__(self):
-        self.source_dirs = [] # list of input dir
-        self.source_files = {} # map input path by unify path
-        self.source_bins = {}  # source_files but only if input path is a bin
-        self.scanned_tree = {} # map contain entry, entry contain list of unify path mentioned, unify path mentioned contain exist state and rel path
-        self.entry_prefix = {} # map prefix by entry hash
-        self.entry_name = {} # map entry raw name by entry hash
-        self.linked_bins = {} # map linked bins by source bin
-
-    def reset(self):
         self.source_dirs = []
         self.source_files = {}
         self.source_bins = {}
@@ -60,206 +283,943 @@ class Bum:
         self.entry_name = {}
         self.linked_bins = {}
 
+        self._relative_files = {}
+        self._custom_file_paths = {}
+        self._scan_cache = {}
+        self._scan_lock = threading.RLock()
+
+    def reset(self):
+        with self._scan_lock:
+            self.source_dirs = []
+            self.source_files = {}
+            self.source_bins = {}
+            self.scanned_tree = {}
+            self.entry_prefix = {}
+            self.entry_name = {}
+            self.linked_bins = {}
+            self._relative_files = {}
+            self._custom_file_paths = {}
+            self._scan_cache = {}
+
+    def _index_source_file(self, full_path, relative_path):
+        relative_path = _relative_path(relative_path)
+        key = unify_path(relative_path)
+        if key not in self.source_files:
+            self.source_files[key] = (full_path, relative_path)
+        self._relative_files.setdefault(relative_path, key)
+        if relative_path.endswith(".bin") and not is_character_bin(relative_path):
+            self.source_bins.setdefault(key, False)
+
+    def _load_custom_file_paths(self, source_dir):
+        files_txt = os.path.join(source_dir, "files.txt")
+        try:
+            with open(_long_path(files_txt), "r", encoding="utf-8-sig") as handle:
+                for line in handle:
+                    path = line.strip().replace("\\", "/")
+                    if path and not path.startswith("#"):
+                        self._custom_file_paths[
+                            WADHasher.raw_to_hex(path).lower()
+                        ] = path
+        except (OSError, UnicodeError):
+            pass
+
+    def _load_hashed_files_map(self, source_dir):
+        manifest = os.path.join(source_dir, "hashed_files.json")
+        try:
+            with open(_long_path(manifest), "r", encoding="utf-8-sig") as handle:
+                mapping = json.load(handle)
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return
+        if not isinstance(mapping, dict):
+            return
+        for hashed_name, original_path in mapping.items():
+            if not isinstance(hashed_name, str) or not isinstance(original_path, str):
+                continue
+            full_path = os.path.join(source_dir, *hashed_name.replace("\\", "/").split("/"))
+            if os.path.isfile(_long_path(full_path)):
+                self._index_source_file(full_path, original_path)
+
     def add_source_dirs(self, source_dirs):
-        self.source_dirs += source_dirs
-        # scan to get path in source dirs
-        for source_dir in self.source_dirs:
-            full_files = lepath.walk(source_dir, lambda f: True, topdown=False)
-            for full_file in full_files:
-                short_file = lepath.rel(full_file, source_dir)
-                unify_file = unify_path(short_file)
-                # we dont overwrite new path, because priority is topdown
-                if unify_file not in self.source_files:
-                    self.source_files[unify_file] = (full_file, short_file)
-                    if short_file.endswith('.bin'):
-                        self.source_bins[unify_file] = False
-
-    def scan(self):
-        self.scanned_tree = {}
-        # setting for bin entry, just a display
-        self.scanned_tree['All_BINs'] = {} 
-        self.entry_prefix['All_BINs'] = 'Uneditable'
-        self.entry_name['All_BINs'] = 'All_BINs'
-
-        # scan functions
-        def scan_value(value, value_type, entry_hash):
-            if value_type == pyRitoFile.bin.BINType.STRING:
-                value_lower = value.lower()
-                if 'assets/' in value_lower or 'data/' in value_lower:
-                    unify_file = unify_path(value)
-                    # set the scanned file exist state
-                    if unify_file in self.source_files:
-                        self.scanned_tree[entry_hash][unify_file] = (True, value)
-                    else:
-                        self.scanned_tree[entry_hash][unify_file] = (False, value)
-            elif value_type in (pyRitoFile.bin.BINType.LIST, pyRitoFile.bin.BINType.LIST2):
-                for v in value.data:
-                    scan_value(v, value_type, entry_hash)
-            elif value_type in (pyRitoFile.bin.BINType.EMBED, pyRitoFile.bin.BINType.POINTER):
-                if value.data != None:
-                    for f in value.data:
-                        scan_field(f, entry_hash)
-
-        def scan_field(field, entry_hash):
-            if field.type in (pyRitoFile.bin.BINType.LIST, pyRitoFile.bin.BINType.LIST2):
-                for v in field.data:
-                    scan_value(v, field.value_type, entry_hash)
-            elif field.type in (pyRitoFile.bin.BINType.EMBED, pyRitoFile.bin.BINType.POINTER):
-                if field.data != None:
-                    for f in field.data:
-                        scan_field(f, entry_hash)
-            elif field.type == pyRitoFile.bin.BINType.MAP:
-                for key, value in field.data.items():
-                    scan_value(key, field.key_type, entry_hash)
-                    scan_value(value, field.value_type, entry_hash)
-            elif field.type == pyRitoFile.bin.BINType.OPTION and field.value_type == pyRitoFile.bin.BINType.STRING:
-                if field.data != None:
-                    scan_value(field.data, field.value_type, entry_hash)
-            else:
-                scan_value(field.data, field.type, entry_hash)
-
-        def scan_bin(bin_path, unify_file):
-            bin = pyRitoFile.bin.BIN().read(bin_path)
-            self.linked_bins[unify_file] = []
-            for link in bin.links:
-                if is_character_bin(link):
+        with self._scan_lock:
+            for source_dir in source_dirs:
+                source_dir = os.path.abspath(os.fspath(source_dir))
+                if source_dir in self.source_dirs or not os.path.isdir(_long_path(source_dir)):
                     continue
-                unify_link = unify_path(link)
-                # set the scanned bin exist state
-                if unify_link in self.source_files:
-                    self.scanned_tree['All_BINs'][unify_link] = (True, link)
-                    # scan inside the linked bin
-                    scan_bin(self.source_files[unify_link][0], unify_link)
-                    # this is for easier combine bin, not that important
-                    self.linked_bins[unify_file].append(unify_link)
-                else:
-                    self.scanned_tree['All_BINs'][unify_link] = (False, link)
-            for entry in bin.entries:
-                entry_hash = entry.hash
-                self.scanned_tree[entry_hash] = {}
-                self.entry_prefix[entry_hash] = 'bum'
-                for field in entry.data:
-                    scan_field(field, entry_hash)
-                # unhash entry to another dict for ui display
-                if entry_hash not in self.entry_name:
-                    self.entry_name[entry_hash] = pyRitoFile.bin.BINHasher.hex_to_raw(hash_helper.Storage.hashtables, entry_hash)
+                self.source_dirs.append(source_dir)
+                for full_file in lepath.walk(source_dir, lambda filename: True, topdown=False):
+                    short_file = lepath.rel(full_file, source_dir)
+                    self._index_source_file(full_file, short_file)
+                self._load_hashed_files_map(source_dir)
+                self._load_custom_file_paths(source_dir)
+            # A new folder can satisfy old links or replace an index alias.
+            # Rebuild only metadata; the next scan will parse the new graph once.
+            self._scan_cache.clear()
+            self.scanned_tree = {}
 
-        hash_helper.Storage.read_all_hashes()
-        for unify_file in self.source_bins:
-            if self.source_bins[unify_file]:
-                full, rel = self.source_files[unify_file]
-                # source bin is obviously existed
-                self.scanned_tree['All_BINs'][unify_file] = (True, rel)
-                scan_bin(full, unify_file)
-        hash_helper.Storage.free_all_hashes()
-        self.scanned_tree = dict(sorted(self.scanned_tree.items(), key=lambda item: self.entry_name[item[0]]))
+    def _source_key(self, path):
+        normalized = _relative_path(path)
+        key = self._relative_files.get(normalized)
+        if key is not None:
+            return key
+        key = unify_path(normalized)
+        if key in self.source_files:
+            return key
+        return None
 
-    def bum(self, output_dir, ignore_missing=False, combine_linked=False):
-        def bum_value(value, value_type, entry_hash):
-            if value_type == pyRitoFile.bin.BINType.STRING:
-                value_lower = value.lower()
-                if 'assets/' in value_lower or 'data/' in value_lower:
-                    unify_file = unify_path(value_lower)
-                    if unify_file in self.scanned_tree[entry_hash]:
-                        existed, path = self.scanned_tree[entry_hash][unify_file]
-                        # only bum if the file is exsisted
-                        if existed:
-                            return bum_path(value, self.entry_prefix[entry_hash])
-            elif value_type in (pyRitoFile.bin.BINType.LIST, pyRitoFile.bin.BINType.LIST2):
-                value.data = [bum_value(v, value_type, entry_hash) for v in value.data]
-            elif value_type in (pyRitoFile.bin.BINType.EMBED, pyRitoFile.bin.BINType.POINTER):
-                if value.data != None:
-                    for f in value.data:
-                        bum_field(f, entry_hash)
+    def _file_signature(self, full_path):
+        try:
+            stat = os.stat(_long_path(full_path))
+            return stat.st_size, getattr(
+                stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000)
+            )
+        except OSError:
+            return None
+
+    def _cached_scan_metadata(self, unify_file):
+        source = self.source_files.get(unify_file)
+        if source is None:
+            return None
+        full_path, relative_path = source
+        signature = self._file_signature(full_path)
+        cached = self._scan_cache.get(unify_file)
+        if cached and cached[0] == signature:
+            return cached[1]
+        if signature is None:
+            return None
+
+        bin_file = _read_bin(full_path)
+        links = list(bin_file.links or ())
+        entries = []
+        for entry in bin_file.entries or ():
+            entry_hash = str(entry.hash)
+            entry_name = BINHasher.hex_to_raw(
+                hash_helper.Storage.hashtables, entry_hash
+            )
+            refs = []
+            seen_refs = set()
+            for field in entry.data or ():
+                found = []
+                _walk_field_paths(
+                    field, hash_helper.Storage.hashtables, found, 0,
+                    self._custom_file_paths
+                )
+                for path, kind in found:
+                    if not _is_copyable_asset(path):
+                        continue
+                    ref_key = _relative_path(path)
+                    if ref_key not in seen_refs:
+                        seen_refs.add(ref_key)
+                        refs.append(path)
+            entries.append({
+                "hash": entry_hash,
+                "name": str(entry_name),
+                "references": refs,
+            })
+        self._scan_cache[unify_file] = (
+            signature,
+            {
+                "relative_path": relative_path,
+                "links": links,
+                "entries": entries,
+            },
+        )
+        return self._scan_cache[unify_file][1]
+
+    def scan(self, selected_bins=None):
+        """Return a cached dependency scan for the requested source BINs."""
+        with self._scan_lock:
+            if selected_bins is None:
+                selected = [
+                    key for key, checked in self.source_bins.items() if checked
+                ]
+            else:
+                selected = list(selected_bins)
+            selected = [
+                key for key in selected
+                if key in self.source_files
+                and not is_character_bin(self.source_files[key][1])
+            ]
+
+            self.scanned_tree = {"All_BINs": {}}
+            self.entry_prefix["All_BINs"] = "Uneditable"
+            self.entry_name["All_BINs"] = "All_BINs"
+            self.linked_bins = {}
+            if not selected:
+                return self.scanned_tree
+
+            needs_hashes = any(
+                self._scan_cache.get(key) is None
+                or self._scan_cache[key][0] != self._file_signature(self.source_files[key][0])
+                for key in selected
+            )
+            if needs_hashes:
+                hash_helper.Storage.read_all_hashes()
+            try:
+                queue = list(selected)
+                visited = set()
+                all_bins = self.scanned_tree["All_BINs"]
+
+                while queue:
+                    unify_file = queue.pop(0)
+                    if unify_file in visited:
+                        continue
+                    visited.add(unify_file)
+                    source = self.source_files.get(unify_file)
+                    if source is None:
+                        continue
+                    full_path, relative_path = source
+                    all_bins[unify_file] = (True, relative_path)
+                    self.linked_bins.setdefault(unify_file, [])
+
+                    try:
+                        metadata = self._cached_scan_metadata(unify_file)
+                    except Exception as error:
+                        print(f"bumpath: Warning: Could not scan {relative_path}: {error}")
+                        self._scan_cache[unify_file] = (
+                            self._file_signature(full_path),
+                            {"relative_path": relative_path, "links": [], "entries": []},
+                        )
+                        continue
+                    if metadata is None:
+                        continue
+
+                    for link in metadata["links"]:
+                        if is_character_bin(link):
+                            continue
+                        linked_key = self._source_key(link)
+                        display_key = linked_key or unify_path(link)
+                        exists = linked_key is not None
+                        all_bins[display_key] = (exists, link)
+                        if exists:
+                            self.linked_bins[unify_file].append(linked_key)
+                            if linked_key not in visited:
+                                queue.append(linked_key)
+
+                    for item in metadata["entries"]:
+                        entry_hash = item["hash"]
+                        self.entry_name.setdefault(entry_hash, item["name"])
+                        self.entry_prefix.setdefault(entry_hash, "bum")
+                        entry_refs = self.scanned_tree.setdefault(entry_hash, {})
+                        for path in item["references"]:
+                            key = self._source_key(path)
+                            unify_ref = key or unify_path(path)
+                            entry_refs[unify_ref] = (key is not None, path)
+
+                self.scanned_tree = dict(sorted(
+                    self.scanned_tree.items(),
+                    key=lambda item: self.entry_name.get(item[0], item[0])
+                ))
+                return self.scanned_tree
+            finally:
+                if needs_hashes:
+                    hash_helper.Storage.free_all_hashes()
+
+    def _resolve_path(self, value, value_type, hashtables):
+        return _resolve_hashed_path(
+            value, value_type, hashtables, self._custom_file_paths
+        )
+
+    def _collect_references_for_bin(self, bin_file, hashtables):
+        references = set()
+        for entry in bin_file.entries or ():
+            prefix = self.entry_prefix.get(entry.hash, "bum")
+            for field in entry.data or ():
+                found = []
+                _walk_field_paths(
+                    field, hashtables, found, 0, self._custom_file_paths
+                )
+                for path, kind in found:
+                    if _is_copyable_asset(path):
+                        references.add((path, prefix))
+        for patch in bin_file.patches or ():
+            found = []
+            _walk_typed_paths(
+                patch.data, patch.type, hashtables, found, 0,
+                self._custom_file_paths
+            )
+            for path, kind in found:
+                if _is_copyable_asset(path):
+                    references.add((path, "bum"))
+        return references
+
+    def _repath_typed_value(self, value, value_type, prefix, hashtables,
+                            file_hash_paths, depth=0):
+        if depth >= MAX_VALUE_DEPTH:
             return value
+        if value_type == BINType.STRING:
+            return bum_path(value, prefix) if _is_asset_string(value) else value
+        if value_type in (BINType.FILE, BINType.HASH, BINType.LINK):
+            path = self._resolve_path(value, value_type, hashtables)
+            if not path or not _is_copyable_asset(path):
+                return value
+            bumped = bum_path(path, prefix)
+            if value_type == BINType.FILE or (value_type == BINType.HASH and len(str(value)) == 16):
+                new_hash = WADHasher.raw_to_hex(bumped)
+                file_hash_paths[new_hash] = bumped
+                return new_hash
+            new_hash = BINHasher.raw_to_hex(bumped.lower())
+            return new_hash
 
-        def bum_field(field, entry_hash):
-            if field.type in (pyRitoFile.bin.BINType.LIST, pyRitoFile.bin.BINType.LIST2):
-                field.data = [bum_value(value, field.value_type, entry_hash) for value in field.data]
-            elif field.type in (pyRitoFile.bin.BINType.EMBED, pyRitoFile.bin.BINType.POINTER):
-                if field.data != None:
-                    for f in field.data:
-                        bum_field(f, entry_hash)
-            elif field.type == pyRitoFile.bin.BINType.MAP:
-                field.data = {
-                    bum_value(key, field.key_type, entry_hash): bum_value(value, field.value_type, entry_hash)
-                    for key, value in field.data.items()
-                }
-            elif field.type == pyRitoFile.bin.BINType.OPTION and field.value_type == pyRitoFile.bin.BINType.STRING:
-                if field.data != None:
-                    field.data = bum_value(field.data, field.value_type, entry_hash)
+        if not _value_field(value):
+            return value
+        next_depth = depth + 1
+        if value_type in (BINType.LIST, BINType.LIST2):
+            value.data = [
+                self._repath_typed_value(
+                    item, value.value_type, prefix, hashtables,
+                    file_hash_paths, next_depth
+                )
+                for item in (value.data or ())
+            ]
+        elif value_type in (BINType.POINTER, BINType.EMBED):
+            for field in value.data or ():
+                self._repath_field(
+                    field, prefix, hashtables, file_hash_paths, next_depth
+                )
+        elif value_type == BINType.MAP:
+            value.data = {
+                self._repath_typed_value(
+                    key, value.key_type, prefix, hashtables,
+                    file_hash_paths, next_depth
+                ): self._repath_typed_value(
+                    item, value.value_type, prefix, hashtables,
+                    file_hash_paths, next_depth
+                )
+                for key, item in (value.data or {}).items()
+            }
+        elif value_type == BINType.OPTION and value.data is not None:
+            value.data = self._repath_typed_value(
+                value.data, value.value_type, prefix, hashtables,
+                file_hash_paths, next_depth
+            )
+        return value
+
+    def _repath_field(self, field, prefix, hashtables, file_hash_paths, depth=0):
+        field.data = self._repath_typed_value(
+            field.data, field.type, prefix, hashtables, file_hash_paths, depth
+        )
+
+    def _repath_bin(self, bin_file, hashtables, file_hash_paths):
+        bin_file.links = [
+            link if is_character_bin(link) or not _is_copyable_asset(link)
+            else bum_path(link, "bum")
+            for link in (bin_file.links or ())
+        ]
+        for entry in bin_file.entries or ():
+            prefix = self.entry_prefix.get(entry.hash, "bum")
+            for field in entry.data or ():
+                self._repath_field(
+                    field, prefix, hashtables, file_hash_paths, 0
+                )
+        for patch in bin_file.patches or ():
+            patch.data = self._repath_typed_value(
+                patch.data, patch.type, "bum", hashtables,
+                file_hash_paths, 0
+            )
+
+    def _combine_linked(self, seed, linked_bins, bin_outputs):
+        main_path = bin_outputs.get(seed)
+        if not main_path or not os.path.isfile(_long_path(main_path)):
+            return 0
+        linked_keys = flat_list_linked_bins(seed, linked_bins)
+        if not linked_keys:
+            return 0
+        main = _read_bin(main_path)
+        existing = {str(entry.hash).lower() for entry in (main.entries or ())}
+        merged_relpaths = set()
+        merged_count = 0
+        for linked_key in linked_keys:
+            linked_path = bin_outputs.get(linked_key)
+            if not linked_path or not os.path.isfile(_long_path(linked_path)):
+                continue
+            try:
+                linked = _read_bin(linked_path)
+            except Exception as error:
+                print(f"bumpath: Warning: Could not combine {linked_path}: {error}")
+                continue
+            for entry in linked.entries or ():
+                entry_hash = str(entry.hash).lower()
+                if entry_hash not in existing:
+                    main.entries.append(entry)
+                    existing.add(entry_hash)
+            source = self.source_files.get(linked_key)
+            if source:
+                merged_relpaths.add(_relative_path(source[1]))
+            try:
+                os.remove(_long_path(linked_path))
+            except OSError:
+                pass
+            merged_count += 1
+
+        main.links = [
+            link for link in (main.links or ())
+            if is_character_bin(link)
+            or (
+                _relative_path(link) not in merged_relpaths
+                and _strip_prefix_segment(link) not in merged_relpaths
+            )
+        ]
+        _write_bin(main, main_path)
+        print(f"bumpath: Finish: Combined {merged_count} linked BINs into {main_path}.")
+        return merged_count
+
+    def _is_skin_bin(self, rel_path):
+        stem = os.path.splitext(os.path.basename(rel_path))[0].lower()
+        return re.fullmatch(r"skin[0-9]+", stem) is not None
+
+    def _split_vfx_bin(self, bin_path, output_dir):
+        try:
+            bin_file = _read_bin(bin_path)
+        except Exception as error:
+            print(f"bumpath: Warning: Could not split VFX from {bin_path}: {error}")
+            return None
+        if not bin_file.entries:
+            return None
+        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata")
+        if all(str(entry.type).lower() == vfx_class.lower() for entry in bin_file.entries):
+            return None
+
+        vfx_entries = []
+        remaining = []
+        for entry in bin_file.entries:
+            if str(entry.type).lower() == vfx_class.lower():
+                vfx_entries.append(entry)
             else:
-                field.data = bum_value(field.data, field.type, entry_hash)
-                
-        def bum_bin(bin_path):
-            bin = pyRitoFile.bin.BIN().read(bin_path)
-            for entry in bin.entries:
-                entry_hash = entry.hash
-                for field in entry.data:
-                    bum_field(field, entry_hash)
-            bin.write(bin_path)
+                remaining.append(entry)
+        if not vfx_entries:
+            return None
 
-        # error checks
-        if len(self.scanned_tree) == 0:
-            raise Exception('bumpath: Error: No entry scanned, make sure you select at least one source BIN.')
-        if not ignore_missing:
-            for entry_hash in self.scanned_tree:
-                for unify_file in self.scanned_tree[entry_hash]:
-                    existed, short_file = self.scanned_tree[entry_hash][unify_file]
-                    if not existed:
-                        raise Exception(f'bumpath: Error: {entry_hash}/{short_file} is missing/not found in Source Folders.')
-        # actual bum
-        bum_files = {}
-        for entry_hash in self.scanned_tree:
-            prefix = self.entry_prefix[entry_hash]
-            for unify_file in self.scanned_tree[entry_hash]:
-                existed, short_file = self.scanned_tree[entry_hash][unify_file]
-                # bum outside
-                if not short_file.endswith('.bin'):
-                    short_file = bum_path(short_file, prefix)
-                if not existed:
-                    continue
-                source_file = self.source_files[unify_file][0]
-                output_file = lepath.join(output_dir, short_file.lower())
-                if len(os.path.basename(output_file)) > 255:
-                    extension = os.path.splitext(short_file)[1]
-                    basename = pyRitoFile.wad.WADHasher.raw_to_hex(short_file)
-                    if extension != '':
-                        basename += extension
-                    output_file = lepath.join(output_dir, basename)
-                # copy
-                os.makedirs(os.path.dirname(output_file), exist_ok=True)
-                shutil.copy(source_file, output_file)
-                # bum inside bins
-                if output_file.endswith('.bin'):
-                    bum_bin(output_file)
-                bum_files[unify_file] = output_file
-                print(f'bumpath: Finish: Bum {output_file}')
-        # combine bin
-        if combine_linked:
-            for unify_file in self.source_bins:
-                if self.source_bins[unify_file]:
-                    # read source bin
-                    source_bin = pyRitoFile.bin.BIN().read(bum_files[unify_file])
-                    # get all linked bin in flat 
-                    linked_unify_files = flat_list_linked_bins(unify_file, self.linked_bins)
-                    # remove scanned linked bin in source bin links
-                    new_links = []
-                    for link in source_bin.links:
-                        if not unify_path(link) in linked_unify_files:
-                            new_links.append(link)
-                    source_bin.links = new_links
-                    # append linked bin entries to source bin entries
-                    # and delete linked bin file
-                    for linked_unify_file in linked_unify_files:
-                        bum_file = bum_files[linked_unify_file]
-                        source_bin.entries += pyRitoFile.bin.BIN().read(bum_file).entries
-                        os.remove(bum_file)
-                    # write source bin
-                    source_bin.write(bum_files[unify_file])
-                    print(f'bumpath: Finish: Combine all linked BINs to {bum_files[unify_file]}.')
-        # remove empty dirs
-        for root, dirs, files in os.walk(output_dir, topdown=False):
-            if len(os.listdir(root)) == 0:
-                os.rmdir(root)
-        print(f'bumpath: Finish: Bum {output_dir}.')
+        normalized = _normalize(bin_path)
+        champ = None
+        if "characters/" in normalized:
+            parts = normalized.split("characters/", 1)[1].split("/")
+            if parts and parts[0]:
+                champ = parts[0]
+        stem = os.path.splitext(os.path.basename(bin_path))[0].lower()
+        if not self._is_skin_bin(stem + ".bin"):
+            return None
+        if champ:
+            file_name = f"{champ}_vfx_{stem}.bin"
+            link_name = f"{champ[:1].upper() + champ[1:]}_vfx_{stem}.bin"
+        else:
+            file_name = f"{stem}_vfx.bin"
+            link_name = f"{stem[:1].upper() + stem[1:]}_vfx.bin"
+
+        data_root = os.path.abspath(output_dir)
+        current = os.path.dirname(os.path.abspath(bin_path))
+        while current and current != os.path.dirname(current):
+            if os.path.basename(current).lower() == "data":
+                data_root = os.path.dirname(current)
+                break
+            current = os.path.dirname(current)
+        data_dir = os.path.join(data_root, "data")
+        new_bin_path = os.path.join(data_dir, file_name)
+        new_bin = pyRitoFile.bin.BIN(
+            signature="PROP", version=3, is_patch=False,
+            links=[], entries=vfx_entries, patches=[]
+        )
+        _write_bin(new_bin, new_bin_path)
+
+        bin_file.entries = remaining
+        bin_file.links = list(bin_file.links or ())
+        link_string = "DATA/" + link_name
+        if not any(link.lower() == link_string.lower() for link in bin_file.links):
+            bin_file.links.append(link_string)
+        _write_bin(bin_file, bin_path)
+        print(f"bumpath: Finish: Split {len(vfx_entries)} VFX entries to {new_bin_path}.")
+        return new_bin_path
+
+    def _walk_string_paths(self, value, value_type, output, depth=0):
+        if depth >= MAX_VALUE_DEPTH:
+            return
+        if value_type == BINType.STRING:
+            if _is_consolidatable_asset(value):
+                output.append(value)
+            return
+        if not _value_field(value):
+            return
+        next_depth = depth + 1
+        if value_type in (BINType.LIST, BINType.LIST2):
+            for item in value.data or ():
+                self._walk_string_paths(item, value.value_type, output, next_depth)
+        elif value_type in (BINType.POINTER, BINType.EMBED):
+            for field in value.data or ():
+                self._walk_string_paths(
+                    field.data, field.type, output, next_depth
+                )
+        elif value_type == BINType.MAP:
+            for key, item in (value.data or {}).items():
+                self._walk_string_paths(key, value.key_type, output, next_depth)
+                self._walk_string_paths(item, value.value_type, output, next_depth)
+        elif value_type == BINType.OPTION and value.data is not None:
+            self._walk_string_paths(
+                value.data, value.value_type, output, next_depth
+            )
+
+    def _walk_file_paths(self, value, value_type, hashtables, output, depth=0,
+                         file_hash_paths=None):
+        if depth >= MAX_VALUE_DEPTH:
+            return
+        if value_type == BINType.FILE:
+            path = self._resolve_path(
+                value, BINType.FILE, hashtables
+            )
+            if path and _is_consolidatable_asset(path):
+                output.append(path)
+            elif file_hash_paths and isinstance(value, str):
+                path = file_hash_paths.get(value.lower())
+                if path and _is_consolidatable_asset(path):
+                    output.append(path)
+            return
+        if not _value_field(value):
+            return
+        next_depth = depth + 1
+        if value_type in (BINType.LIST, BINType.LIST2):
+            for item in value.data or ():
+                self._walk_file_paths(
+                    item, value.value_type, hashtables, output,
+                    next_depth, file_hash_paths
+                )
+        elif value_type in (BINType.POINTER, BINType.EMBED):
+            for field in value.data or ():
+                self._walk_file_paths(
+                    field.data, field.type, hashtables, output,
+                    next_depth, file_hash_paths
+                )
+        elif value_type == BINType.MAP:
+            for key, item in (value.data or {}).items():
+                self._walk_file_paths(
+                    key, value.key_type, hashtables, output,
+                    next_depth, file_hash_paths
+                )
+                self._walk_file_paths(
+                    item, value.value_type, hashtables, output,
+                    next_depth, file_hash_paths
+                )
+        elif value_type == BINType.OPTION and value.data is not None:
+            self._walk_file_paths(
+                value.data, value.value_type, hashtables, output,
+                next_depth, file_hash_paths
+            )
+
+    def _rewrite_string_paths(self, value, value_type, path_map, depth=0):
+        if depth >= MAX_VALUE_DEPTH:
+            return False
+        if value_type == BINType.STRING:
+            replacement = path_map.get(str(value).lower())
+            if replacement is not None and replacement != value:
+                return replacement
+            return value
+        if not _value_field(value):
+            return value
+        changed = False
+        next_depth = depth + 1
+        if value_type in (BINType.LIST, BINType.LIST2):
+            new_items = []
+            for item in value.data or ():
+                replacement = self._rewrite_string_paths(
+                    item, value.value_type, path_map, next_depth
+                )
+                if replacement is not item:
+                    changed = True
+                new_items.append(replacement)
+            value.data = new_items
+        elif value_type in (BINType.POINTER, BINType.EMBED):
+            for field in value.data or ():
+                replacement = self._rewrite_string_paths(
+                    field.data, field.type, path_map, next_depth
+                )
+                if replacement is not field.data:
+                    field.data = replacement
+                    changed = True
+        elif value_type == BINType.MAP:
+            new_map = {}
+            for key, item in (value.data or {}).items():
+                new_key = self._rewrite_string_paths(
+                    key, value.key_type, path_map, next_depth
+                )
+                new_value = self._rewrite_string_paths(
+                    item, value.value_type, path_map, next_depth
+                )
+                if new_key is not key or new_value is not item:
+                    changed = True
+                new_map[new_key] = new_value
+            value.data = new_map
+        elif value_type == BINType.OPTION and value.data is not None:
+            replacement = self._rewrite_string_paths(
+                value.data, value.value_type, path_map, next_depth
+            )
+            if replacement is not value.data:
+                value.data = replacement
+                changed = True
+        return changed
+
+    def _consolidate_vfx_bin(self, bin_path, output_dir, prefix, champ,
+                             skin_num, shared_assets, protected_global,
+                             hashtables, file_hash_paths):
+        try:
+            bin_file = _read_bin(bin_path)
+        except Exception as error:
+            print(f"bumpath: Warning: Could not consolidate {bin_path}: {error}")
+            return 0
+        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata")
+        vfx_references = []
+        protected_local = set()
+
+        for entry in bin_file.entries or ():
+            is_vfx = str(entry.type).lower() == vfx_class.lower()
+            for field in entry.data or ():
+                strings = []
+                self._walk_string_paths(field.data, field.type, strings)
+                if is_vfx:
+                    vfx_references.extend(strings)
+                else:
+                    protected_local.update(path.lower() for path in strings)
+                file_refs = []
+                self._walk_file_paths(
+                    field.data, field.type, hashtables, file_refs, 0,
+                    file_hash_paths
+                )
+                protected_local.update(path.lower() for path in file_refs)
+
+        unique_refs = []
+        seen = set()
+        skipped_shared = 0
+        for original in vfx_references:
+            lower = original.lower()
+            if lower in seen:
+                continue
+            seen.add(lower)
+            if lower in protected_local or lower in protected_global:
+                skipped_shared += 1
+                continue
+            unique_refs.append(original)
+        if not unique_refs:
+            return 0
+
+        folder = f"skin{skin_num}_{champ.lower()}_particles"
+        folder_segments = f"{prefix}/{folder}" if prefix else folder
+        used_names = set()
+        path_map = {}
+        for original in unique_refs:
+            lower = original.lower()
+            if lower in shared_assets:
+                path_map[lower] = shared_assets[lower]
+                continue
+            normalized = original.replace("\\", "/")
+            basename = normalized.rsplit("/", 1)[-1]
+            candidate = basename
+            stem, extension = os.path.splitext(basename)
+            counter = 2
+            while candidate.lower() in used_names:
+                candidate = f"{stem}_{counter}{extension}"
+                counter += 1
+            used_names.add(candidate.lower())
+            segments = [part for part in normalized.split("/") if part]
+            asset_index = next(
+                (i for i, part in enumerate(segments)
+                 if part.lower() == "assets"),
+                None
+            )
+            if asset_index is None:
+                continue
+            assets_literal = segments[asset_index]
+            new_path = f"{assets_literal}/{folder_segments}/{candidate}"
+            path_map[lower] = new_path
+
+        rewrite_map = {}
+        moved = 0
+        for old_lower, new_path in path_map.items():
+            try:
+                source = _safe_join(output_dir, old_lower)
+                destination = _safe_join(output_dir, new_path.lower())
+            except ValueError:
+                continue
+            if os.path.abspath(source) == os.path.abspath(destination):
+                continue
+            if not os.path.exists(_long_path(source)):
+                if os.path.exists(_long_path(destination)):
+                    rewrite_map[old_lower] = new_path
+                continue
+            if os.path.exists(_long_path(destination)):
+                try:
+                    os.remove(_long_path(source))
+                except OSError:
+                    pass
+                success = True
+            else:
+                try:
+                    _move_file(source, destination)
+                    success = True
+                except OSError as error:
+                    print(f"bumpath: Warning: Could not move {source}: {error}")
+                    success = False
+            if success:
+                rewrite_map[old_lower] = new_path
+                shared_assets[old_lower] = new_path
+                moved += 1
+
+        touched = False
+        for entry in bin_file.entries or ():
+            if str(entry.type).lower() != vfx_class.lower():
+                continue
+            for field in entry.data or ():
+                replacement = self._rewrite_string_paths(
+                    field.data, field.type, rewrite_map
+                )
+                if replacement is not field.data:
+                    field.data = replacement
+                    touched = True
+        if touched:
+            _write_bin(bin_file, bin_path)
+        if skipped_shared:
+            print(
+                f"bumpath: Kept {skipped_shared} shared VFX asset references in place."
+            )
+        return moved
+
+    def bum(self, output_dir, ignore_missing=False, combine_linked=False,
+            split_vfx=True, consolidate_assets=True):
+        """Write a repathed copy of the selected source BINs and their assets."""
+        with self._scan_lock:
+            selected = [
+                key for key, checked in self.source_bins.items()
+                if checked and key in self.source_files
+                and not is_character_bin(self.source_files[key][1])
+            ]
+            if not selected:
+                raise Exception(
+                    "bumpath: Error: No source BIN selected. Select at least one source BIN."
+                )
+
+            output_dir = os.path.abspath(os.fspath(output_dir))
+            hash_helper.Storage.read_all_hashes()
+            try:
+                # Discover the selected linked-BIN graph iteratively. Every file is
+                # parsed once in this pass, and the visited set prevents cycles.
+                queue = list(selected)
+                visited = set()
+                bins = {}
+                links_of = {}
+                while queue:
+                    key = queue.pop(0)
+                    if key in visited:
+                        continue
+                    visited.add(key)
+                    source = self.source_files.get(key)
+                    if source is None:
+                        continue
+                    full_path, relative_path = source
+                    try:
+                        bin_file = _read_bin(full_path)
+                    except Exception as error:
+                        if key in selected:
+                            raise Exception(
+                                f"bumpath: Could not read selected BIN {relative_path}: {error}"
+                            ) from error
+                        print(
+                            f"bumpath: Warning: Skipping unreadable linked BIN "
+                            f"{relative_path}: {error}"
+                        )
+                        continue
+                    bins[key] = bin_file
+                    linked_keys = []
+                    for link in bin_file.links or ():
+                        if is_character_bin(link):
+                            continue
+                        linked_key = self._source_key(link)
+                        if linked_key is not None:
+                            linked_keys.append(linked_key)
+                            if linked_key not in visited:
+                                queue.append(linked_key)
+                    links_of[key] = linked_keys
+
+                # Collect every referenced payload before writing. This lets
+                # missing-file validation stop the operation before partial output.
+                references = set()
+                for key, bin_file in bins.items():
+                    references.update(
+                        self._collect_references_for_bin(
+                            bin_file, hash_helper.Storage.hashtables
+                        )
+                    )
+
+                missing = []
+                for path, entry_prefix in references:
+                    if self._source_key(path) is None:
+                        missing.append(path)
+                if missing and not ignore_missing:
+                    preview = "\n".join(f"  - {path}" for path in sorted(set(missing))[:30])
+                    more = len(set(missing)) - 30
+                    if more > 0:
+                        preview += f"\n  ... and {more} more"
+                    raise Exception(
+                        "bumpath: Error: Referenced files are missing from Source Folders:\n"
+                        + preview
+                    )
+
+                os.makedirs(_long_path(output_dir), exist_ok=True)
+                bin_outputs = {}
+                key_to_rel = {}
+                file_hash_paths = {}
+                result = {
+                    "bins_processed": 0,
+                    "assets_copied": 0,
+                    "missing": len(set(missing)),
+                    "combined": 0,
+                    "vfx_split": 0,
+                    "assets_consolidated": 0,
+                }
+
+                for key, bin_file in bins.items():
+                    source = self.source_files[key]
+                    relative_path = source[1]
+                    # Linked paths are repathed just like string references, but
+                    # champion-root links remain untouched.
+                    for index, link in enumerate(bin_file.links or ()):
+                        if not is_character_bin(link) and _is_copyable_asset(link):
+                            bin_file.links[index] = bum_path(link, "bum")
+                    for entry in bin_file.entries or ():
+                        prefix = self.entry_prefix.get(entry.hash, "bum")
+                        for field in entry.data or ():
+                            self._repath_field(
+                                field, prefix, hash_helper.Storage.hashtables,
+                                file_hash_paths, 0
+                            )
+                    for patch in bin_file.patches or ():
+                        patch.data = self._repath_typed_value(
+                            patch.data, patch.type, "bum",
+                            hash_helper.Storage.hashtables, file_hash_paths, 0
+                        )
+
+                    output_path = _safe_join(output_dir, _relative_path(relative_path))
+                    _write_bin(bin_file, output_path)
+                    bin_outputs[key] = output_path
+                    key_to_rel[key] = _relative_path(relative_path)
+                    result["bins_processed"] += 1
+                    print(f"bumpath: Finish: Repath BIN {output_path}")
+
+                # Copy every referenced file to its prefixed relative path.
+                copied = set()
+                for asset, asset_prefix in sorted(references, key=lambda item: (item[0].lower(), item[1])):
+                    source_key = self._source_key(asset)
+                    if source_key is None:
+                        continue
+                    source_file = self.source_files[source_key][0]
+                    output_rel = _relative_path(bum_path(asset, asset_prefix))
+                    destination = _safe_join(output_dir, output_rel)
+                    if output_rel in copied:
+                        continue
+                    copied.add(output_rel)
+                    _copy_file(source_file, destination)
+                    result["assets_copied"] += 1
+                    print(f"bumpath: Finish: Copy {destination}")
+
+                if combine_linked:
+                    for seed in selected:
+                        result["combined"] += self._combine_linked(
+                            seed, links_of, bin_outputs
+                        )
+
+                split_outputs = {}
+                if split_vfx:
+                    for seed in selected:
+                        source = self.source_files.get(seed)
+                        if not source or not self._is_skin_bin(source[1]):
+                            continue
+                        main_path = bin_outputs.get(seed)
+                        if not main_path:
+                            continue
+                        split_path = self._split_vfx_bin(main_path, output_dir)
+                        if split_path:
+                            split_outputs[seed] = split_path
+                            result["vfx_split"] += 1
+
+                if consolidate_assets:
+                    protected_global = set()
+                    all_output_bins = [
+                        path for path in list(bin_outputs.values()) + list(split_outputs.values())
+                        if os.path.isfile(_long_path(path))
+                    ]
+                    for path in all_output_bins:
+                        try:
+                            output_bin = _read_bin(path)
+                        except Exception:
+                            continue
+                        for entry in output_bin.entries or ():
+                            is_vfx = (
+                                str(entry.type).lower()
+                                == BINHasher.raw_to_hex("vfxsystemdefinitiondata").lower()
+                            )
+                            for field in entry.data or ():
+                                strings = []
+                                self._walk_string_paths(
+                                    field.data, field.type, strings
+                                )
+                                if not is_vfx:
+                                    protected_global.update(
+                                        item.lower() for item in strings
+                                    )
+                                file_refs = []
+                                self._walk_file_paths(
+                                    field.data, field.type,
+                                    hash_helper.Storage.hashtables, file_refs, 0,
+                                    file_hash_paths
+                                )
+                                protected_global.update(
+                                    item.lower() for item in file_refs
+                                )
+
+                    shared_assets = {}
+                    for seed in selected:
+                        source = self.source_files.get(seed)
+                        if not source:
+                            continue
+                        normalized = _normalize(source[1])
+                        if "characters/" not in normalized:
+                            continue
+                        champ = normalized.split("characters/", 1)[1].split("/", 1)[0]
+                        stem = os.path.splitext(os.path.basename(source[1]))[0]
+                        skin_match = re.fullmatch(r"skin([0-9]+)", stem, re.IGNORECASE)
+                        if not champ or not skin_match:
+                            continue
+                        targets = []
+                        if seed in bin_outputs:
+                            targets.append(bin_outputs[seed])
+                        if seed in split_outputs:
+                            targets.append(split_outputs[seed])
+                        for target in targets:
+                            result["assets_consolidated"] += self._consolidate_vfx_bin(
+                                target, output_dir, "bum", champ,
+                                int(skin_match.group(1)), shared_assets,
+                                protected_global, hash_helper.Storage.hashtables,
+                                file_hash_paths
+                            )
+
+                # Keep the File(xxh64) paths resolvable for downstream tools.
+                if file_hash_paths:
+                    files_txt = os.path.join(output_dir, "files.txt")
+                    with open(_long_path(files_txt), "w", encoding="utf-8", newline="\n") as handle:
+                        handle.write("\n".join(sorted(set(file_hash_paths.values()))))
+
+                # Remove empty folders left after combining linked BINs.
+                for root, dirs, files in os.walk(_long_path(output_dir), topdown=False):
+                    for directory in dirs:
+                        child = os.path.join(root, directory)
+                        try:
+                            if not os.listdir(_long_path(child)):
+                                os.rmdir(_long_path(child))
+                        except OSError:
+                            pass
+
+                print(
+                    "bumpath: Finish: "
+                    f"{result['bins_processed']} BINs, "
+                    f"{result['assets_copied']} assets, "
+                    f"{result['combined']} linked BINs combined, "
+                    f"{result['vfx_split']} VFX splits, "
+                    f"{result['assets_consolidated']} VFX assets consolidated."
+                )
+                return result
+            finally:
+                hash_helper.Storage.free_all_hashes()

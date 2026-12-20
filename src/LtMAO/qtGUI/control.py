@@ -2741,7 +2741,27 @@ def build_setting(widget: QWidget):
     layout2.addStretch()
     layout.addLayout(layout2)
 
-    # restart + update + support
+    # automatic updates
+    layout2 = QHBoxLayout()
+    auto_update_checkbox = QCheckBox('Automatically install updates')
+    auto_update_checkbox.setToolTip(
+        'Install new version-file releases automatically and restart LtMAO-nxt.'
+    )
+    auto_update_checkbox.setChecked(setting.get('updater.auto_update', False))
+
+    def set_auto_update(enabled):
+        setting.set('updater.auto_update', bool(enabled))
+        setting.save()
+
+    auto_update_checkbox.toggled.connect(set_auto_update)
+    layout2.addWidget(auto_update_checkbox)
+    layout2.addWidget(
+        QLabel('Otherwise, LtMAO-nxt will ask before installing a new release.')
+    )
+    layout2.addStretch()
+    layout.addLayout(layout2)
+
+    # restart + support
     layout2 = QHBoxLayout()
     button = QToolButton()
     button.setText('♻️ Restart LtMAO-nxt')
@@ -2776,57 +2796,6 @@ def build_setting(widget: QWidget):
         qtwidgets.app.quit()
         
     button.clicked.connect(restart_cmd)
-    layout2.addWidget(button)
-    button = QToolButton()
-    button.setText('🛠️ Redownload LtMAO-nxt')
-    def redownload_ltmao():
-        def redownload_thrd():
-            def to_human(size): 
-                return str(size >> ((max(size.bit_length()-1, 0)//10)*10)) + ["", " KB", " MB", " GB", " TB", " PB", " EB"][max(size.bit_length()-1, 0)//10]
-            
-            import requests
-            local_file = './LtMAO-nxt.zip'
-            remote_file = 'https://codeload.github.com/BACKSTAB44/LtMAO/zip/refs/heads/nxt'
-            # GET request
-            get = requests.get(remote_file, stream=True, timeout=(10, 60))
-            get.raise_for_status()
-            # download update
-            bytes_downloaded = 0
-            chunk_size = 1024**2
-            bytes_downloaded_log = 0
-            bytes_downloaded_log_limit = 1024**2
-            with open(local_file, 'wb') as f:
-                for chunk in get.iter_content(chunk_size):
-                    chunk_length = len(chunk)
-                    bytes_downloaded += chunk_length
-                    f.write(chunk)
-                    bytes_downloaded_log += chunk_length
-                    if bytes_downloaded_log > bytes_downloaded_log_limit:
-                        print(
-                            f'update_ltmao: Downloading: {remote_file}: {to_human(bytes_downloaded)}')
-                        bytes_downloaded_log = 0
-            print(f'update_ltmao: Finish: Download: {local_file}')
-            # extract update
-            import zipfile
-            with zipfile.ZipFile(local_file, 'r') as zip:
-                for zipinfo in zip.infolist():
-                    # Strip only the archive's leading folder, not any later match.
-                    if zipinfo.filename.startswith('LtMAO-nxt/'):
-                        zipinfo.filename = zipinfo.filename[len('LtMAO-nxt/'):]
-                    if not zipinfo.filename:
-                        continue
-                    try:
-                        zip.extract(zipinfo, '.')
-                    except Exception as e:
-                        filename = zipinfo.filename
-                        print(f'update_ltmao: Error but ignored: Extract: {filename}: {e}')
-            # remove update file
-            os.remove(local_file)
-            # restat ltmao
-            print(f'update_ltmao: Restart is require for updates to take effect.')
-
-        helper.SafeThread.start('update_ltmao', redownload_thrd)
-    button.clicked.connect(redownload_ltmao)
     layout2.addWidget(button)
     button = QToolButton()
     button.setText('🤝 Support me')

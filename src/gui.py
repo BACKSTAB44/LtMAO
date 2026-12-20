@@ -39,6 +39,19 @@ def prepare_hash_sync():
     setting.init()
     hash_helper.init()
 
+    # Warm up requests (~0.5 s to import on Windows) in the background while
+    # the main window is being built, so the sync can hit the network the
+    # moment the window appears instead of importing it first.
+    import threading
+
+    def warm_requests():
+        try:
+            import requests  # noqa: F401
+        except Exception:
+            pass
+
+    threading.Thread(target=warm_requests, name='warm_requests', daemon=True).start()
+
 
 def start_hash_sync():
     """Start CDTB hash downloads in the background (after the window is shown)."""

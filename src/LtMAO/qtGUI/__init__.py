@@ -404,7 +404,7 @@ def before_main_window():
     global control
 
     # importlib avoids a package-level name lookup before the submodule exists.
-    # This keeps the heavy widget imports deferred until after splash paint.
+    # Defer tool-page imports until Qt has entered the event loop.
     from importlib import import_module
     control = import_module('.control', __package__)
     control.qtwidgets = qtwidgets
@@ -480,7 +480,7 @@ def build_app(on_shown=None):
             QMessageBox.critical(
                 getattr(qtwidgets, 'main_window', None),
                 'LtMAO startup error',
-                f'{error}\\n\\nFull details: pref/startup_error.log',
+                f'{error}\n\nFull details: pref/startup_error.log',
             )
             app.quit()
 

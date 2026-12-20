@@ -356,7 +356,7 @@ def check_version():
         remote_version = response.text.strip()
         if version != remote_version:
             title = (
-                f'LtMAO-nxt V{version} - New version found: '
+                f' LtMAO-nxt V{version} - New version found: '
                 f'{remote_version}, redownload LtMAO to update.'
             )
             qtwidgets.version_bridge.title_ready.emit(title)
@@ -743,7 +743,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # icon
     version = qtwidgets.local_version
-    title = f'LtMAO-nxt V{version}' if version else 'LtMAO-nxt'
+    title = f' LtMAO-nxt V{version}' if version else ' LtMAO-nxt'
     qtwidgets.title_label = title_label = QLabel(title)
     title_label.setStyleSheet('background-color: rgba(0, 0, 0, 127)')
     layout.addWidget(title_label, stretch=100)

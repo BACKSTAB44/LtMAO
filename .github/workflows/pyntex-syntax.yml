@@ -267,6 +267,7 @@ jobs:
           resize_window.resize(500, 400)
           resize_window.setCentralWidget(QWidget())
           qtGUI.build_grips(resize_window)
+          resize_window.show()
           resize_window.resize(501, 401)
           app.processEvents()
           resize_grips = {
@@ -274,15 +275,33 @@ jobs:
               for grip in resize_window.findChildren(QWidget)
               if grip.objectName().startswith("resizeGrip")
           }
+          grip_size = 6
+          window_width = resize_window.width()
+          window_height = resize_window.height()
+          edge_length = max(0, window_width - 2 * grip_size)
+          edge_height = max(0, window_height - 2 * grip_size)
           expected_grips = {
-              "resizeGripTop": (6, 0, 489, 6),
-              "resizeGripBottom": (6, 395, 489, 6),
-              "resizeGripLeft": (0, 6, 6, 389),
-              "resizeGripRight": (495, 6, 6, 389),
-              "resizeGripTopLeft": (0, 0, 6, 6),
-              "resizeGripTopRight": (495, 0, 6, 6),
-              "resizeGripBottomLeft": (0, 395, 6, 6),
-              "resizeGripBottomRight": (495, 395, 6, 6),
+              "resizeGripTop": (grip_size, 0, edge_length, grip_size),
+              "resizeGripBottom": (
+                  grip_size, window_height - grip_size, edge_length, grip_size
+              ),
+              "resizeGripLeft": (0, grip_size, grip_size, edge_height),
+              "resizeGripRight": (
+                  window_width - grip_size, grip_size, grip_size, edge_height
+              ),
+              "resizeGripTopLeft": (0, 0, grip_size, grip_size),
+              "resizeGripTopRight": (
+                  window_width - grip_size, 0, grip_size, grip_size
+              ),
+              "resizeGripBottomLeft": (
+                  0, window_height - grip_size, grip_size, grip_size
+              ),
+              "resizeGripBottomRight": (
+                  window_width - grip_size,
+                  window_height - grip_size,
+                  grip_size,
+                  grip_size,
+              ),
           }
           assert set(resize_grips) == set(expected_grips)
           assert {

@@ -43,6 +43,7 @@ def run_fbx_worker(operation: str, *arguments: str) -> None:
     ]
     environment = os.environ.copy()
     environment["PYTHONUNBUFFERED"] = "1"
+    environment["PYTHONUTF8"] = "1"
 
     try:
         process = subprocess.Popen(

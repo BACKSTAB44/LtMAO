@@ -9,6 +9,7 @@ from LtMAO import lepath, pyRitoFile, hash_helper
 
 import json
 import os
+from collections import deque
 import re
 import shutil
 import threading
@@ -125,7 +126,7 @@ def _resolve_hashed_path(value, value_type, hashtables, custom_file_paths=None):
         return None
     custom_file_paths = custom_file_paths or {}
     key = value.lower()
-    if value_type == BINType.FILE or len(key) == 16:
+    if value_type == BINType.FILE:
         if key in custom_file_paths:
             return custom_file_paths[key]
         resolved = WADHasher.hex_to_raw(hashtables, key)
@@ -389,10 +390,10 @@ class Bum:
 
     def _scan_requires_hashes(self, selected):
         """Load hash tables only if the reachable BIN graph needs a fresh parse."""
-        queue = list(selected)
+        queue = deque(selected)
         visited = set()
         while queue:
-            key = queue.pop()
+            key = queue.popleft()
             if key in visited:
                 continue
             visited.add(key)
@@ -446,23 +447,31 @@ class Bum:
                     if ref_key not in seen_refs:
                         seen_refs.add(ref_key)
                         refs.append(path)
-            for patch in bin_file.patches or ():
-                found = []
-                _walk_typed_paths(
-                    patch.data, patch.type, hash_helper.Storage.hashtables,
-                    found, 0, self._custom_file_paths
-                )
-                for path, kind in found:
-                    if _is_copyable_asset(path):
-                        ref_key = _relative_path(path)
-                        if ref_key not in seen_refs:
-                            seen_refs.add(ref_key)
-                            refs.append(path)
             entries.append({
                 "hash": entry_hash,
                 "name": str(entry_name),
                 "references": refs,
             })
+
+        # PTCH records belong to the BIN, not to each object entry.
+        patch_refs = []
+        for patch in bin_file.patches or ():
+            found = []
+            _walk_typed_paths(
+                patch.data, patch.type, hash_helper.Storage.hashtables,
+                found, 0, self._custom_file_paths
+            )
+            for path, kind in found:
+                if _is_copyable_asset(path):
+                    ref_key = _relative_path(path)
+                    if ref_key not in patch_refs:
+                        patch_refs.append(ref_key)
+                        entries.append({
+                            "hash": "patch",
+                            "name": "PTCH",
+                            "references": [path],
+                        })
+
         self._scan_cache[unify_file] = (
             signature,
             {
@@ -499,12 +508,12 @@ class Bum:
             if needs_hashes:
                 hash_helper.Storage.read_all_hashes()
             try:
-                queue = list(selected)
+                queue = deque(selected)
                 visited = set()
                 all_bins = self.scanned_tree["All_BINs"]
 
                 while queue:
-                    unify_file = queue.pop(0)
+                    unify_file = queue.popleft()
                     if unify_file in visited:
                         continue
                     visited.add(unify_file)
@@ -1034,12 +1043,12 @@ class Bum:
             try:
                 # Discover the selected linked-BIN graph iteratively. Every file is
                 # parsed once in this pass, and the visited set prevents cycles.
-                queue = list(selected)
+                queue = deque(selected)
                 visited = set()
                 bins = {}
                 links_of = {}
                 while queue:
-                    key = queue.pop(0)
+                    key = queue.popleft()
                     if key in visited:
                         continue
                     visited.add(key)

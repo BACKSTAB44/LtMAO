@@ -157,7 +157,7 @@ class CDTBHashes:
     _sync_lock = threading.Lock()
 
     @staticmethod
-    def sync_hashes(*filenames):
+    def sync_hashes(*filenames, changed_files=None):
         sync_success = {}
         sync_success_lock = threading.Lock()
 
@@ -168,6 +168,7 @@ class CDTBHashes:
                 remote_file = CDTBHashes.remote_file(filename)
                 etag_local = CDTBHashes.ETAG.get(filename)
                 local_exists = os.path.isfile(local_file)
+                file_changed = False
 
                 # A conditional request lets the server return a tiny 304
                 # response for unchanged tables instead of preparing a body.
@@ -221,6 +222,7 @@ class CDTBHashes:
                                         )
                                         bytes_downloaded_log = 0
                             os.replace(temp_file, local_file)
+                            file_changed = True
                         except Exception:
                             try:
                                 os.remove(temp_file)
@@ -233,6 +235,8 @@ class CDTBHashes:
 
                 with sync_success_lock:
                     sync_success[filename] = True
+                    if file_changed and changed_files is not None:
+                        changed_files.append(filename)
                 _startup_log(f'hash_helper: Finish: Sync hash: {local_file}')
             except Exception as e:
                 with sync_success_lock:
@@ -256,7 +260,7 @@ class CDTBHashes:
         return all(sync_success.get(filename, False) for filename in filenames)
 
     @staticmethod
-    def sync_all(force=False):
+    def sync_all(force=False, report_up_to_date=False):
         with CDTBHashes._sync_lock:
             # A successful sync is cached for six hours. The GUI already loads
             # the local hash tables immediately, so repeating six remote checks
@@ -290,7 +294,11 @@ class CDTBHashes:
                 with open(CDTBHashes.etag_path, 'r', encoding='utf-8') as f:
                     CDTBHashes.ETAG = json.load(f)
 
-            sync_succeeded = CDTBHashes.sync_hashes(*ALL_HASHES)
+            changed_files = []
+            sync_succeeded = CDTBHashes.sync_hashes(
+                *ALL_HASHES,
+                changed_files=changed_files,
+            )
 
             # write etags regardless of partial failures, preserving any
             # validators learned from successful requests.
@@ -304,7 +312,10 @@ class CDTBHashes:
                     marker.write(str(time()))
                 os.replace(temporary_marker, CDTBHashes.sync_marker_path)
 
-            _startup_log('hash_helper: Finish: Sync all hashes.')
+            if report_up_to_date and sync_succeeded and not changed_files:
+                _startup_log('hash_helper: Hashes are already up to date.')
+            else:
+                _startup_log('hash_helper: Finish: Sync all hashes.')
             return sync_succeeded
 
 

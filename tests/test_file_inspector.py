@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from LtMAO import file_inspector
+from LtMAO.pyRitoFile import blnd as blnd_format
 from LtMAO.pyRitoFile import wad as wad_format
 
 
@@ -41,9 +42,61 @@ class FileInspectorTests(unittest.TestCase):
     def test_non_model_object_is_not_written(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             output = Path(temp_dir) / "inspection.json"
-            file_inspector.write_json(str(output), {"not": "a pyRitoFile object"})
+            file_inspector.write_json(str(output), object())
             self.assertFalse(output.exists())
 
+
+
+    def test_json_writer_accepts_blnd_dictionary(self):
+        obj = {
+            "format": "r3d2blnd",
+            "clips": [{"name": "Idle", "weight": 0.2}],
+            "label": "Rengar",
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir) / "inspection.json"
+            file_inspector.write_json(str(output), obj)
+            content = output.read_text(encoding="utf-8")
+
+        self.assertTrue(content.startswith("{\\n    "))
+        self.assertEqual(json.loads(content), obj)
+
+    def test_blnd_signature_is_detected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "rengar.blnd"
+            source.write_bytes(b"r3d2blnd" + bytes(24))
+            self.assertEqual(file_inspector.get_file_type(str(source)), "blnd")
+
+    def test_blnd_inspection_uses_decoder_and_writes_json(self):
+        parsed = {
+            "clips": [],
+            "resources": [],
+            "event_bundles": [],
+            "resource_runtime_slots": [0, 0],
+            "annotation_comment": "explanatory-only",
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "rengar.blnd"
+            source.write_bytes(b"r3d2blnd" + bytes(24))
+
+            with patch.object(
+                blnd_format,
+                "parse_blnd",
+                return_value=parsed,
+            ) as parse_blnd:
+                file_inspector.inspect(str(source))
+
+            output = json.loads(
+                Path(str(source) + ".json").read_text(encoding="utf-8")
+            )
+
+        parse_blnd.assert_called_once_with(str(source))
+        self.assertEqual(output["format"], "r3d2blnd")
+        self.assertEqual(output["schema_version"], 1)
+        self.assertEqual(output["resource_runtime_slots"], [0, 0])
+        self.assertNotIn("annotation_comment", output)
 
     def test_binary_inspection_parses_from_memory_mapped_input(self):
         # A minimal v1 BIN with no entries is enough to exercise the reader.

@@ -16,9 +16,9 @@ class FIEncoder(json.JSONEncoder):
 
 
 def write_json(path, obj):
-    # Every supported root object exposes __json__. Checking this avoids
-    # importing every format reader just to build an isinstance tuple.
-    if not callable(getattr(obj, '__json__', None)):
+    # Reader objects expose __json__; the BLND decoder returns a plain dict.
+    # Keep unsupported root objects out of the file inspector output path.
+    if not isinstance(obj, dict) and not callable(getattr(obj, '__json__', None)):
         return
 
     # Use the accelerated encoder while still writing incrementally. Building
@@ -117,7 +117,12 @@ def inspect(path, hashtables=None, file_type=None):
     if file_type is None:
         file_type = get_file_type(path)
 
-    if file_type == 'sco':
+    if file_type == 'blnd':
+        # BLND uses the standalone legacy decoder but shares file_inspector's JSON output.
+        obj = pyRitoFile.blnd.parse_blnd(path)
+        obj = pyRitoFile.blnd.prepare_json_export(obj)
+        print(f'file_inspector: Finish: Read BLND: {path}')
+    elif file_type == 'sco':
         # SCO is text, so it continues to use the text reader.
         obj = pyRitoFile.so.SO().read_sco(path)
         print(f'file_inspector: Finish: Read SCO: {path}')

@@ -83,6 +83,9 @@ class Context:
         'anm': {
             'LFI': True,
         },
+        'blnd': {
+            'LFI': True,
+        },
         'mapgeo': {
             'LFI': True,
         },

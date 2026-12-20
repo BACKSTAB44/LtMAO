@@ -12,6 +12,7 @@ __all__ = (
     'skl',
     'skn',
     'anm',
+    'blnd',
     'so',
     'mapgeo',
     'bin',

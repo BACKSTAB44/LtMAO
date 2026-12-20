@@ -281,6 +281,18 @@ class ExtractedHashes:
         wad_elapsed = 0.0
         direct_elapsed = 0.0
         persistence_elapsed = 0.0
+        wad_index_elapsed = 0.0
+        wad_unhash_elapsed = 0.0
+        wad_filter_elapsed = 0.0
+        wad_sniff_elapsed = 0.0
+        wad_payload_elapsed = 0.0
+        wad_parse_elapsed = 0.0
+        wad_unknown_count = 0
+        wad_asset_count = 0
+        wad_bin_count = 0
+        wad_skn_count = 0
+        wad_skl_count = 0
+        wad_decompressed_bytes = 0
         wad_count = 0
         wad_candidate_count = 0
         wad_duplicate_count = 0
@@ -604,12 +616,23 @@ class ExtractedHashes:
 
         def extract_wad(path):
             nonlocal wad_candidate_count, wad_duplicate_count
+            nonlocal wad_index_elapsed, wad_unhash_elapsed, wad_filter_elapsed
+            nonlocal wad_sniff_elapsed, wad_payload_elapsed, wad_parse_elapsed
+            nonlocal wad_unknown_count, wad_asset_count, wad_bin_count
+            nonlocal wad_skn_count, wad_skl_count, wad_decompressed_bytes
+
+            stage_started = perf_counter()
             wad = pyRitoFile.wad.WAD().read(path)
+            wad_index_elapsed += perf_counter() - stage_started
 
             # Use known WAD paths to avoid decompressing already identified
             # non-BIN assets (textures, audio, meshes, etc.). Unknown hashes
             # still need a lightweight content sniff to identify BIN/SKN/SKL.
+            stage_started = perf_counter()
             wad.un_hash(Storage.hashtables)
+            wad_unhash_elapsed += perf_counter() - stage_started
+
+            stage_started = perf_counter()
             candidates = [
                 chunk for chunk in wad.chunks
                 if (
@@ -620,6 +643,7 @@ class ExtractedHashes:
                     )
                 )
             ]
+            wad_filter_elapsed += perf_counter() - stage_started
             wad_candidate_count += len(candidates)
             if not candidates:
                 return
@@ -641,42 +665,81 @@ class ExtractedHashes:
                     with streams_lock:
                         opened_streams.append(stream)
 
-                # One output map per batch, not per asset. This reduces
-                # future scheduling and temporary-dictionary overhead on large WADs.
+                # One output map per batch. Timings are accumulated per worker
+                # so the summary can distinguish file I/O/decompression from BIN parsing.
                 target = new_tables()
+                stats = {
+                    'sniff': 0.0,
+                    'payload': 0.0,
+                    'parse': 0.0,
+                    'unknown': 0,
+                    'assets': 0,
+                    'bin': 0,
+                    'skn': 0,
+                    'skl': 0,
+                    'bytes': 0,
+                }
                 for chunk in batch:
                     try:
                         if chunk.extension is None:
-                            # Only inspect the small file signature first. This
-                            # streams a bounded prefix from compressed chunks too,
-                            # instead of fully decompressing every unknown WAD entry.
+                            stats['unknown'] += 1
+                            sniff_started = perf_counter()
                             prefix = chunk.read_prefix(stream, size=8)
+                            stats['sniff'] += perf_counter() - sniff_started
                             extension = pyRitoFile.wad.WADExtensioner.guess_asset_extension(prefix)
                             if extension not in ('bin', 'skn', 'skl'):
                                 continue
                             chunk.extension = extension
 
+                        if chunk.extension not in ('bin', 'skn', 'skl'):
+                            continue
+
+                        payload_started = perf_counter()
                         chunk.read_data(stream)
+                        stats['payload'] += perf_counter() - payload_started
+                        stats['bytes'] += chunk.decompressed_size or 0
+                        stats['assets'] += 1
+
+                        parse_started = perf_counter()
                         if chunk.extension == 'bin':
+                            stats['bin'] += 1
                             extract_bin(chunk.data, raw=True, target=target)
                         elif chunk.extension == 'skn':
+                            stats['skn'] += 1
                             extract_skn(chunk.data, raw=True, target=target)
                         elif chunk.extension == 'skl':
+                            stats['skl'] += 1
                             extract_skl(chunk.data, raw=True, target=target)
+                        stats['parse'] += perf_counter() - parse_started
                     except Exception:
                         # Continue with other assets if one chunk is unsupported.
                         pass
                     finally:
                         chunk.free_data()
-                return target
+                return target, stats
+
+            def merge_batch(result):
+                nonlocal wad_sniff_elapsed, wad_payload_elapsed, wad_parse_elapsed
+                nonlocal wad_unknown_count, wad_asset_count, wad_bin_count
+                nonlocal wad_skn_count, wad_skl_count, wad_decompressed_bytes
+                extracted, stats = result
+                for filename, entries in extracted.items():
+                    hashtables[filename].update(entries)
+                wad_sniff_elapsed += stats['sniff']
+                wad_payload_elapsed += stats['payload']
+                wad_parse_elapsed += stats['parse']
+                wad_unknown_count += stats['unknown']
+                wad_asset_count += stats['assets']
+                wad_bin_count += stats['bin']
+                wad_skn_count += stats['skn']
+                wad_skl_count += stats['skl']
+                wad_decompressed_bytes += stats['bytes']
 
             try:
                 batch_size = 32
                 batch_count = (len(candidates) + batch_size - 1) // batch_size
                 if batch_count == 1:
-                    extracted = process_batch(candidates)
-                    for filename, entries in extracted.items():
-                        hashtables[filename].update(entries)
+                    merge_batch(process_batch(candidates))
                 else:
                     workers = _extract_worker_count(batch_count)
                     max_pending = workers
@@ -699,9 +762,7 @@ class ExtractedHashes:
                         while pending:
                             done, pending = wait(pending, return_when=FIRST_COMPLETED)
                             for future in done:
-                                extracted = future.result()
-                                for filename, entries in extracted.items():
-                                    hashtables[filename].update(entries)
+                                merge_batch(future.result())
                                 try:
                                     pending.add(pool.submit(process_batch, next(batch_iterator)))
                                 except StopIteration:
@@ -825,8 +886,15 @@ class ExtractedHashes:
             f'{wad_duplicate_count} duplicate payloads skipped, '
             f'{len(direct_assets)} direct assets, '
             f'{raw_scan_fallback_count} BIN recovery scans; '
-            f'WAD {wad_elapsed:.2f}s, direct {direct_elapsed:.2f}s, '
-            f'save {persistence_elapsed:.2f}s, total {total_elapsed:.2f}s.'
+            f'WAD {wad_elapsed:.2f}s '
+            f'(index {wad_index_elapsed:.2f}s, unhash {wad_unhash_elapsed:.2f}s, '
+            f'select {wad_filter_elapsed:.2f}s, worker sniff {wad_sniff_elapsed:.2f}s, '
+            f'read/decompress {wad_payload_elapsed:.2f}s, parse {wad_parse_elapsed:.2f}s; '
+            f'{wad_asset_count} assets: {wad_bin_count} BIN, {wad_skn_count} SKN, '
+            f'{wad_skl_count} SKL, {wad_unknown_count} unknown candidates, '
+            f'{wad_decompressed_bytes / (1024 * 1024):.1f} MiB); '
+            f'direct {direct_elapsed:.2f}s, save {persistence_elapsed:.2f}s, '
+            f'total {total_elapsed:.2f}s.'
         )
 
 class CustomHashes:

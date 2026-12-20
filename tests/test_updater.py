@@ -2,11 +2,34 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from LtMAO import updater
+
+
+class UpdaterHttpTests(unittest.TestCase):
+    @patch("LtMAO.updater.requests.get")
+    def test_json_forwards_cache_revalidation_headers(self, get):
+        response = Mock()
+        response.json.return_value = {"ok": True}
+        get.return_value = response
+
+        result = updater._json(
+            "https://api.github.com/test",
+            headers={
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
+            },
+        )
+
+        self.assertEqual(result, {"ok": True})
+        request_headers = get.call_args.kwargs["headers"]
+        self.assertEqual(request_headers["Cache-Control"], "no-cache")
+        self.assertEqual(request_headers["Pragma"], "no-cache")
+        self.assertEqual(request_headers["Accept"], updater.HEADERS["Accept"])
+        self.assertEqual(request_headers["User-Agent"], updater.HEADERS["User-Agent"])
 
 
 class UpdaterPathTests(unittest.TestCase):

@@ -251,6 +251,32 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
             self.assertTrue(CDTBHashes.sync_all())
             self.assert_sync_called(sync_hashes)
 
+    def test_unexpected_304_without_local_table_does_not_create_empty_file(self):
+        filename = ALL_HASHES[0]
+        local_file = Path(CDTBHashes.local_file(filename))
+        local_file.unlink()
+
+        class FakeResponse:
+            status_code = 304
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def raise_for_status(self):
+                return None
+
+            def iter_content(self, chunk_size):
+                yield b""
+
+        with patch("requests.get", return_value=FakeResponse()):
+            self.assertFalse(CDTBHashes.sync_hashes(filename))
+
+        self.assertFalse(local_file.exists())
+
     def test_unconditional_download_with_identical_bytes_is_not_an_update(self):
         filename = ALL_HASHES[0]
         local_file = Path(CDTBHashes.local_file(filename))

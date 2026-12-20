@@ -53,6 +53,16 @@ Can bulk unpack multiple WADs into same output with filter.
 
 ![](https://i.postimg.cc/qRNmMGzt/screenshot-5.png)
 
+## sborf
+Repair custom League skins using Riot reference files.
+
+- Sort SKL joints to match the Riot skeleton, restore removed Riot joints when requested, and move custom joints to the end.
+- Remap the SKL influence table and optionally sort SKN submeshes to match the Riot SKN.
+- Adapt animation BIN MaskData weights from a Riot animation BIN. Custom-only joints receive zero weight.
+- Back up the files before editing (enabled by default).
+
+![](https://i.postimg.cc/KzC0KgM0/screenshot-6.png)
+
 ## lemon3d
 Tool to work with League 3d files.
 

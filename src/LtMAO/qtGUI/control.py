@@ -100,6 +100,7 @@ all = [
     Control('🎬\nmask_viewer', 2, lambda widget: build_mask_viewer(widget)),
     Control('🍑\nbumpath', 5, lambda widget: build_bumpath(widget)),
     Control('📦\nwad_tool', 6, lambda widget: build_wad_tool(widget)),
+    Control('🛠️\nsborf', 7, lambda widget: build_sborf(widget)),
     Control('🍋\nlemon3d', 8, lambda widget: build_lemon3d(widget)),
     Control('🛣️\ntexsmart', 9, lambda widget: build_texsmart(widget)),
     Control('🧱\nsco2scb', 12, lambda widget: build_sco2scb(widget)),
@@ -1311,6 +1312,150 @@ def build_wad_tool(widget: QWidget):
         helper.SafeThread.start('wad_tool', wad_thrd)
     helper.link_dnd_cmd(widget, dnd_cmd)
 
+def build_sborf(widget: QWidget):
+    from .. import sborf
+    layout = QVBoxLayout()
+    # backup
+    checkbox = QCheckBox()
+    checkbox.setChecked(setting.get('sborf.backup', True))
+    checkbox.setText('💿 Backup file')
+    def backup_cmd():
+        setting.set('sborf.backup', checkbox.isChecked())
+        setting.save()
+    checkbox.clicked.connect(backup_cmd)
+    layout.addWidget(checkbox, alignment=Qt.AlignmentFlag.AlignLeft)
+    # browse layout
+    layout2 = QGridLayout()
+    
+    # your skin
+    layout2.addWidget(QLabel('🐢 Your skin'), 0, 0)
+    layout2.addWidget(QLabel('🐇 Riot skin'), 0, 2)
+
+    def browse(line, title, file_type):
+        dialog = QFileDialog()
+        filepath = dialog.getOpenFileName(
+            widget, 
+            title,
+            setting.get('qtGUI.default_folder', ''),
+            f'{file_type} Files (*.{file_type.lower()})'
+        )
+        if len(filepath[0]) > 0:
+            final_path = filepath[0]
+            line.setText(final_path)
+
+    # skl
+    skl_line = QLineEdit()
+    skl_line.setPlaceholderText('Require')
+    layout2.addWidget(skl_line, 1, 0)
+    button = QToolButton()
+    button.setText('🦴 Browse SKL')    
+    button.setMinimumWidth(300)
+    button.clicked.connect(lambda event, line=skl_line: browse(line, 'Select SKL', 'SKL'))
+    layout2.addWidget(button, 1, 1)
+    riot_skl_line = QLineEdit()
+    riot_skl_line.setPlaceholderText('Require')
+    layout2.addWidget(riot_skl_line, 1, 2)
+    button = QToolButton()
+    button.setText('🦴 Browse Riot SKL')    
+    button.setMinimumWidth(300)
+    button.clicked.connect(lambda event, line=riot_skl_line: browse(line, 'Select Riot SKL', 'SKL'))
+    layout2.addWidget(button, 1, 3)
+
+    # skn
+    skn_line = QLineEdit()
+    skn_line.setPlaceholderText('Require if fix your skin')
+    layout2.addWidget(skn_line, 2, 0)
+    button = QToolButton()
+    button.setText('🧊 Browse SKN')    
+    button.setMinimumWidth(300)
+    button.clicked.connect(lambda event, line=skn_line: browse(line, 'Select SKN', 'SKN'))
+    layout2.addWidget(button, 2, 1)
+    riot_skn_line = QLineEdit()
+    riot_skn_line.setPlaceholderText('Leave empty if dont need')
+    layout2.addWidget(riot_skn_line, 2, 2)
+    button = QToolButton()
+    button.setText('🧊 Browse Riot SKN') 
+    button.setMinimumWidth(300)   
+    button.clicked.connect(lambda event, line=riot_skn_line: browse(line, 'Select Riot SKN', 'SKN'))
+    layout2.addWidget(button, 2, 3)
+
+    # anm bin
+    anm_bin_line = QLineEdit()
+    anm_bin_line.setPlaceholderText('Require if adapt MaskData')
+    layout2.addWidget(anm_bin_line, 3, 0)
+    button = QToolButton()
+    button.setText('📝 Browse Animation BIN')    
+    button.setMinimumWidth(300)
+    button.clicked.connect(lambda event, line=anm_bin_line: browse(line, 'Select Animation BIN', 'BIN'))
+    layout2.addWidget(button, 3, 1)
+    riot_anm_bin_line = QLineEdit()
+    riot_anm_bin_line.setPlaceholderText('Require if adapt MaskData')
+    layout2.addWidget(riot_anm_bin_line, 3, 2)
+    button = QToolButton()
+    button.setText('📝 Browse Riot Animation BIN')    
+    button.setMinimumWidth(300)
+    button.clicked.connect(lambda event, line=riot_anm_bin_line: browse(line, 'Select Riot Animation BIN', 'BIN'))
+    layout2.addWidget(button, 3, 3)
+    
+    layout.addLayout(layout2)
+
+    # funcs
+    button = QToolButton()
+    button.setText('🐊 Fix your skin')
+    layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+    layout.addWidget(QLabel("""
+Sort your SKL joints based on the Riot SKL, fill removed riot joints back and move new custom joints to the end of list.
+Sort SKN vertex influences base on the new order.
+If selected riot SKN, sort SKN materials base on riot SKN.
+Throw an exception if the total number of joints exceeds 256.
+    """), alignment=Qt.AlignmentFlag.AlignLeft) 
+    button.clicked.connect(
+        lambda event: sborf.skin_fix(
+            skl_line.text(),
+            skn_line.text(),
+            riot_skl_line.text(),
+            riot_skn_line.text(),
+            setting.get('sborf.backup', True),
+            False
+        )
+    )
+
+    button = QToolButton()
+    button.setText('🐸 Fix your skin but do not add removed riot joint back')
+    layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+    layout.addWidget(QLabel("""
+Sort your custom SKL joints order similar to riot SKL and your new joints also moved to the end of list.
+You may need to use custom animation BIN MaskData tho.
+    """), alignment=Qt.AlignmentFlag.AlignLeft) 
+    button.clicked.connect(
+        lambda event: sborf.skin_fix(
+            skl_line.text(),
+            skn_line.text(),
+            riot_skl_line.text(),
+            riot_skn_line.text(),
+            setting.get('sborf.backup', True),
+            True
+        )
+    )
+
+    button = QToolButton()
+    button.setText('🦀 Adapt animation BIN MaskData')
+    layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+    layout.addWidget(QLabel("""
+Copy MaskData weight values from riot animation BIN to your custom animation BIN based on your SKL and the Riot SKL.
+New custom joints will have weight set to 0.0.
+    """), alignment=Qt.AlignmentFlag.AlignLeft) 
+    button.clicked.connect(
+        lambda event: sborf.maskdata_adapt(
+            skl_line.text(),
+            anm_bin_line.text(),
+            riot_skl_line.text(),
+            riot_anm_bin_line.text(),
+            setting.get('sborf.backup', True),
+        )
+    )
+    layout.addStretch()
+    widget.setLayout(layout)
 def build_lemon3d(widget: QWidget):
     from ..lemon3d import lemon_maya
     from ..lemon3d.fbx_worker import fbx_to_skin, skin_to_fbx

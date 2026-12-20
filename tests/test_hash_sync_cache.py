@@ -101,6 +101,45 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
         self.assertEqual(etags_seen_by_sync, [{}])
         self.assertTrue(os.path.isfile(CDTBHashes.sync_marker_path))
 
+    def test_partial_legacy_migration_retries_only_unverified_tables(self):
+        legacy_etags = {
+            filename: f'"legacy-{filename}"'
+            for filename in ALL_HASHES
+        }
+        Path(CDTBHashes.etag_path).write_text(
+            json.dumps(legacy_etags), encoding="utf-8"
+        )
+        Path(CDTBHashes.sync_marker_path).write_text(
+            str(time.time()), encoding="ascii"
+        )
+
+        calls = []
+
+        def sync_hashes(*filenames, changed_files=None):
+            calls.append(dict(CDTBHashes.ETAG))
+            if len(calls) == 1:
+                # Simulate only the first table succeeding during migration.
+                CDTBHashes.ETAG[ALL_HASHES[0]] = '"new-first-table-etag"'
+                return False
+            return True
+
+        with patch.object(
+            CDTBHashes, "sync_hashes", side_effect=sync_hashes
+        ) as sync_mock:
+            self.assertFalse(CDTBHashes.sync_all())
+            marker = json.loads(
+                Path(CDTBHashes.sync_marker_path).read_text(encoding="ascii")
+            )
+            self.assertEqual(marker["synced_at"], 0)
+            self.assertTrue(CDTBHashes.sync_all())
+            self.assertEqual(sync_mock.call_count, 2)
+
+        self.assertEqual(calls[0], {})
+        self.assertEqual(
+            calls[1],
+            {ALL_HASHES[0]: '"new-first-table-etag"'},
+        )
+
     def test_manual_etag_rename_invalidates_recent_cache(self):
         self.write_valid_cache()
         etags = json.loads(Path(CDTBHashes.etag_path).read_text(encoding="utf-8"))

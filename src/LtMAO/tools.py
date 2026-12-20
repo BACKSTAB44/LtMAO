@@ -388,6 +388,48 @@ class RITOBIN:
         return completed, errors
 
     @staticmethod
+    def _load_files_txt_hashes(bin_paths):
+        """Read Quartz-style files.txt path lists for the supplied BINs.
+
+        Each non-empty line is a path by itself; there is no hash column. The
+        path is hashed with WADHasher's lowercase XXH64 convention so the
+        Python compatibility reader can resolve matching FILE values.
+        """
+        from LtMAO.pyRitoFile.wad import WADHasher
+
+        roots = {}
+        for bin_path in bin_paths:
+            current = os.path.dirname(os.path.abspath(bin_path))
+            while current:
+                if (os.path.isdir(os.path.join(current, 'data')) or
+                        os.path.isdir(os.path.join(current, 'assets'))):
+                    roots.setdefault(os.path.normcase(current), current)
+                    break
+                parent = os.path.dirname(current)
+                if parent == current:
+                    break
+                current = parent
+
+        resolved = {}
+        for root in roots.values():
+            files_txt = os.path.join(root, 'files.txt')
+            try:
+                with open(files_txt, 'r', encoding='utf-8-sig', errors='replace') as stream:
+                    for line in stream:
+                        path = line.strip()
+                        if not path:
+                            continue
+                        # Do not split or parse a leading hash: files.txt is
+                        # strictly one plain relative path per line.
+                        resolved.setdefault(WADHasher.raw_to_hex(path), path)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                print(f'ritobin: Could not read {files_txt}: {exc}')
+
+        return resolved
+
+    @staticmethod
     def run(file_pairs, dir_hashes=None):
         """Use native RitoShark for BIN-to-text with LtMAO Python fallback; ritobin-tools for text-to-BIN.
 
@@ -454,6 +496,21 @@ class RITOBIN:
                     # the compatibility writer actually needs to run.
                     hash_helper.CustomHashes.read_all_hashes()
                     hash_tables = hash_helper.Storage.hashtables
+
+                files_txt_hashes = RITOBIN._load_files_txt_hashes(
+                    fallback_pairs[index]
+                    for index in range(0, len(fallback_pairs), 2)
+                )
+                if files_txt_hashes:
+                    # Keep this conversion's files.txt overlay local rather than
+                    # mutating LtMAO's shared, persistent hash-table cache.
+                    from collections import ChainMap
+
+                    hash_tables = dict(hash_tables or {})
+                    hash_tables['hashes.game.txt'] = ChainMap(
+                        hash_tables.get('hashes.game.txt', {}),
+                        files_txt_hashes,
+                    )
 
                 for index in range(0, len(fallback_pairs), 2):
                     input_file = fallback_pairs[index]

@@ -525,12 +525,25 @@ class WAD:
             return bs.raw() if raw else None
 
     def un_hash(self, hashtables=None):
-        if hashtables == None:
+        if hashtables is None:
             return
+
+        # Resolve the two WAD path tables directly instead of calling
+        # WADHasher.hex_to_raw (and looping over table names) for every chunk.
+        lcu_hashes = hashtables.get('hashes.lcu.txt', {})
+        game_hashes = hashtables.get('hashes.game.txt', {})
+        missing = object()
+
         for chunk in self.chunks:
-            chunk.hash = WADHasher.hex_to_raw(hashtables, chunk.hash)
-            if '.' in chunk.hash and chunk.extension == None:
-                chunk.extension = WADExtensioner.get_extension(chunk.hash)
+            path = lcu_hashes.get(chunk.hash, missing)
+            if path is missing:
+                path = game_hashes.get(chunk.hash, missing)
+            if path is missing:
+                continue
+
+            chunk.hash = path
+            if chunk.extension is None and '.' in path:
+                chunk.extension = WADExtensioner.get_extension(path)
 
     def get_items(self, compare_func):
         res = []

@@ -178,10 +178,52 @@ class CLI:
     @staticmethod
     def lfi(src):
         from LtMAO import hash_helper, file_inspector
-        hash_helper.Storage.read_all_hashes()
-        file_inspector.inspect(src, hash_helper.Storage.hashtables)
-        hash_helper.Storage.free_all_hashes()
+
+        # Non-BIN formats do not need the large BIN hash tables. WADs only
+        # need game/LCU path mappings; BINs still require all six tables,
+        # including 64-bit FILE mappings.
+        file_type = file_inspector.get_file_type(src)
+        loaded_hashes = None
+        try:
+            if file_type == 'bin':
+                hash_helper.Storage.read_all_hashes()
+                loaded_hashes = 'all'
+            elif file_type == 'wad':
+                hash_helper.Storage.read_wad_hashes()
+                loaded_hashes = 'wad'
+
+            hashtables = (
+                hash_helper.Storage.hashtables
+                if loaded_hashes is not None else None
+            )
+            file_inspector.inspect(src, hashtables, file_type=file_type)
+        finally:
+            if loaded_hashes == 'all':
+                hash_helper.Storage.free_all_hashes()
+            elif loaded_hashes == 'wad':
+                hash_helper.Storage.free_wad_hashes()
         
+    @staticmethod
+    def sco2scb(src, dst=None):
+        from LtMAO import sco2scb
+        print(f'sco2scb: {sco2scb.convert_path(src)}')
+
+    @staticmethod
+    def modpkgpack(src, dst=None):
+        from LtMAO import modpkg
+        print(f'modpkg: {modpkg.pack_folder(src)}')
+
+    @staticmethod
+    def modpkgunpack(src, dst=None):
+        from LtMAO import modpkg
+        print(f'modpkg: {modpkg.unpack_modpkg(src)}')
+
+    @staticmethod
+    def mipmapstrip(src, dst=None):
+        from LtMAO import mipmap_stripper
+        report = mipmap_stripper.strip_path(src)
+        print(f'Ritoddstex: Strip all MipMaps: {mipmap_stripper.format_summary(report)}')
+
     @staticmethod
     def uvee(src):
         from LtMAO import uvee
@@ -245,7 +287,7 @@ class CLI:
         from LtMAO import lepath, tools
         if dst == None:
             dst = lepath.ext(src, '.png', '.dds')
-        tools.ImageMagick.to_dds(
+        tools.Texconv.to_dds(
             src=src,
             dds=dst,
             format='dxt5',
@@ -257,7 +299,7 @@ class CLI:
         from LtMAO import lepath, tools
         if dst == None:
             dst = lepath.ext(src, '.png', '.dds')
-        tools.ImageMagick.to_dds(
+        tools.Texconv.to_dds(
             src=src,
             dds=dst,
             format='dxt5',
@@ -270,7 +312,7 @@ class CLI:
         from LtMAO import lepath, tools
         if dst == None:
             dst = lepath.ext(src, '.dds', '.png')
-        tools.ImageMagick.to_png(
+        tools.Texconv.to_png(
             src=src,
             png=dst,
         )
@@ -291,12 +333,12 @@ class CLI:
             height_4x = img.height // 4
             file_4x = lepath.join(dirname, '4x_'+basename)
         print(f'dds2x4x: Start: Create: {file_2x}')
-        tools.ImageMagick.resize_dds(
+        tools.Texconv.resize_dds(
             src=src,
             dst=file_2x, width=width_2x, height=height_2x
         )
         print(f'dds2x4x: Start: Create: {file_4x}')
-        tools.ImageMagick.resize_dds(
+        tools.Texconv.resize_dds(
             src=src,
             dst=file_4x, width=width_4x, height=height_4x
         )
@@ -445,13 +487,7 @@ class CLI:
         hash_helper.init()
         hash_helper.CDTBHashes.sync_all()
 
-    def infinityQT(src):
-        from LtMAO import infinityQT
-        
-        preview = infinityQT.PreviewGUI()
-        preview.set_central_widget(*infinityQT.build_tabs([src])[0])
-        preview.show()
-        
+
 
 def main():
     funcs = {
@@ -466,6 +502,8 @@ def main():
         'ritobin2py':       lambda src, dst: CLI.ritobin2py(src, dst),
 
         'lfi':              lambda src, dst: CLI.lfi(src),
+
+        'sco2scb':          lambda src, dst: CLI.sco2scb(src, dst),
 
         'uvee':             lambda src, dst: CLI.uvee(src),
 
@@ -502,9 +540,11 @@ def main():
         'zipfantome':       lambda src, dst: CLI.zipfantome(src),
         'unzipfantome':     lambda src, dst: CLI.unzipfantome(src),
 
-        'sync':             lambda src, dst: CLI.sync(),
+        'modpkgpack':       lambda src, dst: CLI.modpkgpack(src, dst),
+        'modpkgunpack':     lambda src, dst: CLI.modpkgunpack(src, dst),
+        'mipmapstrip':      lambda src, dst: CLI.mipmapstrip(src, dst),
 
-        'infinityQT':         lambda src, dst: CLI.infinityQT(src),
+        'sync':             lambda src, dst: CLI.sync(),
     }
 
     args = parse_arguments()

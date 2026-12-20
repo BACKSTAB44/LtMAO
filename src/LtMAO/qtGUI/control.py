@@ -20,12 +20,14 @@ from PySide6.QtWidgets import (
     QTreeWidget,
     QTreeWidgetItem,
     QMessageBox,
+    QSizePolicy,
 )
-from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel, QPixmap, QMovie, QShortcut, QKeySequence
-from PySide6.QtCore import Qt, QObject, Signal
+from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence
+from PySide6.QtCore import Qt, QObject, Signal, Slot
 
 
 import os, os.path
+import time
 from threading import Thread
 
 from . import helper
@@ -42,6 +44,7 @@ class Control:
         self.page_id = page_id
         self.widget: QToolButton = None
         self.content: QWidget = None
+        self.container: QWidget = None
         self.build_command = build_command
         self.built = False
         
@@ -51,18 +54,19 @@ def on_page_id_changed(event, page_id):
         page_id = all[0].page_id if all else 100
 
     for c in all:
+        page_container = c.container or c.content
         if c.page_id == page_id:
-            # Construct expensive tool pages only when first opened.
+            # Construct each tool page only once, then show its stable container.
             if not c.built:
                 c.build_command(c.content)
                 c.built = True
-            c.content.setVisible(True)
+            page_container.setVisible(True)
             if c.page_id == 100:
                 c.widget.setStyleSheet(f'background-color: {qtwidgets.accent_color};')
             else:
                 c.widget.setChecked(True)
         else:
-            c.content.setVisible(False)
+            page_container.setVisible(False)
             if c.page_id == 100:
                 c.widget.setStyleSheet(f'QStatusBar {{ background-color: rgba(0, 0, 0, 127) }} QStatusBar:hover {{ background-color: {qtwidgets.accent_color}; }}')
             else:
@@ -78,26 +82,19 @@ all = [
     Control('📦\nwad_tool', 6, lambda widget: build_wad_tool(widget)),
     Control('🍋\nlemon3d', 8, lambda widget: build_lemon3d(widget)),
     Control('🛣️\ntexsmart', 9, lambda widget: build_texsmart(widget)),
+    Control('🧱\nsco2scb', 12, lambda widget: build_sco2scb(widget)),
     Control('🔊\nbnk_tool', 10, lambda widget: build_bnk_tool(widget)),
     Control('📼\nwiwawe', 11, lambda widget: build_wiwawe(widget)),
-    Control('♾️\ninfinityQT', 12, lambda widget: build_infinityQT(widget)),
     Control('🪟\nwinLT', 13, lambda widget: build_winLT(widget)),
 ]
 
 def build_hash_helper(widget: QWidget):
     from .. import hash_helper, pyRitoFile
+    hash_helper.init()
 
     layout = QVBoxLayout()
 
     # path hash + reset button
-    def get_hash_size(hash_id):
-        if hash_id == 0:
-            return hash_helper.CDTBHashes.calculate_size()
-        elif hash_id == 1:
-            return hash_helper.ExtractedHashes.calculate_size()
-        else:
-            return hash_helper.CustomHashes.calculate_size()
-
     def get_hash_path(hash_id):
         if hash_id == 0:
             return setting.get('CDTBHashes.local_dir', hash_helper.CDTBHashes.local_dir)
@@ -106,7 +103,49 @@ def build_hash_helper(widget: QWidget):
         else:
             return setting.get('CustomHashes.local_dir', hash_helper.CustomHashes.local_dir)
 
-    def set_hash_path(hash_id, label):
+    hash_names = ('CDTB', 'Extracted', 'Custom')
+    hash_size_labels = []
+
+    class HashSizeBridge(QObject):
+        completed = Signal(object)
+
+        def __init__(self):
+            super().__init__(widget)
+
+        @Slot(object)
+        def apply(self, sizes):
+            for hash_id, size in enumerate(sizes):
+                hash_size_labels[hash_id].setText(
+                    f'📖 {hash_names[hash_id]}: [{size}] {get_hash_path(hash_id)}'
+                )
+
+    hash_size_bridge = HashSizeBridge()
+    hash_size_bridge.completed.connect(hash_size_bridge.apply)
+
+    def refresh_hash_sizes():
+        for hash_id, label in enumerate(hash_size_labels):
+            label.setText(
+                f'📖 {hash_names[hash_id]}: [Calculating…] {get_hash_path(hash_id)}'
+            )
+
+        def calculate_sizes():
+            calculators = (
+                hash_helper.CDTBHashes.calculate_size,
+                hash_helper.ExtractedHashes.calculate_size,
+                hash_helper.CustomHashes.calculate_size,
+            )
+            sizes = []
+            for calculate in calculators:
+                try:
+                    sizes.append(calculate())
+                except Exception as error:
+                    print(f'hash_helper: Error: Calculate size: {error}')
+                    sizes.append('Unavailable')
+            hash_size_bridge.completed.emit(sizes)
+
+        helper.SafeThread.start('hash_helper_sizes', calculate_sizes)
+
+    def set_hash_path(hash_id):
         dialog = QFileDialog()
         dirpath = dialog.getExistingDirectory(widget, 'Select hash folder', setting.get('qtGUI.default_folder', ''))
         if dirpath != '':
@@ -130,7 +169,7 @@ def build_hash_helper(widget: QWidget):
                 hash_helper.CustomHashes.local_dir = abspath
                 setting.set('CustomHashes.local_dir', abspath)
             setting.save()
-            label.setText(f'📖 {hash_name}: {get_hash_size(hash_id)}] {get_hash_path(hash_id)}')
+            refresh_hash_sizes()
 
     def open_hash_path(hash_id):
         if hash_id == 0:
@@ -140,19 +179,26 @@ def build_hash_helper(widget: QWidget):
         else:
             os.startfile(lepath.abs(hash_helper.CustomHashes.local_dir))
     
-    for hash_id, hash_name in enumerate(['CDTB', 'Extracted', 'Custom']):
+    for hash_id, hash_name in enumerate(hash_names):
         layout2 = QHBoxLayout()
-        label = QLabel(f'📖 {hash_name}: [{get_hash_size(hash_id)}] {get_hash_path(hash_id)}')
+        label = QLabel(f'📖 {hash_name}: [Calculating…] {get_hash_path(hash_id)}')
+        label.setMinimumWidth(0)
+        label.setWordWrap(True)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        hash_size_labels.append(label)
         layout2.addWidget(label, stretch=8)
         button = QToolButton()
         button.setText('🛠️ Change')
-        button.clicked.connect(lambda event, id=hash_id: set_hash_path(id, label))
+        button.clicked.connect(lambda event, id=hash_id: set_hash_path(id))
         layout2.addWidget(button, stretch=1)
         button = QToolButton()
         button.setText('📂 Open')
         button.clicked.connect(lambda event, id=hash_id: open_hash_path(id))
         layout2.addWidget(button, stretch=1)
         layout.addLayout(layout2)
+
+    # Directory size scans can touch thousands of files. Keep them off the UI thread.
+    refresh_hash_sizes()
 
     layout2 = QHBoxLayout()
     button = QToolButton()
@@ -328,6 +374,7 @@ def build_hash_helper(widget: QWidget):
 
 def build_mask_viewer(widget: QWidget):
     from .. import hash_helper, mask_viewer, pyRitoFile
+    hash_helper.init()
     layout = QVBoxLayout()
     
     # browse layout
@@ -458,6 +505,7 @@ def build_mask_viewer(widget: QWidget):
 
 def build_wad_tool(widget: QWidget):
     from .. import hash_helper, pyRitoFile, wad_tool
+    hash_helper.init()
     layout = QVBoxLayout()
 
     qtwidgets.text_wad_paths = []
@@ -871,8 +919,92 @@ Note: lemon3d is part of LtMAO so do not delete/move LtMAO,
                 anm_line.setText(path)
     helper.link_dnd_cmd(tab1, dnd_tab1_cmd)
 
-def build_texsmart(widget: QWidget): 
+def build_sco2scb(widget: QWidget):
+    from .. import sco2scb
+
+    layout = QVBoxLayout()
+    label = QLabel('SCO to SCB')
+    layout.addWidget(label)
+
+    def convert(isfile):
+        dialog = QFileDialog()
+        final_paths = []
+
+        if isfile:
+            filepaths = dialog.getOpenFileNames(
+                widget,
+                'Select SCO',
+                setting.get('qtGUI.default_folder', ''),
+                'SCO Files (*.sco)'
+            )
+            if filepaths[0]:
+                final_paths.extend(filepaths[0])
+        else:
+            dirpath = dialog.getExistingDirectory(
+                widget,
+                'Select Folder',
+                setting.get('qtGUI.default_folder', '')
+            )
+            if dirpath:
+                final_paths.append(dirpath)
+
+        if not final_paths:
+            return
+
+        def convert_thread():
+            print(f'sco2scb: Start: Convert: {len(final_paths)} item(s).')
+            for path in final_paths:
+                try:
+                    print(f'sco2scb: {sco2scb.convert_path(path)}')
+                except Exception as error:
+                    print(f'sco2scb: Error: {path}: {error}')
+            print(f'sco2scb: Finish: Convert: {len(final_paths)} item(s).')
+
+        helper.SafeThread.start('sco2scb', convert_thread)
+
+    layout2 = QHBoxLayout()
+    file_button = QToolButton()
+    file_button.setText('📦 Select SCO')
+    file_button.clicked.connect(lambda event: convert(True))
+    layout2.addWidget(file_button)
+
+    dir_button = QToolButton()
+    dir_button.setText('📁 Select Folder')
+    dir_button.clicked.connect(lambda event: convert(False))
+    layout2.addWidget(dir_button)
+    layout2.addStretch()
+    layout.addLayout(layout2)
+
+    layout.addStretch()
+    widget.setLayout(layout)
+
+    # Drag and drop.
+    def dnd_cmd(paths):
+        final_paths = [
+            path for path in paths
+            if os.path.isdir(path) or path.lower().endswith(('.sco', '.scb'))
+        ]
+        if not final_paths:
+            return
+
+        def convert_thread():
+            for path in final_paths:
+                try:
+                    print(f'sco2scb: {sco2scb.convert_path(path)}')
+                except Exception as error:
+                    print(f'sco2scb: Error: {path}: {error}')
+
+        helper.SafeThread.start('sco2scb', convert_thread)
+
+    helper.link_dnd_cmd(widget, dnd_cmd)
+
+
+
+def build_texsmart(widget: QWidget):
     from .. import texsmart
+
+    layout = QVBoxLayout()
+
     def convert(isfile, title, input_type, func):
         dialog = QFileDialog()
         final_paths = []
@@ -938,7 +1070,6 @@ def build_texsmart(widget: QWidget):
         },
     ]
 
-    layout = QVBoxLayout()
     for converter in converters:
         label = QLabel(converter['title'])
         layout.addWidget(label)
@@ -954,6 +1085,63 @@ def build_texsmart(widget: QWidget):
         layout2.addWidget(dir_button)
         layout2.addStretch()
         layout.addLayout(layout2)
+
+    # Mipmap stripping, placed directly below "Make 2x, 4x DDS".
+    from .. import mipmap_stripper
+
+    strip_label = QLabel('Strip MipMaps')
+    layout.addWidget(strip_label)
+
+    strip_buttons = QHBoxLayout()
+
+    def run_mipmap_strip(paths):
+        if not paths:
+            return
+
+        def strip_thread():
+            report = mipmap_stripper.strip_paths(paths)
+            print(f"Ritoddstex: Strip all MipMaps: {mipmap_stripper.format_summary(report)}")
+
+        helper.SafeThread.start('mipmap_stripper', strip_thread)
+
+    def select_strip_files(extension):
+        dialog = QFileDialog()
+        selection = dialog.getOpenFileNames(
+            widget,
+            f"Select {extension}",
+            setting.get('qtGUI.default_folder', ''),
+            f"{extension} Files (*.{extension.lower()} *.{extension.upper()})",
+        )
+        if selection[0]:
+            run_mipmap_strip(selection[0])
+
+    def select_strip_folder():
+        dialog = QFileDialog()
+        folder = dialog.getExistingDirectory(
+            widget,
+            'Select Folder',
+            setting.get('qtGUI.default_folder', ''),
+        )
+        if folder:
+            run_mipmap_strip([folder])
+
+    select_tex_button = QToolButton()
+    select_tex_button.setText('🌌 Select TEX')
+    select_tex_button.clicked.connect(lambda event: select_strip_files('TEX'))
+    strip_buttons.addWidget(select_tex_button)
+
+    select_dds_button = QToolButton()
+    select_dds_button.setText('🏞️ Select DDS')
+    select_dds_button.clicked.connect(lambda event: select_strip_files('DDS'))
+    strip_buttons.addWidget(select_dds_button)
+
+    select_folder_button = QToolButton()
+    select_folder_button.setText('📁 Select Folder')
+    select_folder_button.clicked.connect(select_strip_folder)
+    strip_buttons.addWidget(select_folder_button)
+
+    strip_buttons.addStretch()
+    layout.addLayout(strip_buttons)
 
     layout.addStretch()
     widget.setLayout(layout)
@@ -1492,7 +1680,7 @@ def build_wiwawe(widget: QWidget):
     helper.link_dnd_cmd(widget, dnd_cmd)
 
 def build_winLT(widget: QWidget):
-    from .. import winLT
+    from .. import winLT, tex_thumbnail_provider
     layout = QVBoxLayout()
 
     # shortcuts
@@ -1519,7 +1707,8 @@ def build_winLT(widget: QWidget):
     layout2 = QHBoxLayout()
     treewidget = QTreeWidget()
     treewidget.setHeaderHidden(True)
-    treewidget.setSelectionMode(treewidget.SelectionMode.SingleSelection)
+    # Context toggles should not leave a selected tree row highlighted.
+    treewidget.setSelectionMode(treewidget.SelectionMode.NoSelection)
     for shell_id in winLT.Context.submenus:
         shell_item = QTreeWidgetItem(treewidget)
         shell_item.setText(0, f'💬 {shell_id}')
@@ -1527,6 +1716,14 @@ def build_winLT(widget: QWidget):
             command_item = QTreeWidgetItem(shell_item)
             command_item.setText(0, '')
             checkbox = QCheckBox(f'🔧 {winLT.Context.commands[command_id]["desc"]}')
+            checkbox.setObjectName('winLTContextCheckBox')
+            # Clicking a toggle must not leave a persistent focus highlight.
+            checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            checkbox.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Fixed,
+            )
+            checkbox.setFixedHeight(30)
             checkbox_value = setting.get(f'winLT.{shell_id}.{command_id}', True)
             checkbox.setChecked(checkbox_value)
             winLT.Context.submenus[shell_id][command_id] = checkbox_value
@@ -1558,39 +1755,74 @@ def build_winLT(widget: QWidget):
     remove_button.setText('❌ Remove explorer context')
     remove_button.clicked.connect(remove_explorer_contexts)
     layout2.addWidget(remove_button)
+
+    # Windows Explorer .tex thumbnails.
+    enable_thumbnail_button = QToolButton()
+    enable_thumbnail_button.setText('✓ Enable TEX Thumbnails')
+    enable_thumbnail_button.clicked.connect(
+        lambda event: manage_thumbnail_provider(True)
+    )
+    layout2.addWidget(enable_thumbnail_button)
+
+    disable_thumbnail_button = QToolButton()
+    disable_thumbnail_button.setText('✕ Disable TEX Thumbnails')
+    disable_thumbnail_button.clicked.connect(
+        lambda event: manage_thumbnail_provider(False)
+    )
+    layout2.addWidget(disable_thumbnail_button)
     layout2.addStretch()
     layout.addLayout(layout2)
+
+    thumbnail_busy = {'value': False}
+
+    class ThumbnailOperationBridge(QObject):
+        completed = Signal(str, bool, str)
+
+        def __init__(self):
+            super().__init__(widget)
+
+        @Slot(str, bool, str)
+        def apply_result(self, action, success, message):
+            thumbnail_busy['value'] = False
+            enable_thumbnail_button.setEnabled(True)
+            disable_thumbnail_button.setEnabled(True)
+
+            if success:
+                print(f'tex_thumbnail_provider: {action}: {message}')
+            else:
+                print(f'tex_thumbnail_provider: Error: {action}: {message}')
+
+    thumbnail_bridge = ThumbnailOperationBridge()
+    thumbnail_bridge.completed.connect(thumbnail_bridge.apply_result)
+
+    def manage_thumbnail_provider(enable):
+        if thumbnail_busy['value']:
+            return
+
+        thumbnail_busy['value'] = True
+        enable_thumbnail_button.setEnabled(False)
+        disable_thumbnail_button.setEnabled(False)
+        action = 'Enable' if enable else 'Disable'
+        def manage_thumbnails_thread():
+            try:
+                message = (
+                    tex_thumbnail_provider.enable()
+                    if enable
+                    else tex_thumbnail_provider.disable()
+                )
+                success = True
+            except Exception as error:
+                message = str(error)
+                success = False
+
+            thumbnail_bridge.completed.emit(action, success, message)
+
+        helper.SafeThread.start('tex_thumbnail_provider', manage_thumbnails_thread)
+
 
     layout.addStretch()
     widget.setLayout(layout)
     
-def build_infinityQT(widget: QWidget):
-    from .. import infinityQT
-    infinityQT.init()
-    layout = QVBoxLayout()
-
-    # main tab widget
-    tab_widget = QTabWidget()
-    tab_widget.setStyleSheet(qtwidgets.tab_stylesheet)
-    qtwidgets.tab_widgets.append(tab_widget)
-    tab_widget.setTabsClosable(True)
-    layout.addWidget(tab_widget)
-    
-    # first tab, cant be closed
-    tab_widget.addTab(QLabel('Drag and drop files in here.\n(you can not close this page).', alignment=Qt.AlignmentFlag.AlignLeading), 'Main')
-    def remove_cmd(index):
-        if index != 0:
-            tab_widget.removeTab(index)
-    tab_widget.tabCloseRequested.connect(remove_cmd)
-    # drag and drop 
-    def dnd_cmd(paths):
-        tabs = infinityQT.build_tabs(paths)
-        for title, twidget in tabs:
-            if twidget != None:
-                tab_widget.addTab(twidget, title)    
-                tab_widget.setCurrentWidget(twidget)
-    helper.link_dnd_cmd(widget, dnd_cmd)
-    widget.setLayout(layout)
 
 def build_logbox(widget: QWidget):
     layout = QVBoxLayout()
@@ -1611,27 +1843,6 @@ def build_changelog(widget: QWidget):
 def build_setting(widget: QWidget):
     layout = QVBoxLayout()
 
-    # The default theme is fixed; only its background animation is configurable.
-    layout2 = QHBoxLayout()
-
-    checkbox = QCheckBox()
-    checkbox.setText('🎞️ Animated background')
-    checkbox.setChecked(setting.get('qtGUI.animated_background', True))
-    def animated_background_cmd():
-        setting.set('qtGUI.animated_background', checkbox.isChecked())
-        setting.save()
-        if setting.get('qtGUI.animated_background', True):
-            qtwidgets.background_widget.setMovie(QMovie(qtwidgets.theme_paths['background']))
-            qtwidgets.background_widget.setScaledContents(True)
-            qtwidgets.background_widget.movie().start()
-        else:
-            qtwidgets.background_widget.setPixmap(QPixmap(qtwidgets.theme_paths['background']))
-            qtwidgets.background_widget.setScaledContents(True)
-    checkbox.clicked.connect(animated_background_cmd)
-    layout2.addWidget(checkbox)
-
-    layout2.addStretch()
-    layout.addLayout(layout2)
     # default folder
     layout2 = QHBoxLayout()
     button = QToolButton()

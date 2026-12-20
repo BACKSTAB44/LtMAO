@@ -7,7 +7,8 @@ individual scalar Hash properties and keeps historical revisions.
 Before calling ritobin-tools, this module prepares a temporary copy of the
 user's text. It translates Moonshadow-style commas between object fields to
 semicolons accepted by ltk_ritobin, and adds metadata-defined hash annotations
-when needed. The original source file is never modified.
+when needed. Bare 64-bit Hash literals are explicitly annotated as hash[u64].
+The original source file is never modified.
 
 The official ritobin-tools converter remains responsible for calculating the
 hash. Unknown or unsupported hashers are never guessed.
@@ -771,13 +772,15 @@ def make_temporary_conversion_input(input_path: str) -> tuple[str, str | None, i
     """Return (effective_input, temporary_path, rewrite_count).
 
     The source file is never modified. A temporary copy is created when
-    Moonshadow-style comma field separators need normalization or a known
-    string-valued Hash field needs an algorithm annotation.
+    Moonshadow-style comma field separators need normalization, bare 64-bit
+    Hash declarations need a width annotation, or string Hash fields need
+    metadata-defined algorithm annotations.
     """
     with open(input_path, "r", encoding="utf-8", newline="") as stream:
         source = stream.read()
 
     source, comma_replacements = normalize_comma_field_separators(source)
+    source, width_replacements = annotate_hash64_types(source)
 
     # Metadata is needed only for explicitly sized scalar Hash properties
     # whose value is a quoted string and whose algorithm is not already stated.
@@ -800,7 +803,8 @@ def make_temporary_conversion_input(input_path: str) -> tuple[str, str | None, i
         source_description = None
         build = None
 
-    if comma_replacements == 0 and hash_replacements == 0:
+    total_replacements = comma_replacements + width_replacements + hash_replacements
+    if total_replacements == 0:
         return input_path, None, 0
 
     if hash_replacements:
@@ -825,4 +829,168 @@ def make_temporary_conversion_input(input_path: str) -> tuple[str, str | None, i
             pass
         raise
 
-    return temporary_path, temporary_path, comma_replacements + hash_replacements
+    return temporary_path, temporary_path, total_replacements
+
+
+def _find_unquoted_sequence(text: str, sequence: str) -> int | None:
+    """Find a token outside quoted strings and # comments."""
+    in_string = False
+    escaped = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            index += 1
+            continue
+        if char == "#":
+            return None
+        if text.startswith(sequence, index):
+            return index
+        index += 1
+    return None
+
+
+_HASH_WIDTH_FIELD_RE = re.compile(
+    rf'^(?P<prefix>\s*{_IDENTIFIER}\s*:\s*)'
+    r'(?P<type>[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]\r\n]*\])?)'
+    r'(?P<assign>\s*=\s*)(?P<value>.*)$',
+    re.IGNORECASE,
+)
+_HASH64_LITERAL_RE = re.compile(
+    r'^\s*0x[0-9a-fA-F]{16}(?=$|[\s,}#])'
+)
+
+
+def _is_hash64_literal(value: str) -> bool:
+    """Return True only for a complete unquoted 16-digit hexadecimal literal."""
+    return _HASH64_LITERAL_RE.match(value) is not None
+
+
+def _container_hash_widths(
+    lines: list[str],
+    declaration_line: int,
+    is_map: bool,
+) -> tuple[bool, bool]:
+    """Inspect direct list/option items or map key/value pairs only."""
+    depth = _brace_delta(lines[declaration_line])
+    if depth <= 0:
+        return False, False
+
+    key_is_wide = False
+    value_is_wide = False
+
+    for line in lines[declaration_line + 1:]:
+        if depth == 1:
+            if is_map:
+                assignment = _find_unquoted_sequence(line, " = ")
+                if assignment is not None:
+                    key_is_wide |= _is_hash64_literal(line[:assignment])
+                    value_is_wide |= _is_hash64_literal(line[assignment + 3:])
+            else:
+                key_is_wide |= _is_hash64_literal(line)
+
+        depth += _brace_delta(line)
+        if depth <= 0:
+            break
+
+    return key_is_wide, value_is_wide
+
+
+def _rewrite_hash64_type(
+    type_text: str,
+    lines: list[str],
+    line_index: int,
+    value: str,
+) -> str | None:
+    """Add u64 only when an unannotated Hash payload proves it is 64-bit."""
+    trimmed = type_text.strip()
+    if trimmed.lower() == "hash":
+        return "hash[u64]" if _is_hash64_literal(value) else None
+
+    open_at = trimmed.find("[")
+    if open_at < 0 or not trimmed.endswith("]"):
+        return None
+
+    base = trimmed[:open_at].strip().lower()
+    inner = trimmed[open_at + 1:-1]
+    if base in ("list", "list2", "option") and inner.strip().lower() == "hash":
+        is_wide, _ = _container_hash_widths(lines, line_index, False)
+        return f"{base}[hash[u64]]" if is_wide else None
+
+    if base == "map":
+        arguments = inner.split(",", 1)
+        if len(arguments) != 2:
+            return None
+        key_type, value_type = arguments
+        key_is_hash = key_type.strip().lower() == "hash"
+        value_is_hash = value_type.strip().lower() == "hash"
+        if not key_is_hash and not value_is_hash:
+            return None
+
+        key_is_wide, value_is_wide = _container_hash_widths(
+            lines, line_index, True
+        )
+        new_key = (
+            "hash[u64]" if key_is_hash and key_is_wide else key_type.strip()
+        )
+        new_value = (
+            "hash[u64]" if value_is_hash and value_is_wide else value_type.strip()
+        )
+        if new_key == key_type.strip() and new_value == value_type.strip():
+            return None
+        return f"map[{new_key},{new_value}]"
+
+    return None
+
+
+def annotate_hash64_types(text: str) -> tuple[str, int]:
+    """Annotate bare Hash declarations whose numeric literal is 64-bit.
+
+    Some exporters, including Quartz, emit 16-digit Hash values as bare hash
+    rather than hash[u64]. Ritobin defaults bare Hash to 32 bits and can
+    interpret the literal as a FILE value. This adds explicit width to those
+    declarations before text-to-BIN conversion. FILE and explicitly-sized
+    Hash declarations are never rewritten.
+    """
+    lines = text.splitlines(keepends=True)
+    output: list[str] = []
+    replacements = 0
+
+    for line_index, original_line in enumerate(lines):
+        if original_line.endswith("\r\n"):
+            line, ending = original_line[:-2], "\r\n"
+        elif original_line.endswith(("\n", "\r")):
+            line, ending = original_line[:-1], original_line[-1:]
+        else:
+            line, ending = original_line, ""
+
+        match = _HASH_WIDTH_FIELD_RE.match(line)
+        if match is None:
+            output.append(original_line)
+            continue
+
+        replacement = _rewrite_hash64_type(
+            match.group("type"),
+            lines,
+            line_index,
+            match.group("value"),
+        )
+        if replacement is None:
+            output.append(original_line)
+            continue
+
+        start, end = match.span("type")
+        output.append(line[:start] + replacement + line[end:] + ending)
+        replacements += 1
+
+    return "".join(output), replacements

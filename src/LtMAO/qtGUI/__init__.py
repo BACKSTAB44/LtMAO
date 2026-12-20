@@ -1,19 +1,19 @@
 from PySide6.QtCore import (
     Qt, 
     QEvent,
-    QRect,
     QTimer,
     QObject,
     Signal,
     Slot,
 )
 from PySide6.QtGui import (
-    QFontDatabase,
     QFont,
     QPixmap,
-    QMovie,
+    QImage,
+    QIcon,
     QColor,
     QBrush,
+    QPalette,
     QShortcut,
     QKeySequence
 )
@@ -29,11 +29,16 @@ from PySide6.QtWidgets import (
     QLabel,
     QStatusBar,
     QToolButton, 
-    QSizeGrip,
     QSystemTrayIcon,
+    QScrollArea,
+    QSizePolicy,
+    QMessageBox,
 )
 
-from . import control, helper, log
+from . import helper, log
+
+# The control module imports every tool page's widget classes. Load it only
+# after QApplication exists and the splash has been painted.
 from .. import setting
 import os.path
 
@@ -55,47 +60,107 @@ class ChangelogBridge(QObject):
         if changelog is not None:
             changelog.setPlainText(text)
 
+class VersionBridge(QObject):
+    title_ready = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.title_ready.connect(self.apply_title, Qt.ConnectionType.QueuedConnection)
+
+    @Slot(str)
+    def apply_title(self, title):
+        # QWidget updates must always happen on the GUI thread.
+        label = getattr(qtwidgets, 'title_label', None)
+        if label is not None:
+            label.setText(title)
+
 # main
 def show():
     build_app()
 
 # utils
+def read_background_rgba(path):
+    """Decode the theme image before the main window is shown."""
+    from PIL import Image
+
+    with Image.open(path) as source:
+        rgba = source.convert('RGBA')
+        return rgba.width, rgba.height, rgba.tobytes()
+
+
+def load_theme_pixmap(path):
+    """Build a complete QPixmap synchronously so no black frame is shown."""
+    width, height, pixels = read_background_rgba(path)
+    image = QImage(
+        pixels,
+        width,
+        height,
+        width * 4,
+        QImage.Format.Format_RGBA8888,
+    ).copy()
+    pixmap = QPixmap.fromImage(image)
+    if pixmap.isNull():
+        raise RuntimeError(f'Could not decode GUI background: {path}')
+    return pixmap
+
+
+def setup_application_style(app):
+    """Use Qt's built-in Fusion style and a fixed dark palette instead of QDarkTheme."""
+    app.setStyle('Fusion')
+
+    accent = QColor(178, 62, 128)
+    text = QColor(230, 230, 230)
+    muted = QColor(145, 145, 145)
+    palette = QPalette()
+    colors = {
+        QPalette.ColorRole.Window: QColor(35, 35, 35),
+        QPalette.ColorRole.WindowText: text,
+        QPalette.ColorRole.Base: QColor(24, 24, 24),
+        QPalette.ColorRole.AlternateBase: QColor(43, 43, 43),
+        QPalette.ColorRole.ToolTipBase: QColor(32, 32, 32),
+        QPalette.ColorRole.ToolTipText: text,
+        QPalette.ColorRole.Text: text,
+        QPalette.ColorRole.Button: QColor(38, 38, 38),
+        QPalette.ColorRole.ButtonText: text,
+        QPalette.ColorRole.BrightText: QColor(255, 0, 0),
+        QPalette.ColorRole.Link: accent,
+        QPalette.ColorRole.Highlight: accent,
+        QPalette.ColorRole.HighlightedText: QColor(255, 255, 255),
+        QPalette.ColorRole.PlaceholderText: muted,
+    }
+    for role, color in colors.items():
+        palette.setColor(role, color)
+
+    disabled = QColor(125, 125, 125)
+    for role in (
+        QPalette.ColorRole.WindowText,
+        QPalette.ColorRole.Text,
+        QPalette.ColorRole.ButtonText,
+        QPalette.ColorRole.PlaceholderText,
+    ):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, disabled)
+
+    app.setPalette(palette)
+
+
 def set_font():
-    id = QFontDatabase.addApplicationFont('./res/font.ttf')
-    family = QFontDatabase.applicationFontFamilies(id)[0] if id > -1 else 'Consolas'
-    qtwidgets.app.setFont(QFont(family, weight=14))
+    # The old custom font file is not bundled. Set the existing fallback directly.
+    qtwidgets.app.setFont(QFont('Consolas', weight=14))
 
 def init_theme():
     # LtMAO ships one fixed theme: raora.
     theme_dir = './res/themes/raora'
+    app_icon = f'{theme_dir}/appicon.ico'
     theme_paths = {
-        'splash': f'{theme_dir}/splash.png',
-        'background': f'{theme_dir}/background.gif',
+        # One multi-purpose icon is used for both the splash and Windows icons.
+        'splash': app_icon,
+        'background': f'{theme_dir}/background.webp',
         'titlebaricon': f'{theme_dir}/titlebaricon.png',
-        'appicon': f'{theme_dir}/appicon.ico'
+        'appicon': app_icon
     }
 
-    # The shipped theme never changes, so persist its accent color after the
-    # first calculation instead of decoding the animated GIF on every launch.
-    cached_rgb = setting.get('qtGUI.accent_rgb', None)
-    if (
-        isinstance(cached_rgb, (list, tuple))
-        and len(cached_rgb) == 3
-        and all(type(value) is int and 0 <= value <= 255 for value in cached_rgb)
-    ):
-        r, g, b = cached_rgb
-    else:
-        import colorthief
-
-        r, g, b = colorthief.ColorThief(theme_paths['background']).get_color(quality=1)
-        factor = 255 * 0.7 / max(r, g, b)
-        r, g, b = (int(r * factor), int(g * factor), int(b * factor))
-        setting.set('qtGUI.accent_rgb', [r, g, b])
-        try:
-            setting.save()
-        except Exception:
-            # A read-only install can still run; it simply recalculates next time.
-            pass
+    # Fixed accent color; no wallpaper or palette-extraction package is required.
+    r, g, b = 178, 62, 128
     qtwidgets.accent_color = f'rgb({r}, {g}, {b})'
     qtwidgets.accent_brush = QBrush(QColor(r, g, b))
     # stylesheets
@@ -126,8 +191,8 @@ def init_theme():
         QCheckBox {{
             min-height: 30;
         }}
-        QCheckBox:hover {{
-            border-bottom-color: {qtwidgets.accent_color};  
+        QCheckBox#winLTContextCheckBox:hover {{
+            background-color: {qtwidgets.accent_color};
         }} 
         QLineEdit {{
             min-height: 30;
@@ -251,27 +316,26 @@ def init_theme():
     """
     return theme_paths
 
-def check_version(label):
+def check_version():
     import requests
-    try:
-        # read offline
-        local_file = './version'
-        with open(local_file, 'r', encoding='utf-8') as f:
-            VERSION = f.read()
-        title = f'LtMAO-ritobin-update V{VERSION}'
-        label.setText(title)
-        # read online
-        remote_file = 'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/ritobin-update/version'
-        get = requests.get(remote_file)
-        get.raise_for_status()
-        NEW_VERSION = get.text
-        if VERSION != NEW_VERSION:
-            title += f' - New version found: {NEW_VERSION}, redownload LtMAO to update.'
-        label.setText(title)
-    except Exception as e:
-        print(f'qtGUI: check_version: Error: {str(e)}')
-    print('qtGUI: Finish: Check version.')
 
+    title = 'LtMAO-ritobin-update'
+    try:
+        with open('./version', 'r', encoding='utf-8') as f:
+            version = f.read().strip()
+        title = f'LtMAO-ritobin-update V{version}'
+
+        remote_file = 'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/ritobin-update/version'
+        response = requests.get(remote_file, timeout=(3, 8))
+        response.raise_for_status()
+        remote_version = response.text.strip()
+        if version != remote_version:
+            title += f' - New version found: {remote_version}, redownload LtMAO to update.'
+    except Exception as error:
+        print(f'qtGUI: check_version: Error: {error}')
+
+    qtwidgets.version_bridge.title_ready.emit(title)
+    print('qtGUI: Finish: Check version.')
 def sync_changelog():
     import requests
     full_changelog_text = ''
@@ -279,7 +343,9 @@ def sync_changelog():
     try:
         # read online
         url=f'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=ritobin-update&per_page=100'
-        commits=requests.get(url).json()
+        response = requests.get(url, timeout=(3, 10))
+        response.raise_for_status()
+        commits = response.json()
         for commit in commits:
             commit = commit['commit']
             author = commit['author']['name']
@@ -307,7 +373,12 @@ def before_splash():
     
 
 def before_main_window():
-    # Other tool caches are initialized when their pages are first opened.
+    global control
+
+    # importlib avoids a package-level name lookup before the submodule exists.
+    # This keeps the heavy widget imports deferred until after splash paint.
+    from importlib import import_module
+    control = import_module('.control', __package__)
     control.qtwidgets = qtwidgets
 
 def after_main_window():
@@ -316,7 +387,7 @@ def after_main_window():
     log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
 
 def after_window_shown():
-    # Let Qt paint the main window before building the initially selected page.
+    # Build the selected tool page after the first main-window paint.
     def build_initial_page():
         control.on_page_id_changed(
             True,
@@ -325,13 +396,10 @@ def after_window_shown():
 
     QTimer.singleShot(0, build_initial_page)
 
-    # Start the animated background only after the first window paint.
-    if qtwidgets.background_movie is not None:
-        QTimer.singleShot(0, qtwidgets.background_movie.start)
-
-    # Network and shortcut work starts after the GUI is visible.
-    helper.SafeThread.start('check_version', lambda: check_version(qtwidgets.title_label))
+    # Run the standard startup checks once the main window is visible.
+    helper.SafeThread.start('check_version', check_version)
     helper.SafeThread.start('sync_changelog', sync_changelog)
+
     def create_launch_shortcut():
         from .. import winLT
         try:
@@ -345,37 +413,60 @@ def after_window_shown():
 
     helper.SafeThread.start('create_launch_shortcut', create_launch_shortcut)
 
+
 # builds
 def build_app():
-    # set app theme
-    import qdarktheme
-    qdarktheme.enable_hi_dpi()
+    # Create the lightweight Qt shell first; do not import tool controls yet.
     qtwidgets.app = app = QApplication([])
     qtwidgets.changelog_text = ''
     qtwidgets.changelog_bridge = ChangelogBridge()
-    qdarktheme.setup_theme('dark', corner_shape='sharp')
-
+    qtwidgets.version_bridge = VersionBridge()
+    setup_application_style(app)
     before_splash()
 
-    # build splash and show splash
     qtwidgets.splash = splash = QSplashScreen()
     build_splash_screen(splash)
     splash.show()
     splash.activateWindow()
+    # Force the splash paint before the queued main-window construction starts.
+    splash.repaint()
 
-    before_main_window()
+    def create_main_window():
+        try:
+            before_main_window()
 
-    # build main_window
-    qtwidgets.main_window = window = QMainWindow() 
-    build_main_window(window)
+            qtwidgets.main_window = window = QMainWindow()
+            build_main_window(window)
+            after_main_window()
 
-    after_main_window()
+            splash.close()
+            window.show()
+            window.activateWindow()
+            after_window_shown()
+        except Exception as error:
+            import traceback
 
-    # close splash and show main window
-    splash.close()
-    window.show()
-    window.activateWindow()
-    after_window_shown()
+            details = traceback.format_exc()
+            try:
+                os.makedirs('./pref', exist_ok=True)
+                with open('./pref/startup_error.log', 'w', encoding='utf-8') as output:
+                    output.write(details)
+            except OSError:
+                pass
+
+            qtwidgets.splash_label.setText(
+                'LtMAO failed to start. See pref/startup_error.log.'
+            )
+            QMessageBox.critical(
+                splash,
+                'LtMAO startup error',
+                f'{error}\n\nFull details: pref/startup_error.log',
+            )
+            app.quit()
+
+    # app.exec() begins processing events before this callback performs the
+    # heavier control import and constructs the main window.
+    QTimer.singleShot(0, create_main_window)
     app.exec()
 
 def build_splash_screen(splash: QSplashScreen):
@@ -384,6 +475,7 @@ def build_splash_screen(splash: QSplashScreen):
     splash.setPixmap(pixmap)
     layout = QVBoxLayout()
     label = QLabel()
+    qtwidgets.splash_label = label
     label.setStyleSheet('background-color: rgba(0, 0, 0, 127); color: rgba(255, 255, 255, 255);')
     layout.addWidget(label, stretch=1, alignment=Qt.AlignmentFlag.AlignBottom)
     splash.setLayout(layout)
@@ -393,31 +485,28 @@ def build_splash_screen(splash: QSplashScreen):
 def build_main_window(window: QMainWindow):
     geometry = setting.get('qtGUI.geometry', [0, 0, 1280, 720])
     window.setGeometry(*geometry)
-    window.setWindowIcon(QPixmap(qtwidgets.theme_paths['appicon']))
+    window.setWindowIcon(QIcon(qtwidgets.theme_paths['appicon']))
     window.setWindowFlags(Qt.Window|Qt.FramelessWindowHint|Qt.WindowMinMaxButtonsHint)
     #window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) this fuck up f3d for some reason
     window.setContentsMargins(0, 0, 0, 0)
     window.setStyleSheet(qtwidgets.window_stylesheet)
-    build_grips(window)
-    # set background gif
-    qtwidgets.background_widget = background_widget = QLabel()
+    # Decode and attach the current theme background before showing the
+    # window. The splash remains visible throughout this short operation.
+    background_pixmap = load_theme_pixmap(qtwidgets.theme_paths['background'])
+    background_widget = QLabel()
     background_widget.setObjectName('backgroundWidget')
-    qtwidgets.background_movie = None
-    if setting.get('qtGUI.animated_background', True):
-        movie = QMovie(qtwidgets.theme_paths['background'])
-        qtwidgets.background_movie = movie
-        background_widget.setMovie(movie)
-        background_widget.setScaledContents(True)
-    else:
-        pixmap = QPixmap(qtwidgets.theme_paths['background'])
-        background_widget.setPixmap(pixmap)
-        background_widget.setScaledContents(True)
-    background_widget.setStyleSheet('#backgroundWidget { border: 1px solid black; }')
-    # build main layout
+    background_widget.setMinimumSize(0, 0)
+    background_widget.setStyleSheet(
+        '#backgroundWidget { border: 1px solid black; }'
+    )
+    background_widget.setPixmap(background_pixmap)
+    background_widget.setScaledContents(True)
     layout = QVBoxLayout()
     build_main_layout(background_widget, layout)
     background_widget.setLayout(layout)
     window.setCentralWidget(background_widget)
+    # Create grips after the central widget so their hitboxes stay on top.
+    build_grips(window)
 
     # events
     def changeEvent(event):
@@ -456,68 +545,127 @@ def build_main_window(window: QMainWindow):
     print('qtGUI: Finish: Build main window.')
 
 def build_grips(window: QMainWindow):
-    def build_edge_grip(edge):
+    grip_size = 6
+
+    def build_edge_grip(name, edges, cursor):
         edge_grip = QWidget(window)
+        edge_grip.setObjectName(f'resizeGrip{name}')
         edge_grip.setStyleSheet('background-color: transparent')
-        if edge == Qt.Edge.RightEdge:
-            edge_grip.setCursor(Qt.CursorShape.SizeHorCursor)
-        else:
-            edge_grip.setCursor(Qt.CursorShape.SizeVerCursor)
+        edge_grip.setCursor(cursor)
+        edge_grip.resize_start_pos = None
+        edge_grip.resize_start_geometry = None
+
         def mousePressEvent(event):
             if event.button() == Qt.MouseButton.LeftButton:
-                edge_grip.mousePos = event.pos()
+                edge_grip.resize_start_pos = event.globalPosition().toPoint()
+                edge_grip.resize_start_geometry = window.geometry()
             event.accept()
+
         def mouseMoveEvent(event):
-            if edge_grip.mousePos is not None:
-                delta = event.pos() - edge_grip.mousePos
-                if edge == Qt.Edge.RightEdge:
-                    window = edge_grip.window()
-                    width = max(window.minimumWidth(), window.width() + delta.x())
-                    window.resize(width, window.height())
-                else:
-                    window = edge_grip.window()
-                    height = max(window.minimumHeight(), window.height() + delta.y())
-                    window.resize(window.width(), height)
+            if (
+                edge_grip.resize_start_pos is not None
+                and event.buttons() & Qt.MouseButton.LeftButton
+            ):
+                delta = event.globalPosition().toPoint() - edge_grip.resize_start_pos
+                start = edge_grip.resize_start_geometry
+
+                x = start.x()
+                y = start.y()
+                width = start.width()
+                height = start.height()
+
+                if edges & Qt.Edge.LeftEdge:
+                    width = max(window.minimumWidth(), start.width() - delta.x())
+                    x = start.x() + start.width() - width
+                elif edges & Qt.Edge.RightEdge:
+                    width = max(window.minimumWidth(), start.width() + delta.x())
+
+                if edges & Qt.Edge.TopEdge:
+                    height = max(window.minimumHeight(), start.height() - delta.y())
+                    y = start.y() + start.height() - height
+                elif edges & Qt.Edge.BottomEdge:
+                    height = max(window.minimumHeight(), start.height() + delta.y())
+
+                window.setGeometry(x, y, width, height)
             event.accept()
+
         def mouseReleaseEvent(event):
-            edge_grip.mousePos = None
+            edge_grip.resize_start_pos = None
+            edge_grip.resize_start_geometry = None
             geometry = window.geometry()
-            setting.set('qtGUI.geometry', [geometry.x(), geometry.y(), geometry.width(), geometry.height()])
+            setting.set(
+                'qtGUI.geometry',
+                [geometry.x(), geometry.y(), geometry.width(), geometry.height()],
+            )
             setting.save()
             event.accept()
+
         edge_grip.mousePressEvent = mousePressEvent
         edge_grip.mouseMoveEvent = mouseMoveEvent
         edge_grip.mouseReleaseEvent = mouseReleaseEvent
         return edge_grip
 
-    def build_corner_grip():
-        corner_grip = QSizeGrip(window)
-        corner_grip.setFixedSize(grip_size, grip_size)
-        corner_grip.setStyleSheet('background-color: transparent')
-        def mouseReleaseEvent(event):
-            geometry = window.geometry()
-            setting.set('qtGUI.geometry', [geometry.x(), geometry.y(), geometry.width(), geometry.height()])
-            setting.save()
-            event.accept()
-        corner_grip.mouseReleaseEvent = mouseReleaseEvent
-        return corner_grip
+    horizontal = Qt.CursorShape.SizeHorCursor
+    vertical = Qt.CursorShape.SizeVerCursor
+    forward_diagonal = Qt.CursorShape.SizeFDiagCursor
+    backward_diagonal = Qt.CursorShape.SizeBDiagCursor
 
-    grip_size = 6
-    right_edge_grip = build_edge_grip(Qt.Edge.RightEdge)
-    bot_edge_grip = build_edge_grip(Qt.Edge.BottomEdge)
-    bot_right_corner_grip = build_corner_grip()
+    grips = {
+        'top': build_edge_grip('Top', Qt.Edge.TopEdge, vertical),
+        'bottom': build_edge_grip('Bottom', Qt.Edge.BottomEdge, vertical),
+        'left': build_edge_grip('Left', Qt.Edge.LeftEdge, horizontal),
+        'right': build_edge_grip('Right', Qt.Edge.RightEdge, horizontal),
+        'top_left': build_edge_grip(
+            'TopLeft', Qt.Edge.TopEdge | Qt.Edge.LeftEdge, forward_diagonal
+        ),
+        'top_right': build_edge_grip(
+            'TopRight', Qt.Edge.TopEdge | Qt.Edge.RightEdge, backward_diagonal
+        ),
+        'bottom_left': build_edge_grip(
+            'BottomLeft', Qt.Edge.BottomEdge | Qt.Edge.LeftEdge, backward_diagonal
+        ),
+        'bottom_right': build_edge_grip(
+            'BottomRight', Qt.Edge.BottomEdge | Qt.Edge.RightEdge, forward_diagonal
+        ),
+    }
+
+    def position_grips():
+        width = window.width()
+        height = window.height()
+        edge_length = max(0, width - 2 * grip_size)
+        edge_height = max(0, height - 2 * grip_size)
+
+        grips['top'].setGeometry(grip_size, 0, edge_length, grip_size)
+        grips['bottom'].setGeometry(
+            grip_size, height - grip_size, edge_length, grip_size
+        )
+        grips['left'].setGeometry(0, grip_size, grip_size, edge_height)
+        grips['right'].setGeometry(
+            width - grip_size, grip_size, grip_size, edge_height
+        )
+
+        grips['top_left'].setGeometry(0, 0, grip_size, grip_size)
+        grips['top_right'].setGeometry(
+            width - grip_size, 0, grip_size, grip_size
+        )
+        grips['bottom_left'].setGeometry(
+            0, height - grip_size, grip_size, grip_size
+        )
+        grips['bottom_right'].setGeometry(
+            width - grip_size, height - grip_size, grip_size, grip_size
+        )
+
+        # Raise grips after the central widget and title bar have been laid out.
+        for grip in grips.values():
+            grip.raise_()
+
     def resizeEvent(event):
-        out_rect = window.rect()
-        in_rect = out_rect.adjusted(grip_size, grip_size,-grip_size, -grip_size)
-        right_edge_grip.setGeometry(in_rect.left() + in_rect.width(), in_rect.top(), grip_size, in_rect.height())
-        bot_edge_grip.setGeometry(grip_size, in_rect.top() + in_rect.height(), in_rect.width(), grip_size)
-        bot_right_corner_grip.setGeometry(QRect(out_rect.bottomRight(), in_rect.bottomRight()).normalized())
-        right_edge_grip.raise_()
-        bot_edge_grip.raise_()
-        bot_right_corner_grip.raise_()
+        position_grips()
         event.accept()
-    window.event
+
     window.resizeEvent = resizeEvent
+    # Position the grips immediately, including before the first show event.
+    position_grips()
 
     print('qtGUI: Finish: Build scale grips.')
 
@@ -572,7 +720,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     # buttons
     # tray
     qtwidgets.tray_icon = tray_icon = QSystemTrayIcon()
-    tray_icon.setIcon(QPixmap(qtwidgets.theme_paths['appicon']))
+    tray_icon.setIcon(QIcon(qtwidgets.theme_paths['appicon']))
     tray_button = QToolButton()
     tray_button.setText('🟣 Tray')
     tray_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -617,6 +765,20 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     close_button.clicked.connect(qtwidgets.app.quit)
     layout.addWidget(close_button, stretch=3)
+
+    # Fill the complete title bar so hover hitboxes reach the window's top edge.
+    for titlebar_button in (
+        tray_button,
+        min_button,
+        nor_button,
+        max_button,
+        close_button,
+    ):
+        titlebar_button.setFixedHeight(widget.height())
+        titlebar_button.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
+        )
 
     # events
     def mousePressEvent(event):
@@ -674,11 +836,32 @@ def build_midcontent(widget: QWidget, layout: QBoxLayout):
         c.widget = control_button
         control_button.clicked.connect(lambda event, page_id=c.page_id: control.on_page_id_changed(event, page_id))
         control_layout.addWidget(control_button, stretch=1)
-        # create content
+        # Isolate each tool page's minimum-size hints so page contents
+        # cannot resize the top-level window when switched into view.
         content_widget = QWidget()
-        content_widget.setVisible(False)
-        c.content = content_widget  
-        layout.addWidget(content_widget, stretch=99)
+        content_widget.setMinimumWidth(0)
+        content_widget.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Expanding,
+        )
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setMinimumWidth(0)
+        scroll_area.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        scroll_area.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        scroll_area.setWidget(content_widget)
+        scroll_area.setVisible(False)
+        c.content = content_widget
+        c.container = scroll_area
+        layout.addWidget(scroll_area, stretch=99)
     control_layout.addStretch()
 
     print('qtGUI: Finish: Build mid content.')

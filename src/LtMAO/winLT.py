@@ -26,6 +26,9 @@ class Context:
             'RitobinToPyDir': True,
             'tex2ddsdir': True,
             'dds2texdir': True,
+            'mipmapstrip': True,
+            'sco2scbdir': True,
+            'modpkgpack': True,
             'dir2bnk': True,
             'dir2wpk': True,
             'wem2wavdir': True,
@@ -66,16 +69,17 @@ class Context:
         'skn': {
             'UVEE': True,
             'hashextract': True,
-            'infinityQT': True,
             'LFI': True,
         },
         'sco': {
             'UVEE': True,
             'LFI': True,
+            'sco2scb': True,
         },
         'scb': {
             'UVEE': True,
             'LFI': True,
+            'sco2scb': True,
         },
         'anm': {
             'LFI': True,
@@ -85,11 +89,12 @@ class Context:
         },
         'tex': {
             'tex2dds': True,
-            'infinityQT': True,
+            'mipmapstrip': True,
             'LFI': True,
         },
         'dds': {
             'dds2tex': True,
+            'mipmapstrip': True,
             'dds2png': True,
             'dds2x4x': True,
         },
@@ -109,7 +114,6 @@ class Context:
         },
         'wem': {
             'wem2wav': True,
-            'infinityQT': True,
         },
         'wav': {
             'wav2wem': True,
@@ -119,6 +123,9 @@ class Context:
         },
         'fantome': {
             'UnzipFantome': True,
+        },
+        'modpkg': {
+            'modpkgunpack': True,
         },
     }
 
@@ -167,6 +174,22 @@ class Context:
             'desc': 'ritobin: Rename To PY',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="ritobin2py" -src="%V"'
         },
+        'sco2scb': {
+            'desc': 'sco2scb: Convert .SCO to .SCB',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="sco2scb" -src="%V"'
+        },
+        'sco2scbdir': {
+            'desc': 'sco2scb: Convert All .SCO to .SCB',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="sco2scb" -src="%V"'
+        },
+        'modpkgpack': {
+            'desc': 'modpkg: Pack Modpkg',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="modpkgpack" -src="%V"'
+        },
+        'modpkgunpack': {
+            'desc': 'modpkg: Unpack Modpkg',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="modpkgunpack" -src="%V"'
+        },
         'LFI': {
             'desc': 'file_inspector: Print infos as JSON',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="lfi" -src="%V"'
@@ -203,20 +226,24 @@ class Context:
             'desc': 'Ritoddstex: Convert All DDS To TEX',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="dds2texdir" -src="%V"'
         },
+        'mipmapstrip': {
+            'desc': 'Ritoddstex: Strip all MipMaps',
+            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="mipmapstrip" -src="%V"'
+        },
         'dds2png': {
-            'desc': 'ImageMagick: Convert To PNG',
+            'desc': 'Texconv: Convert To PNG',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="dds2png" -src="%V"'
         },
         'png2dds': {
-            'desc': 'ImageMagick: Convert To DDS (No Mipmap)',
+            'desc': 'Texconv: Convert To DDS (No Mipmap)',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="png2dds" -src="%V"'
         },
         'png2ddsmm': {
-            'desc': 'ImageMagick: Convert To DDS',
+            'desc': 'Texconv: Convert To DDS',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="png2ddsmm" -src="%V"'
         },
         'dds2x4x': {
-            'desc': 'ImageMagick: Make 2x_, 4x_ DDS',
+            'desc': 'Texconv: Make 2x_, 4x_ DDS',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="dds2x4x" -src="%V"'
         },
         'wem2wav': {
@@ -270,10 +297,6 @@ class Context:
         'geb': {
             'desc': 'bnk_tool: Guess name of Voice Events BNK',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="geb" -src="%V"'
-        },
-        'infinityQT': {
-            'desc': 'infinityQT: Preview this file',
-            'value': f'"{os.path.abspath(pythonw_file)}" "{os.path.abspath(cli_file)}" -t="infinityQT" -src="%V"'
         },
     }
 

@@ -1,6 +1,5 @@
-import subprocess, math, os
+import os, subprocess, tempfile
 from LtMAO import lepath, ritobin_text
-from PIL import Image
 
 def block_and_stream_process_output(process, log_message_header=''):
     for line in process.stdout:
@@ -13,64 +12,95 @@ def block_and_stream_nothing(process):
     process.wait()
 
 
-class ImageMagick:
-    local_file = './res/tools/magick.exe'
+class Texconv:
+    local_file = './res/tools/texconv.exe'
+
+    @staticmethod
+    def _run(src, dst, options):
+        src_path = lepath.abs(src)
+        dst_path = lepath.abs(dst)
+        output_dir = os.path.dirname(dst_path) or os.getcwd()
+        os.makedirs(output_dir, exist_ok=True)
+
+        output_ext = os.path.splitext(dst_path)[1]
+        if not output_ext:
+            raise ValueError(f'Texconv output path must have a file extension: {dst_path}')
+
+        source_stem = os.path.splitext(os.path.basename(src_path))[0]
+        with tempfile.TemporaryDirectory(
+            prefix='.ltmao-texconv-',
+            dir=output_dir
+        ) as temp_dir:
+            cmds = [
+                lepath.abs(Texconv.local_file),
+                *options,
+                '-y',
+                '-o',
+                temp_dir,
+                src_path,
+            ]
+            process = subprocess.Popen(
+                cmds,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            block_and_stream_process_output(process, 'Texconv: ')
+            if process.returncode != 0:
+                raise RuntimeError(
+                    f'Texconv failed with exit code {process.returncode}: {src_path}'
+                )
+
+            expected_name = f'{source_stem}{output_ext}'.lower()
+            generated_files = [
+                os.path.join(temp_dir, name)
+                for name in os.listdir(temp_dir)
+                if os.path.splitext(name)[1].lower() == output_ext.lower()
+            ]
+            output_path = next(
+                (
+                    path for path in generated_files
+                    if os.path.basename(path).lower() == expected_name
+                ),
+                None,
+            )
+            if output_path is None:
+                if len(generated_files) == 1:
+                    output_path = generated_files[0]
+                else:
+                    raise FileNotFoundError(
+                        f'Texconv did not create the expected {output_ext} output '
+                        f'for {src_path}.'
+                    )
+
+            os.replace(output_path, dst_path)
+
+        return process
 
     @staticmethod
     def to_png(src, png):
-        cmds = [
-            lepath.abs(ImageMagick.local_file),
-            src,
-            png
-        ]
-        p = subprocess.Popen(
-            cmds, creationflags=subprocess.CREATE_NO_WINDOW,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        )
-        block_and_stream_process_output(p, 'ImageMagick: ')
-        return p
+        return Texconv._run(src, png, ['-ft', 'png'])
 
     @staticmethod
     def to_dds(src, dds, format='dxt5', mipmap=False):
-        if format not in ('dxt1', 'dxt5'):
-            format = 'dxt5'
-        if mipmap:
-            with Image.open(src) as img:
-                mipmap_count = math.floor(math.log2(max(img.width, img.height))) + 1
-        cmds = [
-            lepath.abs(ImageMagick.local_file),
+        format_name = {
+            'dxt1': 'BC1_UNORM',
+            'dxt5': 'BC3_UNORM',
+        }.get(str(format).lower(), 'BC3_UNORM')
+        mip_levels = '0' if mipmap else '1'
+        return Texconv._run(
             src,
-            '-define',
-            f'dds:compression={format}',
-            '-define',
-            f'dds:mipmaps={mipmap_count if mipmap else 0}',
-            '-alpha',
-            'set',
-            dds
-        ]
-        p = subprocess.Popen(
-            cmds, creationflags=subprocess.CREATE_NO_WINDOW,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            dds,
+            ['-ft', 'dds', '-f', format_name, '-m', mip_levels],
         )
-        block_and_stream_process_output(p, 'ImageMagick: ')
-        return p
 
     @staticmethod
     def resize_dds(src, dst, width, height):
-        cmds = [
-            lepath.abs(ImageMagick.local_file),
+        return Texconv._run(
             src,
-            '-resize',
-            f'{width}x{height}',
-            dst
-        ]
-        p = subprocess.Popen(
-            cmds, creationflags=subprocess.CREATE_NO_WINDOW,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            dst,
+            ['-ft', 'dds', '-w', str(width), '-h', str(height)],
         )
-        block_and_stream_process_output(p, 'ImageMagick: ')
-        return p
-
 
 class VGMStream:
     local_file = './res/tools/vgmstream/vgmstream-cli.exe'

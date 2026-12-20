@@ -95,6 +95,9 @@ class WADExtensioner:
 
     @staticmethod
     def get_extension(path):
+        if path.endswith('.wad.client'):
+            return 'wad'
+
         # Most WAD paths use a conventional final suffix. Resolve those with
         # one split/set lookup instead of testing every signature extension
         # for every chunk in a large archive.

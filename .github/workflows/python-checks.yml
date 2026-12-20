@@ -55,21 +55,6 @@ jobs:
       - name: Run the complete test suite with host Python
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
-      - name: Validate updater PowerShell syntax
-        shell: pwsh
-        run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PWD 'src/LtMAO/updater_helper.ps1'),
-            [ref]$tokens,
-            [ref]$errors
-          ) | Out-Null
-          if ($errors.Count -gt 0) {
-            $errors | Format-List *
-            exit 1
-          }
-
       - name: Smoke-test the bundled Python runtime
         run: cpy\python.exe -c "import sys; print('Bundled runtime:', sys.version)"
 

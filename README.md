@@ -7,11 +7,9 @@ League modding tools. LtMAO-hai but faster and more up-to-date.
 3. Run `start.bat`
 
 # Updates
-1. LtMAO-nxt checks GitHub for the latest commit that changes the root `version` file.
-2. If **Automatically install updates** is enabled in Settings, updates are installed automatically and LtMAO-nxt restarts.
-3. Otherwise, LtMAO-nxt asks before installing an available update.
-4. The updater downloads only added or modified files when it can identify the installed release. It stages and verifies files first, then applies them after LtMAO-nxt closes. If applying the update fails, it restores the previous files.
-5. The entire `pref` folder is preserved. Commits after the latest version-file commit are not included until the next version bump.
+1. LtMAO-nxt always checks for latest version when you open the app. If there is a newer version, the app will display update message in title bar.
+2. To fully update: re-download the whole app from github and extract it to same location.
+3. To lazily update LtMAO-nxt: press "Redownload LtMAO-nxt" button from setting page. This is not recommended but if it works, it works.
 
 # Documentation
 ## Shortcut

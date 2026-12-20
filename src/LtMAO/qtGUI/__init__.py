@@ -31,8 +31,6 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
     QSizePolicy,
     QMessageBox,
-    QProgressDialog,
-    QCheckBox,
 )
 
 from . import helper, log
@@ -60,10 +58,19 @@ class ChangelogBridge(QObject):
         if changelog is not None:
             changelog.setPlainText(text)
 
-class UpdateBridge(QObject):
-    check_finished = Signal(object, object)
-    progress = Signal(str)
-    prepare_finished = Signal(object, object)
+class VersionBridge(QObject):
+    title_ready = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.title_ready.connect(self.apply_title, Qt.ConnectionType.QueuedConnection)
+
+    @Slot(str)
+    def apply_title(self, title):
+        # QWidget updates must always happen on the GUI thread.
+        label = getattr(qtwidgets, 'title_label', None)
+        if label is not None:
+            label.setText(title)
 
 
 class HashUpdateBridge(QObject):
@@ -333,6 +340,29 @@ def read_local_version():
         return ''
 
 
+def check_version():
+    version = qtwidgets.local_version
+    if not version:
+        print('qtGUI: check_version: Local version is unavailable.')
+        return
+
+    import requests
+
+    try:
+        remote_file = 'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/nxt/version'
+        response = requests.get(remote_file, timeout=(3, 8))
+        response.raise_for_status()
+        remote_version = response.text.strip()
+        if version != remote_version:
+            title = (
+                f' LtMAO-nxt V{version} - New version found: '
+                f'{remote_version}, redownload LtMAO to update.'
+            )
+            qtwidgets.version_bridge.title_ready.emit(title)
+    except Exception as error:
+        print(f'qtGUI: check_version: Error: {error}')
+
+    print('qtGUI: Finish: Check version.')
 def sync_changelog():
     import requests
     full_changelog_text = ''
@@ -383,17 +413,24 @@ def after_main_window():
     # The log page is created eagerly so logging works from the first frame.
     log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
 
-def after_window_shown(on_ready=None):
-    # Import the updater (and requests) on its worker, not on the GUI thread.
-    updater_ref = {'module': None}
-    startup_ready = {'value': False}
-    progress_dialog = {'widget': None}
+def after_window_shown():
+    # Build the selected tool page after the first main-window paint.
+    def build_initial_page():
+        control.on_page_id_changed(
+            True,
+            setting.get('qtGUI.page_id', control.all[0].page_id)
+        )
+
+    QTimer.singleShot(0, build_initial_page)
+
+    # Run the standard startup checks once the main window is visible.
+    helper.SafeThread.start('check_version', check_version)
 
     def create_launch_shortcut():
         # Avoid importing win32com on normal launches, but migrate shortcuts
         # created by the temporary LtMAO-nxt filename back to LtMAO.
         root_dir = os.path.dirname(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
         launch_file = os.path.join(root_dir, 'LtMAO.lnk')
         needs_migration = os.path.exists(os.path.join(root_dir, 'LtMAO-nxt.lnk'))
@@ -420,200 +457,7 @@ def after_window_shown(on_ready=None):
                 output.write(traceback.format_exc())
             raise
 
-    def continue_normal_startup():
-        if startup_ready['value']:
-            return
-        startup_ready['value'] = True
-
-        if on_ready is not None:
-            try:
-                on_ready()
-            except Exception as error:
-                print(f'qtGUI: startup callback failed: {error}')
-
-        helper.SafeThread.start('create_launch_shortcut', create_launch_shortcut)
-
-    def set_progress(message):
-        dialog = progress_dialog['widget']
-        if dialog is not None:
-            dialog.setLabelText(message)
-
-    def on_prepare_finished(stage_root, error):
-        dialog = progress_dialog['widget']
-        if dialog is not None:
-            dialog.close()
-            progress_dialog['widget'] = None
-
-        if error:
-            print(f'updater: Error: Could not prepare update: {error}')
-            QMessageBox.warning(
-                qtwidgets.main_window,
-                'Update could not be prepared',
-                f'LtMAO-nxt could not prepare the update safely. '
-                f'Your current installation has not been changed.\n\n{error}',
-            )
-            continue_normal_startup()
-            return
-
-        try:
-            updater_ref['module'].launch_update(stage_root)
-        except Exception as launch_error:
-            updater_ref['module'].discard_stage(stage_root)
-            print(f'updater: Error: Could not launch update helper: {launch_error}')
-            QMessageBox.warning(
-                qtwidgets.main_window,
-                'Update could not start',
-                f'LtMAO-nxt could not start the update helper. '
-                f'Your current installation has not been changed.\n\n{launch_error}',
-            )
-            continue_normal_startup()
-            return
-
-        # The helper waits for this process to exit before touching any files.
-        # Hash synchronization and normal startup continue in the new process.
-        qtwidgets.app.quit()
-
-    def begin_update(release):
-        dialog = QProgressDialog(
-            'Preparing the update…',
-            '',
-            0,
-            0,
-            qtwidgets.main_window,
-        )
-        dialog.setWindowTitle('Updating LtMAO-nxt')
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        dialog.setCancelButton(None)
-        dialog.setMinimumDuration(0)
-        dialog.setAutoClose(False)
-        dialog.setAutoReset(False)
-        progress_dialog['widget'] = dialog
-        dialog.show()
-
-        root_dir = os.path.abspath(
-            os.path.join(os.path.dirname(__file__), '..', '..', '..')
-        )
-
-        def prepare_worker():
-            try:
-                stage_root = updater_ref['module'].prepare_update(
-                    release,
-                    root_dir,
-                    progress_callback=bridge.progress.emit,
-                )
-            except Exception as error:
-                bridge.prepare_finished.emit(None, str(error))
-            else:
-                bridge.prepare_finished.emit(stage_root, None)
-
-        if not helper.SafeThread.start('prepare_update', prepare_worker):
-            dialog.close()
-            progress_dialog['widget'] = None
-            QMessageBox.warning(
-                qtwidgets.main_window,
-                'Update already running',
-                'An update preparation task is already running. Please try again '
-                'after it finishes.',
-            )
-            continue_normal_startup()
-
-    def on_check_finished(release, error):
-        if error:
-            print(f'updater: Error: Could not check for updates: {error}')
-            continue_normal_startup()
-            return
-
-        if release is None:
-            continue_normal_startup()
-            return
-
-        current_version = release['local_version']
-        new_version = release['version']
-        print(
-            f'updater: New release available: {current_version} -> {new_version}'
-        )
-
-        auto_update = bool(setting.get('updater.auto_update', False))
-        if release.get('previous_failure'):
-            answer = QMessageBox.question(
-                qtwidgets.main_window,
-                'Previous update failed',
-                f'The previous attempt to install version {new_version} failed and '
-                'LtMAO-nxt restored the previous installation.\n\n'
-                'Would you like to retry the update?',
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                continue_normal_startup()
-                return
-        elif not auto_update:
-            prompt = QMessageBox(qtwidgets.main_window)
-            prompt.setIcon(QMessageBox.Icon.Information)
-            prompt.setWindowTitle('LtMAO-nxt update available')
-            prompt.setText('A new version of LtMAO-nxt is available.')
-            prompt.setInformativeText(
-                f'Installed version: {current_version}\n'
-                f'New version: {new_version}\n\n'
-                'Would you like to install it now?'
-            )
-            prompt.setStandardButtons(
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-            )
-            prompt.setDefaultButton(QMessageBox.StandardButton.Yes)
-            dont_ask_checkbox = QCheckBox("Don't ask me again", prompt)
-            prompt.setCheckBox(dont_ask_checkbox)
-            answer = prompt.exec()
-            if dont_ask_checkbox.isChecked():
-                setting.set('updater.dont_ask_again', True)
-                setting.save()
-            if answer != QMessageBox.StandardButton.Yes:
-                continue_normal_startup()
-                return
-
-        begin_update(release)
-
-    bridge = UpdateBridge(qtwidgets.main_window)
-    qtwidgets.update_bridge = bridge
-    bridge.check_finished.connect(
-        on_check_finished,
-        Qt.ConnectionType.QueuedConnection,
-    )
-    bridge.progress.connect(
-        set_progress,
-        Qt.ConnectionType.QueuedConnection,
-    )
-    bridge.prepare_finished.connect(
-        on_prepare_finished,
-        Qt.ConnectionType.QueuedConnection,
-    )
-
-    def check_worker():
-        try:
-            from .. import updater as updater_module
-            updater_ref['module'] = updater_module
-            release = updater_module.check_for_update(qtwidgets.local_version)
-        except Exception as error:
-            bridge.check_finished.emit(None, str(error))
-        else:
-            bridge.check_finished.emit(release, None)
-
-    check_updates = bool(setting.get('updater.check_updates', True))
-    dont_ask_again = bool(setting.get('updater.dont_ask_again', False))
-    auto_update = bool(setting.get('updater.auto_update', False))
-    if not check_updates or (dont_ask_again and not auto_update):
-        continue_normal_startup()
-    elif not helper.SafeThread.start('check_update', check_worker):
-        continue_normal_startup()
-
-    # Build the selected tool page after the first main-window paint.
-    def build_initial_page():
-        control.on_page_id_changed(
-            True,
-            setting.get('qtGUI.page_id', control.all[0].page_id)
-        )
-
-    QTimer.singleShot(0, build_initial_page)
+    helper.SafeThread.start('create_launch_shortcut', create_launch_shortcut)
 
 
 # builds
@@ -623,6 +467,7 @@ def build_app(on_shown=None):
     qtwidgets.app = app = QApplication([])
     qtwidgets.changelog_text = ''
     qtwidgets.changelog_bridge = ChangelogBridge()
+    qtwidgets.version_bridge = VersionBridge()
     setup_application_style(app)
     prepare_theme()
 
@@ -636,21 +481,9 @@ def build_app(on_shown=None):
 
             window.show()
             window.activateWindow()
-            after_window_shown(on_shown)
-
-            # The external updater waits for this signal before discarding its
-            # backup. It proves the updated application has shown its main window.
-            def signal_update_ready():
-                ready_file = os.environ.pop('LTMAO_UPDATE_READY_FILE', None)
-                if not ready_file:
-                    return
-                try:
-                    with open(ready_file, 'w', encoding='ascii') as output:
-                        output.write('ready')
-                except OSError as error:
-                    print(f'updater: Error: Could not signal GUI readiness: {error}')
-
-            QTimer.singleShot(0, signal_update_ready)
+            after_window_shown()
+            if on_shown is not None:
+                on_shown()
         except Exception as error:
             import traceback
 

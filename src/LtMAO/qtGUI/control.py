@@ -1889,7 +1889,7 @@ def build_setting(widget: QWidget):
             local_file = './LtMAO-ritobin-update.zip'
             remote_file = 'https://codeload.github.com/BACKSTAB44/LtMAO/zip/refs/heads/ritobin-update'
             # GET request
-            get = requests.get(remote_file, stream=True)
+            get = requests.get(remote_file, stream=True, timeout=(10, 60))
             get.raise_for_status()
             # download update
             bytes_downloaded = 0
@@ -1911,7 +1911,11 @@ def build_setting(widget: QWidget):
             import zipfile
             with zipfile.ZipFile(local_file, 'r') as zip:
                 for zipinfo in zip.infolist():
-                    zipinfo.filename = zipinfo.filename.replace('LtMAO-ritobin-update/', '')
+                    # Strip only the archive's leading folder, not any later match.
+                    if zipinfo.filename.startswith('LtMAO-ritobin-update/'):
+                        zipinfo.filename = zipinfo.filename[len('LtMAO-ritobin-update/'):]
+                    if not zipinfo.filename:
+                        continue
                     try:
                         zip.extract(zipinfo, '.')
                     except Exception as e:

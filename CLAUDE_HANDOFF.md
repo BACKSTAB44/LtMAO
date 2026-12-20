@@ -104,9 +104,9 @@ Nine paths differ from the base, including this handoff document:
 - The button is disabled while the worker is running and re-enabled through a queued Qt signal on the GUI thread.
 - It checks the remote CommunityDragon data even when the six-hour startup cache is fresh. If the recheck finds no content difference, the console reports `Hashes are already up to date.`
 
-#### Existing hash-helper page control
+#### Manual sync control
 
-- The hash-helper page also has a `🔄 Sync CDTB now` control, which runs `CDTBHashes.sync_all(force=True)` in a worker thread.
+- The title-bar `🟡 Update Hashes` button is the only manual CDTB sync control. The duplicate `🔄 Sync CDTB now` button was removed from the hash-helper page.
 
 ### 5. Tests added/modified
 

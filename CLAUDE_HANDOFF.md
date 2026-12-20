@@ -6,8 +6,8 @@
 - Working branch: `hash-helper-optimization`
 - Production/base branch: `ritobin-update`
 - Base commit: `17a65ad9d3c4e821cfec4adb7707b70c6f1a6cce`
-- Branch HEAD at this handoff revision: `874ca722be95a073cc4b573aa296267083b3d0b5`
-- Branch comparison at this revision: 66 commits ahead, 0 behind `ritobin-update`.
+- The implementation audit was completed on the current source tree before this handoff-only update. Use the live `hash-helper-optimization` HEAD as the source of truth rather than pinning a commit from an earlier handoff revision.
+- The branch is based directly on `ritobin-update` with no production-branch edits. Recheck the live branch comparison before further work because this handoff document is committed separately.
 - Production branch was not modified. Continue work on `hash-helper-optimization` unless explicitly asked otherwise.
 
 ## User priorities and feedback
@@ -144,13 +144,12 @@ Covers:
 
 - Confirms a thread name remains reserved while work is active and the completion callback runs only after the slot is released.
 
-### `tests/test_wad_tool.py` — 3 relevant additions plus existing coverage
+### `tests/test_wad_tool.py`
 
-- Bulk v1/v2/v3 TOC parsing.
-- Truncated TOC rejected before bulk read.
-- Common/compound extension fast-path cases.
-- Already-unhashed path extension inference.
-- LCU priority and unknown hash preservation.
+- Covers bulk v1/v2/v3 TOC parsing and rejects truncated TOCs before bulk reading.
+- Covers common/compound extension fast-path cases.
+- Covers extension inference for already-unhashed paths.
+- Covers LCU priority and preservation of unknown hashes.
 - Existing WAD round-trip/threaded extraction tests remain in the module.
 
 ## Validation status and remaining caveats
@@ -163,7 +162,9 @@ Covers:
 Recommended local validation from the repository root:
 
 ```powershell
-.\cpy\python.exe -m unittest discover -s tests -p "test_*.py"
+.\cpy\python.exe -m unittest discover -s tests -p "test_hash_*.py"
+.\cpy\python.exe -m unittest discover -s tests -p "test_safe_thread.py"
+.\cpy\python.exe -m unittest discover -s tests -p "test_wad_tool.py"
 ```
 
 Then launch LtMAO on Windows and verify:

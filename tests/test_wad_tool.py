@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from LtMAO import wad_tool  # noqa: E402
-from LtMAO.pyRitoFile.wad import WAD, WADHasher  # noqa: E402
+from LtMAO.pyRitoFile.wad import WAD, WADHasher, WADExtensioner  # noqa: E402
 
 
 def quiet(function, *args, **kwargs):
@@ -149,6 +150,85 @@ class WadToolTests(unittest.TestCase):
         self.setUp()
         second = self.pack(files).read_bytes()
         self.assertEqual(first, second)
+
+
+
+
+class WadReaderFastPathTests(unittest.TestCase):
+    def test_bulk_chunk_table_reader_preserves_v1_v2_v3_records(self):
+        records = [
+            (0x0123456789ABCDEF, 4096, 120, 240, 0, False, 0, 0x1111222233334444),
+            (0xFEDCBA9876543210, 8192, 340, 680, 3, True, 7, 0xAAAABBBBCCCCDDDD),
+            (0x0000000012345678, 16384, 560, 1120, 4, False, 9, 0x1234567890ABCDEF),
+        ]
+
+        for major in (1, 2, 3):
+            with self.subTest(major=major):
+                raw = bytearray(b"RW" + bytes((major, 0)))
+                if major == 1:
+                    raw.extend(struct.pack("<HH", 0, 24))
+                elif major == 2:
+                    raw.extend(b"\\x00" + bytes(83))
+                    raw.extend(struct.pack("<Q", 0))
+                    raw.extend(struct.pack("<HH", 0, 32))
+                else:
+                    raw.extend(bytes(256))
+                    raw.extend(struct.pack("<Q", 0))
+
+                raw.extend(struct.pack("<I", len(records)))
+                for chunk_hash, offset, compressed, decompressed, compression, duplicate, subchunk, checksum in records:
+                    raw_type = compression
+                    if major >= 2:
+                        raw.extend(struct.pack(
+                            "<QIIIB?HQ",
+                            chunk_hash,
+                            offset,
+                            compressed,
+                            decompressed,
+                            raw_type,
+                            duplicate,
+                            subchunk,
+                            checksum,
+                        ))
+                    else:
+                        raw.extend(struct.pack(
+                            "<QIIIB?H",
+                            chunk_hash,
+                            offset,
+                            compressed,
+                            decompressed,
+                            raw_type,
+                            duplicate,
+                            subchunk,
+                        ))
+
+                parsed = WAD().read(bytes(raw), raw=True)
+                self.assertEqual(len(parsed.chunks), len(records))
+                for chunk_id, expected in enumerate(records):
+                    chunk = parsed.chunks[chunk_id]
+                    chunk_hash, offset, compressed, decompressed, compression, duplicate, subchunk, checksum = expected
+                    self.assertEqual(chunk.id, chunk_id)
+                    self.assertEqual(chunk.hash, f"{chunk_hash:016x}")
+                    self.assertEqual(chunk.offset, offset)
+                    self.assertEqual(chunk.compressed_size, compressed)
+                    self.assertEqual(chunk.decompressed_size, decompressed)
+                    self.assertEqual(chunk.compression_type.value, compression)
+                    self.assertEqual(chunk.duplicated, duplicate)
+                    self.assertEqual(chunk.subchunk_start, subchunk)
+                    self.assertEqual(chunk.checksum, checksum if major >= 2 else 0)
+
+    def test_common_path_extensions_use_fast_suffix_lookup(self):
+        cases = {
+            "assets/test/file.bin": "bin",
+            "assets/test/file.skn": "skn",
+            "assets/test/file.min.js": "min.js",
+            "assets/test/file.template.html": "template.html",
+            "assets/test/file.wad.client": "wad",
+            "assets/test/file.unknown": None,
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(WADExtensioner.get_extension(path), expected)
 
 
 if __name__ == "__main__":

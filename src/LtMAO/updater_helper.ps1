@@ -96,6 +96,7 @@ function Restore-PreviousFiles([string]$BackupRoot) {
 }
 
 try {
+    Write-UpdateLog "PowerShell helper script entered. PID=$PID; ManifestPath=$ManifestPath; ReadyFile=$ReadyFile"
     if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) { throw "Manifest not found: $ManifestPath" }
     $manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $manifestFullPath = [System.IO.Path]::GetFullPath($ManifestPath)

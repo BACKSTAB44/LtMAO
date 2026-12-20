@@ -295,23 +295,49 @@ def launch_update(stage_root):
     ready = os.path.join(stage, "helper-ready")
     Path(ready).unlink(missing_ok=True)
     log_path = os.path.join(tempfile.gettempdir(), "LtMAO-updater-launch.log")
-    flags = (
-        getattr(subprocess, "DETACHED_PROCESS", 8)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 512)
-        | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    )
-    with open(log_path, "ab") as log:
-        process = subprocess.Popen(
-            [
-                powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-WindowStyle", "Hidden", "-File", helper,
-                "-ManifestPath", manifest, "-ReadyFile", ready,
-            ],
-            cwd=install_root, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-            close_fds=True, creationflags=flags,
-        )
 
-    deadline = time.monotonic() + 5
+    # Record the launch environment before creating PowerShell. This remains
+    # available even when PowerShell fails before it can execute the helper.
+    try:
+        with open(log_path, "w", encoding="utf-8") as log:
+            log.write("LtMAO updater helper launch diagnostics\n")
+            log.write(f"PowerShell: {powershell}\n")
+            log.write(f"Helper script: {helper}\n")
+            log.write(f"Manifest: {manifest}\n")
+            log.write(f"Working directory: {install_root}\n")
+    except OSError as error:
+        raise UpdaterError(f"Could not create the updater launch log: {error}") from error
+
+    # CREATE_NO_WINDOW supplies a usable hidden console for PowerShell. Do
+    # not combine it with DETACHED_PROCESS: Windows ignores CREATE_NO_WINDOW
+    # in that combination, and PowerShell may fail during host initialisation.
+    flags = (
+        getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    )
+    try:
+        with open(log_path, "ab") as log:
+            process = subprocess.Popen(
+                [
+                    powershell, "-NoLogo", "-NoProfile", "-NonInteractive",
+                    "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+                    "-File", helper, "-ManifestPath", manifest, "-ReadyFile", ready,
+                ],
+                cwd=install_root,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                close_fds=True,
+                creationflags=flags,
+            )
+    except OSError as error:
+        with open(log_path, "a", encoding="utf-8") as log:
+            log.write(f"Failed to create PowerShell process: {error!r}\n")
+        raise UpdaterError(
+            f"Windows PowerShell could not be started. Diagnostics: {log_path}"
+        ) from error
+
+    deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if os.path.isfile(ready):
             return process.pid
@@ -319,17 +345,40 @@ def launch_update(stage_root):
             break
         time.sleep(0.1)
 
-    try:
-        process.terminate()
-        process.wait(timeout=2)
-    except Exception:
-        pass
-    try:
-        details = Path(log_path).read_text(encoding="utf-8", errors="replace")[-2000:]
-    except OSError:
-        details = ""
-    raise UpdaterError("The Windows update helper did not acknowledge startup; the installation was not changed. " + details)
+    if os.path.isfile(ready):
+        return process.pid
 
+    return_code = process.poll()
+    if return_code is None:
+        with open(log_path, "a", encoding="utf-8") as log:
+            log.write("PowerShell remained alive without acknowledging startup; terminating it.\n")
+        try:
+            process.terminate()
+            process.wait(timeout=3)
+        except Exception:
+            try:
+                process.kill()
+                process.wait(timeout=2)
+            except Exception:
+                pass
+        return_code = process.poll()
+
+    try:
+        details = Path(log_path).read_text(encoding="utf-8", errors="replace")[-3000:]
+    except OSError:
+        details = "The updater launch log could not be read."
+    if not details.strip():
+        details = "PowerShell produced no diagnostic output."
+
+    if return_code is None:
+        process_status = "the process could not be stopped"
+    else:
+        process_status = f"PowerShell exited with code {return_code}"
+
+    raise UpdaterError(
+        "The Windows update helper did not acknowledge startup within 15 seconds; "
+        f"{process_status}. Diagnostics: {log_path}\n{details}"
+    )
 
 def discard_stage(stage_root):
     shutil.rmtree(stage_root, ignore_errors=True)

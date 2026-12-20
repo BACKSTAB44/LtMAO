@@ -151,6 +151,31 @@ class CDTBHashes:
                 total_size += os.path.getsize(lepath.join(root, file))
         return to_human(total_size)
 
+    @staticmethod
+    def local_txt_signatures():
+        """Return cheap metadata signatures for every local CDTB text table."""
+        signatures = []
+        for root, dirs, files in os.walk(CDTBHashes.local_dir):
+            dirs.sort()
+            for filename in files:
+                if not filename.lower().endswith('.txt'):
+                    continue
+                path = lepath.join(root, filename)
+                try:
+                    stat = os.stat(path)
+                except OSError:
+                    continue
+                relative_path = os.path.relpath(
+                    path, CDTBHashes.local_dir
+                ).replace(os.sep, '/')
+                signatures.append([
+                    relative_path,
+                    stat.st_size,
+                    getattr(stat, 'st_mtime_ns', int(stat.st_mtime * 1_000_000_000)),
+                ])
+        signatures.sort(key=lambda item: item[0])
+        return signatures
+
     etag_path = f'{local_dir}/etag.json'
     sync_marker_path = f'{local_dir}/.sync-complete'
     ETAG = {}
@@ -284,24 +309,48 @@ class CDTBHashes:
 
             marker_timestamp = 0
             marker_fingerprint = None
+            marker_txt_files = None
             try:
                 with open(CDTBHashes.sync_marker_path, 'r', encoding='utf-8') as marker:
                     marker_data = json.load(marker)
                 if isinstance(marker_data, dict):
                     marker_timestamp = float(marker_data.get('synced_at', 0))
                     marker_fingerprint = marker_data.get('etag_sha256')
+                    marker_txt_files = marker_data.get('txt_files')
             except (OSError, ValueError, TypeError):
                 pass
 
+            current_txt_files = CDTBHashes.local_txt_signatures()
+            txt_cache_matches = marker_txt_files == current_txt_files
             etag_cache_matches = (
                 etag_fingerprint is not None
                 and marker_fingerprint == etag_fingerprint
             )
+
+            # When a known local table changes, clear only its validator. That
+            # makes its next request unconditional, restoring the server copy
+            # instead of accepting a 304 for a locally edited file.
+            modified_tables = []
+            if isinstance(marker_txt_files, list):
+                previous_signatures = {
+                    item[0]: item[1:]
+                    for item in marker_txt_files
+                    if isinstance(item, list) and len(item) == 3
+                }
+                current_signatures = {
+                    item[0]: item[1:]
+                    for item in current_txt_files
+                }
+                for filename in ALL_HASHES:
+                    if previous_signatures.get(filename) != current_signatures.get(filename):
+                        modified_tables.append(filename)
+
             if (
                 not force
                 and local_files_exist
                 and marker_timestamp
                 and etag_cache_matches
+                and txt_cache_matches
                 and time() - marker_timestamp < CDTB_SYNC_INTERVAL_SECONDS
             ):
                 age = max(0, int(time() - marker_timestamp))
@@ -317,6 +366,12 @@ class CDTBHashes:
                 )
 
             CDTBHashes.ETAG = etag_data
+            for filename in modified_tables:
+                CDTBHashes.ETAG.pop(filename, None)
+                _startup_log(
+                    f'hash_helper: Local CDTB table modified; refreshing: {filename}'
+                )
+
             changed_files = []
             sync_succeeded = CDTBHashes.sync_hashes(
                 *ALL_HASHES,
@@ -340,6 +395,7 @@ class CDTBHashes:
                 marker_data = {
                     'synced_at': time(),
                     'etag_sha256': hashlib.sha256(etag_bytes).hexdigest(),
+                    'txt_files': CDTBHashes.local_txt_signatures(),
                 }
                 marker_bytes = json.dumps(
                     marker_data,

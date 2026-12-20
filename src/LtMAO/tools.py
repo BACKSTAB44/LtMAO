@@ -479,9 +479,9 @@ class RITOBIN:
                     shutil.copy2(source, os.path.join(overlay_dir, filename))
 
         game_table = os.path.join(overlay_dir, 'hashes.game.txt')
-        with open(game_table, 'a', encoding='utf-8', newline='\\n') as stream:
+        with open(game_table, 'a', encoding='utf-8', newline='\n') as stream:
             for hash_value, path in sorted(files_txt_hashes.items()):
-                stream.write(f'{hash_value} {path}\\n')
+                stream.write(f'{hash_value} {path}\n')
 
         return overlay_dir
 

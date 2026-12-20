@@ -158,33 +158,69 @@ class CDTBHashes:
                 import requests
                 local_file = CDTBHashes.local_file(filename)
                 remote_file = CDTBHashes.remote_file(filename)
-                # GET request
-                get = requests.get(remote_file, stream=True, timeout=(10, 60))
-                get.raise_for_status()
-                # get etag and compare, new etag = sync
-                etag_local = CDTBHashes.ETAG.get(filename, None)
-                etag_remote = get.headers['ETag']
-                if etag_local == None or etag_local != etag_remote or not os.path.exists(local_file):
-                    # Download atomically; preserve the previous table on failure.
-                    os.makedirs(os.path.dirname(local_file), exist_ok=True)
-                    temp_file = local_file + '.download.tmp'
-                    # download file
-                    bytes_downloaded = 0
-                    chunk_size = 1024**2
-                    bytes_downloaded_log = 0
-                    bytes_downloaded_log_limit = 1024**2
-                    with open(temp_file, 'wb') as f:
-                        for chunk in get.iter_content(chunk_size):
-                            chunk_length = len(chunk)
-                            bytes_downloaded += chunk_length
-                            f.write(chunk)
-                            bytes_downloaded_log += chunk_length
-                            if bytes_downloaded_log > bytes_downloaded_log_limit:
-                                _startup_log(f'hash_helper: Downloading: {remote_file}: {to_human(bytes_downloaded)}')
-                                bytes_downloaded_log = 0
-                    os.replace(temp_file, local_file)
-                    CDTBHashes.ETAG[filename] = etag_remote
-                get.close()
+                etag_local = CDTBHashes.ETAG.get(filename)
+                local_exists = os.path.isfile(local_file)
+
+                # A conditional request lets the server return a tiny 304
+                # response for unchanged tables instead of preparing a body.
+                headers = {}
+                if etag_local and local_exists:
+                    headers['If-None-Match'] = etag_local
+
+                with requests.get(
+                    remote_file,
+                    headers=headers,
+                    stream=True,
+                    timeout=(10, 60),
+                ) as response:
+                    if response.status_code == 304 and local_exists:
+                        _startup_log(
+                            f'hash_helper: Finish: Sync hash (unchanged): {local_file}'
+                        )
+                        return
+
+                    response.raise_for_status()
+                    etag_remote = response.headers.get('ETag')
+                    needs_download = (
+                        not local_exists
+                        or etag_remote is None
+                        or etag_local != etag_remote
+                    )
+
+                    if needs_download:
+                        # Download atomically; preserve the previous table on failure.
+                        os.makedirs(os.path.dirname(local_file), exist_ok=True)
+                        temp_file = local_file + '.download.tmp'
+                        try:
+                            bytes_downloaded = 0
+                            chunk_size = 1024**2
+                            bytes_downloaded_log = 0
+                            bytes_downloaded_log_limit = 1024**2
+                            with open(temp_file, 'wb') as output:
+                                for chunk in response.iter_content(chunk_size):
+                                    if not chunk:
+                                        continue
+                                    chunk_length = len(chunk)
+                                    bytes_downloaded += chunk_length
+                                    output.write(chunk)
+                                    bytes_downloaded_log += chunk_length
+                                    if bytes_downloaded_log > bytes_downloaded_log_limit:
+                                        _startup_log(
+                                            f'hash_helper: Downloading: {remote_file}: '
+                                            f'{to_human(bytes_downloaded)}'
+                                        )
+                                        bytes_downloaded_log = 0
+                            os.replace(temp_file, local_file)
+                        except Exception:
+                            try:
+                                os.remove(temp_file)
+                            except OSError:
+                                pass
+                            raise
+
+                    if etag_remote is not None:
+                        CDTBHashes.ETAG[filename] = etag_remote
+
                 _startup_log(f'hash_helper: Finish: Sync hash: {local_file}')
             except Exception as e:
                 _startup_log(f'hash_helper: Error: Sync hash: {filename}: {e}')

@@ -1,6 +1,10 @@
+import sys
 import unittest
+from pathlib import Path
 
-from LtMAO import bumpath
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from LtMAO import bumpath  # noqa: E402
 
 
 class TestBumpath(unittest.TestCase):

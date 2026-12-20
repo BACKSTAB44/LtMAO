@@ -4,8 +4,8 @@ from argparse import ArgumentParser
 def parse_arguments():
     # arg parse
     parser = ArgumentParser(
-        prog='LtMAO command line interface',
-        description='LtMAO stuffs here.')
+        prog='LtMAO-nxt command line interface',
+        description='LtMAO-nxt tools and commands.')
     parser.add_argument('-t', '--tool', type=str,
                         help='Which tool to use: wadpack, wadunpack')
     parser.add_argument('-src', '--source', type=str, help='Input file')

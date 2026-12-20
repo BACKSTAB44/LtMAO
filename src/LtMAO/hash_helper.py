@@ -1002,6 +1002,10 @@ class ExtractedHashes:
             wad_count += 1
             extract_wad(wad_path)
 
+        def merge_direct_batch(extracted):
+            for filename, entries in extracted.items():
+                hashtables[filename].update(entries)
+
         def process_direct_batch(batch):
             target = new_tables()
             for file_path in batch:
@@ -1055,10 +1059,7 @@ class ExtractedHashes:
                     next_batch_to_merge = _merge_ordered_batch_results(
                         completed_batches,
                         next_batch_to_merge,
-                        lambda extracted: [
-                            hashtables[filename].update(entries)
-                            for filename, entries in extracted.items()
-                        ],
+                        merge_direct_batch,
                     )
                     submit_available_batches()
         # Persist only newly discovered mappings. Keep older unique extracted

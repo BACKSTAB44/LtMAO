@@ -1,6 +1,6 @@
 # requests costs ~0.5 s to import on Windows. It is imported lazily inside the
 # sync worker so importing hash_helper never delays the GUI.
-import os, os.path, json, hashlib, traceback, threading, sys
+import os, os.path, json, hashlib, filecmp, traceback, threading, sys
 from collections import deque
 from time import time
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
@@ -247,8 +247,18 @@ class CDTBHashes:
                                             f'{to_human(bytes_downloaded)}'
                                         )
                                         bytes_downloaded_log = 0
-                            os.replace(temp_file, local_file)
-                            file_changed = True
+                            try:
+                                same_content = local_exists and filecmp.cmp(
+                                    temp_file, local_file, shallow=False
+                                )
+                            except OSError:
+                                same_content = False
+
+                            if same_content:
+                                os.remove(temp_file)
+                            else:
+                                os.replace(temp_file, local_file)
+                                file_changed = True
                         except Exception:
                             try:
                                 os.remove(temp_file)

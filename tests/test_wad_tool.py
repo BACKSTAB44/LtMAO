@@ -231,6 +231,15 @@ class WadReaderFastPathTests(unittest.TestCase):
                 self.assertEqual(WADExtensioner.get_extension(path), expected)
 
 
+    def test_un_hash_preserves_extension_detection_for_readable_paths(self):
+        readable_path = "assets/pre-unhashed/example.bin"
+        wad = WAD(chunks=[WADChunk(hash=readable_path)])
+
+        wad.un_hash({})
+
+        self.assertEqual(wad.chunks[0].hash, readable_path)
+        self.assertEqual(wad.chunks[0].extension, "bin")
+
     def test_un_hash_uses_lcu_priority_and_leaves_unknown_hashes(self):
         game_hash = "0000000000000001"
         lcu_hash = "0000000000000002"

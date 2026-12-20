@@ -3,92 +3,292 @@ from enum import Enum
 
 class BNKHelper:
     @staticmethod
-    def skip_fx(bs, bkhd_version):
-        bs.pad(1)
-        fx_count, = bs.read_u8()
-        if fx_count > 0:
-            bs.pad(1 + fx_count * (7 if bkhd_version <= 145 else 6))
-        if bkhd_version > 136:
-            bs.pad(1)
-            fx_count, = bs.read_u8()
-            bs.pad(fx_count * 6)
-        if bkhd_version > 89 and bkhd_version <= 145: 
-            bs.pad(1)
+    def read_varint(bs):
+        """Read Wwise's 7-bit, most-significant-group-first variable integer."""
+        value = 0
+        groups = 0
+        while True:
+            byte, = bs.read_u8()
+            value = (value << 7) | (byte & 0x7F)
+            groups += 1
+            if not byte & 0x80:
+                return value
+            if groups >= 10:
+                raise ValueError("BNK: Invalid variable-length integer.")
 
     @staticmethod
-    def skip_init_params(bs):
-        bs.pad(bs.read_u8()[0] * 5)
-        bs.pad(bs.read_u8()[0] * 9)
+    def skip_fx(bs, bkhd_version):
+        # CAkParameterNode::SetInitialFxParams
+        bs.pad(1)  # bIsOverrideParentFX
+        fx_count, = bs.read_u8()
+        if fx_count:
+            bs.pad(1)  # bitsFXBypass
+            # Index (1), FX ID (4), share-set/render flags (2) through v145.
+            bs.pad(fx_count * (7 if bkhd_version <= 145 else 6))
+
+        # CAkParameterNode::SetInitialMetadataParams (v137+)
+        if bkhd_version > 136:
+            bs.pad(1)  # bIsOverrideParentMetadata
+            metadata_count, = bs.read_u8()
+            bs.pad(metadata_count * 6)  # index, FX ID, share-set flag
+
+    @staticmethod
+    def skip_init_params(bs, bkhd_version=145):
+        """Skip the versioned CAkParameterNode initial property bundles."""
+        if bkhd_version <= 56:
+            bs.pad(48)  # twelve four-byte base properties
+            if bkhd_version <= 52:
+                bs.pad(4)  # ulStateGroupID
+            return
+
+        prop_count, = bs.read_u8()
+        bs.pad(prop_count * 5)  # property ID + value
+        ranged_count, = bs.read_u8()
+        bs.pad(ranged_count * 9)  # property ID + min/max values
 
     @staticmethod
     def skip_pos_params(bs, bkhd_version):
+        """Skip CAkParameterNodeBase positioning parameters for Wwise 26+."""
         pos_bits, = bs.read_u8()
-        has_pos = pos_bits & 1
+        has_positioning = bool(pos_bits & 1)
         has_3d = False
-        has_automation = False
-        if has_pos:
-            if bkhd_version <= 89:
-                has_2d, has_3d = bs.read_b(2)
-                if has_2d: bs.pad(1)
-            else:
-                has_3d = pos_bits & 2
-        if has_pos and has_3d:
-            if bkhd_version <= 89:
-                has_automation = (bs.read_u8()[0] & 3) != 1
-                bs.pad(8)
-            else:
-                has_automation = (pos_bits >> 5) & 3
-                bs.pad(1)
-        if has_automation:
-            bs.pad(9 if bkhd_version <= 89 else 5)
-            bs.pad(16 * bs.read_u32()[0])
-            bs.pad((16 if bkhd_version <= 89 else 20) * bs.read_u32()[0])
-        elif bkhd_version <= 89:
-            bs.pad(1)
-  
-    @staticmethod 
-    def skip_aux(bs, bkhd_version):
-        has_aux = (bs.read_u8()[0] >> 3) & 1
-        if has_aux: bs.pad(16)
-        if bkhd_version > 135:
-            bs.pad(4)
 
-    @staticmethod 
-    def skip_state_groups(bs):
-        bs.pad(6)
-        bs.pad(3 * bs.read_u8()[0])
-        for i in range(bs.read_u8()[0]):
-            bs.pad(5)
-            bs.pad(8 * bs.read_u8()[0])
-            
+        if has_positioning:
+            if bkhd_version <= 72:
+                has_3d, = bs.read_b()
+                if not has_3d:
+                    bs.pad(1)  # bIsPannerEnabled
+            elif bkhd_version <= 89:
+                has_2d, has_3d = bs.read_b(2)
+                if has_2d:
+                    bs.pad(1)  # bPositioningEnablePanner
+            elif bkhd_version <= 122:
+                has_3d = bool((pos_bits >> 3) & 1)
+            elif bkhd_version <= 129:
+                has_3d = bool((pos_bits >> 4) & 1)
+            else:
+                has_3d = bool((pos_bits >> 1) & 1)
+
+            if bkhd_version <= 56:
+                bs.pad(12)  # BaseGenParams
+
+        if not (has_positioning and has_3d):
+            return
+
+        if bkhd_version <= 89:
+            e_type, = bs.read_u32()
+            bs.pad(5)  # attenuation ID + bIsSpatialized
+
+            if bkhd_version <= 72:
+                has_automation = e_type == 2
+                has_dynamic = e_type == 3
+            else:
+                e_type &= 3
+                has_automation = e_type != 1
+                has_dynamic = not has_automation
+        else:
+            bits_3d, = bs.read_u8()
+            if bkhd_version <= 129:
+                bs.pad(4)  # attenuation ID
+
+            if bkhd_version <= 122:
+                position_type = bits_3d & 3
+                has_automation = position_type != 1
+            elif bkhd_version <= 126:
+                position_type = (bits_3d >> 4) & 1
+                has_automation = position_type != 1
+            elif bkhd_version <= 129:
+                position_type = (bits_3d >> 6) & 1
+                has_automation = position_type != 1
+            else:
+                position_type = (pos_bits >> 5) & 3
+                has_automation = position_type != 0
+            has_dynamic = False
+
+        if has_dynamic:
+            bs.pad(1)
+
+        if has_automation:
+            if bkhd_version <= 89:
+                # ePathMode, bIsLooping, TransitionTime, bFollowOrientation (v37+)
+                bs.pad(9 if bkhd_version <= 36 else 10)
+            else:
+                # ePathMode and TransitionTime
+                bs.pad(5)
+
+            vertex_count, = bs.read_u32()
+            bs.pad(vertex_count * 16)
+            playlist_count, = bs.read_u32()
+            bs.pad(playlist_count * 20)
+
+    @staticmethod
+    def skip_aux(bs, bkhd_version):
+        # CAkParameterNodeBase::SetAuxParams is absent through v65.
+        if bkhd_version <= 65:
+            return
+
+        if bkhd_version <= 89:
+            flags = bs.read_u8(4)
+            has_aux = bool(flags[3])
+        else:
+            flags, = bs.read_u8()
+            has_aux = bool((flags >> 3) & 1)
+
+        if has_aux:
+            bs.pad(16)  # four auxiliary bus IDs
+
+        if bkhd_version > 134:
+            bs.pad(4)  # reflections auxiliary bus ID
+
+    @staticmethod
+    def skip_adv_settings(bs, bkhd_version):
+        # CAkParameterNode::SetAdvSettingsParams
+        if bkhd_version <= 36:
+            bs.pad(13)
+        elif bkhd_version <= 53:
+            bs.pad(7)
+        elif bkhd_version <= 72:
+            bs.pad(9)
+        elif bkhd_version <= 89:
+            bs.pad(13)
+        else:
+            bs.pad(6)
+
+    @staticmethod
+    def skip_state_groups(bs, bkhd_version):
+        """Skip the versioned StateChunk embedded in parameter nodes."""
+        if bkhd_version <= 52:
+            if bkhd_version <= 36:
+                bs.pad(4)  # eStateSyncType
+                state_count, = bs.read_u32()
+            else:
+                bs.pad(1)  # eStateSyncType
+                state_count, = bs.read_u16()
+            bs.pad(state_count * 9)  # state ID, custom flag, state instance ID
+            return
+
+        if bkhd_version <= 122:
+            group_count, = bs.read_u32()
+            for _ in range(group_count):
+                bs.pad(5)  # group ID + sync type
+                state_count, = bs.read_u16()
+                bs.pad(state_count * 8)  # state ID + state instance ID
+            return
+
+        property_count = BNKHelper.read_varint(bs)
+        for _ in range(property_count):
+            BNKHelper.read_varint(bs)  # PropertyId
+            bs.pad(1)  # accumulation type
+            if bkhd_version > 126:
+                bs.pad(1)  # inDb
+
+        group_count = BNKHelper.read_varint(bs)
+        for _ in range(group_count):
+            bs.pad(4)  # state group ID
+            if bkhd_version > 154:
+                bs.pad(4)  # group usage ID
+            bs.pad(1)  # sync type
+            state_count = BNKHelper.read_varint(bs)
+            if bkhd_version <= 145:
+                bs.pad(state_count * 8)  # state ID + state instance ID
+            else:
+                for _ in range(state_count):
+                    bs.pad(4)  # state ID
+                    prop_count, = bs.read_u16()
+                    bs.pad(prop_count * 6)  # property IDs + values
+
     @staticmethod
     def skip_rtpc(bs, bkhd_version):
-        rtpc_count, = bs.read_u16()
-        for i in range(rtpc_count):
-            bs.pad(13 if bkhd_version <= 89 else 12)
-            bs.pad(12 * bs.read_u16()[0])
+        # SetInitialRTPC_CAkParameterNodeBase_
+        if bkhd_version <= 36:
+            rtpc_count, = bs.read_u32()
+        else:
+            rtpc_count, = bs.read_u16()
+
+        for _ in range(rtpc_count):
+            if bkhd_version <= 36:
+                bs.pad(4)  # FXID
+            elif bkhd_version <= 48:
+                bs.pad(5)  # FXID + rendered flag
+
+            bs.pad(4)  # RTPCID
+
+            if bkhd_version <= 89:
+                bs.pad(4)  # ParamID
+            elif bkhd_version <= 113:
+                bs.pad(1)  # ParamID
+            else:
+                BNKHelper.read_varint(bs)  # ParamID
+
+            bs.pad(4)  # rtpcCurveID
+            bs.pad(4 if bkhd_version <= 36 else 1)  # eScaling
+            if bkhd_version <= 36:
+                point_count, = bs.read_u32()
+            else:
+                point_count, = bs.read_u16()
+            bs.pad(point_count * 12)
 
     @staticmethod
-    def skip_base_params(bs, bkhd_version):
+    def skip_base_params(bs, bkhd_version, has_feedback=False):
         BNKHelper.skip_fx(bs, bkhd_version)
-        
+
+        if 89 < bkhd_version <= 145:
+            bs.pad(1)  # bOverrideAttachmentParams
 
         bus_id, parent_id = bs.read_u32(2)
-        bs.pad(2 if bkhd_version <= 89 else 1)
-        BNKHelper.skip_init_params(bs)
+
+        if bkhd_version <= 56:
+            bs.pad(4)  # priority and distance fields
+        elif bkhd_version <= 89:
+            bs.pad(2)  # priority override flags
+        else:
+            bs.pad(1)  # priority bit vector
+
+        BNKHelper.skip_init_params(bs, bkhd_version)
         BNKHelper.skip_pos_params(bs, bkhd_version)
         BNKHelper.skip_aux(bs, bkhd_version)
-        BNKHelper.skip_state_groups(bs)
+        BNKHelper.skip_adv_settings(bs, bkhd_version)
+        BNKHelper.skip_state_groups(bs, bkhd_version)
         BNKHelper.skip_rtpc(bs, bkhd_version)
 
+        if bkhd_version <= 126 and has_feedback:
+            # The game-bank feedback flag adds BusId. Older v56 banks may
+            # include extra feedback parameters when the ID is nonzero.
+            feedback_bus_id, = bs.read_u32()
+            if bkhd_version <= 56 and feedback_bus_id:
+                bs.pad(24)
+
         return parent_id, bus_id
-    
+
+    @staticmethod
+    def skip_ranseq_initial_values(bs, bkhd_version):
+        # Loop count and (v73+) loop-count modifiers.
+        bs.pad(2)
+        if bkhd_version > 72:
+            bs.pad(4)
+
+        # Transition time and modifiers (three 32-bit values).
+        bs.pad(12)
+        bs.pad(2)  # avoid repeat count
+        bs.pad(3)  # transition, random and container modes
+        bs.pad(5 if bkhd_version <= 89 else 1)  # legacy flags or bit vector
+
+    @staticmethod
+    def read_u32_array(bs, count, object_end, object_id, field_name):
+        available = max(0, object_end - bs.tell())
+        if count > available // 4:
+            raise ValueError(
+                f"BNK: Invalid {field_name} count {count} in HIRC object "
+                f"{object_id}; only {available} bytes remain in the object."
+            )
+        return bs.read_u32(count)
+
     @staticmethod
     def skip_clip_automation(bs):
-        for i in range(bs.read_u32()[0]):
+        for _ in range(bs.read_u32()[0]):
             bs.pad(8)
             bs.pad(12 * bs.read_u32()[0])
-    
+
 
 class BNKObjectType(Enum):
     Settings = 1

@@ -539,10 +539,16 @@ class WAD:
             if path is missing:
                 path = game_hashes.get(chunk.hash, missing)
             if path is missing:
-                continue
+                # Preserve the original behavior for chunks that already hold
+                # a readable path instead of a hash-table key.
+                path = chunk.hash
 
             chunk.hash = path
-            if chunk.extension is None and '.' in path:
+            if (
+                chunk.extension is None
+                and isinstance(path, str)
+                and '.' in path
+            ):
                 chunk.extension = WADExtensioner.get_extension(path)
 
     def get_items(self, compare_func):

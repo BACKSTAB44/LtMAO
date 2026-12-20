@@ -2,6 +2,7 @@
 # sync worker so importing hash_helper never delays the GUI.
 import os, os.path, json, hashlib, traceback, threading, sys
 from time import time
+from operator import itemgetter
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import lepath, pyRitoFile, setting
 
@@ -82,6 +83,67 @@ def _extract_worker_count(batch_count):
     logical_cpus = os.cpu_count() or 2
     reserved_budget = max(1, logical_cpus // 2)
     return max(1, min(3, reserved_budget, batch_count))
+
+
+PROCESS_MIN_BYTES = 12 * 1024 * 1024  # below this, spawning workers costs more than it saves
+
+
+def _process_worker_count(batch_count):
+    """Worker processes for CPU-bound extraction (0/1 means: stay in-process).
+
+    Extraction is pure-Python work, so threads cannot run it in parallel under
+    the GIL (and contention can make it slower than a single thread). Leave a
+    core free for the GUI.
+    """
+    if batch_count < 2:
+        return 1
+    return max(1, min(4, (os.cpu_count() or 2) - 1, batch_count))
+
+
+def _run_ordered_in_processes(workers, batch_count, submit, merge, inline):
+    """Run batches in a process pool, merging results strictly in input order.
+
+    submit(pool, index) -> future; merge(index, result); inline(index) -> result
+    computes a batch in this process. If the pool cannot start or a worker
+    fails (spawn blocked, a worker crash, unpicklable data...), every batch that
+    has not been merged yet is computed in-process instead, so the outcome is
+    the same as a sequential run.
+    """
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    next_merge = 0
+    failed = False
+    pool = None
+    try:
+        try:
+            pool = ProcessPoolExecutor(
+                max_workers=workers,
+                mp_context=multiprocessing.get_context('spawn'),
+            )
+        except Exception:
+            failed = True
+        pending = {}
+        next_submit = 0
+        while not failed and next_merge < batch_count:
+            try:
+                while next_submit < batch_count and next_submit - next_merge < workers * 2:
+                    pending[next_submit] = submit(pool, next_submit)
+                    next_submit += 1
+                result = pending.pop(next_merge).result()
+            except Exception:
+                failed = True
+                break
+            # Merge outside the try: a bug here must not be retried silently.
+            merge(next_merge, result)
+            next_merge += 1
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+    if failed:
+        _startup_log('hash_helper: Parallel extraction unavailable, continuing in this process.')
+    for index in range(next_merge, batch_count):
+        merge(index, inline(index))
 
 
 def _merge_ordered_batch_results(completed_batches, next_batch_index, merge):
@@ -911,49 +973,60 @@ class ExtractedHashes:
 
             try:
                 batch_size = 32
-                batch_count = (len(candidates) + batch_size - 1) // batch_size
-                if batch_count == 1:
-                    merge_batch(process_batch(candidates))
+                batches = [
+                    candidates[start:start + batch_size]
+                    for start in range(0, len(candidates), batch_size)
+                ]
+
+                # Estimate the parsing work (unknown chunks are mostly just
+                # sniffed, so they count for little) to decide whether worker
+                # processes are worth their start-up cost.
+                estimated_bytes = sum(
+                    (chunk.decompressed_size or 0)
+                    * (1.0 if chunk.extension is not None else 0.25)
+                    for chunk in candidates
+                )
+                workers = _process_worker_count(len(batches))
+                if extract_bin_hashes is None:
+                    workers = 1
+                if workers >= 2 and estimated_bytes >= PROCESS_MIN_BYTES:
+                    from .pyRitoFile import bin_hash_extract as worker_module
+
+                    def merge_records(index, records):
+                        batch = batches[index]
+                        for chunk, record in zip(batch, records):
+                            if record[0] == 'done':
+                                _, tables, unknown, size = record
+                                for filename, entries in tables.items():
+                                    hashtables[filename].update(entries)
+                                nonlocal_stats['unknown'] += unknown
+                                nonlocal_stats['assets'] += 1
+                                nonlocal_stats['bin'] += 1
+                                nonlocal_stats['bytes'] += size
+                            elif record[0] == 'skip':
+                                nonlocal_stats['unknown'] += record[1]
+                            else:
+                                merge_batch(process_batch([chunk]))
+
+                    nonlocal_stats = {'unknown': 0, 'assets': 0, 'bin': 0, 'bytes': 0}
+                    _run_ordered_in_processes(
+                        workers, len(batches),
+                        lambda pool, index: pool.submit(
+                            worker_module.scan_wad_chunk_batch,
+                            path, batches[index], bin_hashes, start_game_path,
+                        ),
+                        merge_records,
+                        lambda index: [('defer',)] * len(batches[index]),
+                    )
+                    wad_unknown_count += nonlocal_stats['unknown']
+                    wad_asset_count += nonlocal_stats['assets']
+                    wad_bin_count += nonlocal_stats['bin']
+                    wad_decompressed_bytes += nonlocal_stats['bytes']
                 else:
-                    workers = _extract_worker_count(batch_count)
-                    pending = set()
-                    future_batch_indices = {}
-                    completed_batches = {}
-                    next_batch_index = 0
-                    next_batch_to_merge = 0
-
-                    with ThreadPoolExecutor(
-                        max_workers=workers,
-                        thread_name_prefix='hash-extract'
-                    ) as pool:
-                        def submit_available_batches():
-                            nonlocal next_batch_index
-                            # Bound completed-but-not-yet-merged results as well
-                            # as active work when an early batch is unusually slow.
-                            while (
-                                next_batch_index < batch_count
-                                and next_batch_index - next_batch_to_merge < workers
-                            ):
-                                start = next_batch_index * batch_size
-                                batch = candidates[start:start + batch_size]
-                                future = pool.submit(process_batch, batch)
-                                pending.add(future)
-                                future_batch_indices[future] = next_batch_index
-                                next_batch_index += 1
-
-                        submit_available_batches()
-                        while pending:
-                            done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                            for future in done:
-                                batch_index = future_batch_indices.pop(future)
-                                completed_batches[batch_index] = future.result()
-
-                            next_batch_to_merge = _merge_ordered_batch_results(
-                                completed_batches,
-                                next_batch_to_merge,
-                                merge_batch,
-                            )
-                            submit_available_batches()
+                    # Pure-Python parsing: threads would only fight over the
+                    # GIL, so run the batches one after another.
+                    for batch in batches:
+                        merge_batch(process_batch(batch))
             finally:
                 for stream in opened_streams:
                     try:
@@ -995,50 +1068,43 @@ class ExtractedHashes:
                     extract_skl(file_path, target=target)
             return target
 
-        if len(direct_assets) <= 8:
-            extracted = process_direct_batch(direct_assets)
-            for filename, entries in extracted.items():
-                hashtables[filename].update(entries)
-        elif direct_assets:
-            batch_size = 8
-            batch_count = (len(direct_assets) + batch_size - 1) // batch_size
-            workers = _extract_worker_count(batch_count)
-            pending = set()
-            future_batch_indices = {}
-            completed_batches = {}
-            next_batch_index = 0
-            next_batch_to_merge = 0
+        def merge_direct_records(batch, records):
+            for file_path, record in zip(batch, records):
+                if record[0] == 'done':
+                    for filename, entries in record[1].items():
+                        hashtables[filename].update(entries)
+                else:
+                    merge_direct_batch(process_direct_batch([file_path]))
 
-            with ThreadPoolExecutor(
-                max_workers=workers,
-                thread_name_prefix='hash-files'
-            ) as pool:
-                def submit_available_batches():
-                    nonlocal next_batch_index
-                    while (
-                        next_batch_index < batch_count
-                        and next_batch_index - next_batch_to_merge < workers
-                    ):
-                        start = next_batch_index * batch_size
-                        batch = direct_assets[start:start + batch_size]
-                        future = pool.submit(process_direct_batch, batch)
-                        pending.add(future)
-                        future_batch_indices[future] = next_batch_index
-                        next_batch_index += 1
+        direct_batches = [
+            direct_assets[start:start + 8]
+            for start in range(0, len(direct_assets), 8)
+        ]
+        direct_workers = _process_worker_count(len(direct_batches))
+        if extract_bin_hashes is None:
+            direct_workers = 1
+        try:
+            direct_bytes = sum(
+                os.path.getsize(p) for p in direct_assets if p.lower().endswith('.bin')
+            ) if direct_workers >= 2 else 0
+        except OSError:
+            direct_bytes = 0
+        if direct_workers >= 2 and direct_bytes >= PROCESS_MIN_BYTES:
+            from .pyRitoFile import bin_hash_extract as worker_module
 
-                submit_available_batches()
-                while pending:
-                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                    for future in done:
-                        batch_index = future_batch_indices.pop(future)
-                        completed_batches[batch_index] = future.result()
-
-                    next_batch_to_merge = _merge_ordered_batch_results(
-                        completed_batches,
-                        next_batch_to_merge,
-                        merge_direct_batch,
-                    )
-                    submit_available_batches()
+            _run_ordered_in_processes(
+                direct_workers, len(direct_batches),
+                lambda pool, index: pool.submit(
+                    worker_module.scan_bin_file_batch,
+                    direct_batches[index], bin_hashes, start_game_path,
+                ),
+                lambda index, records: merge_direct_records(direct_batches[index], records),
+                lambda index: [('defer',)] * len(direct_batches[index]),
+            )
+        else:
+            # Pure-Python parsing: run sequentially (threads only add GIL contention).
+            for batch in direct_batches:
+                merge_direct_batch(process_direct_batch(batch))
         # Persist only newly discovered mappings. Keep older unique extracted
         # mappings, but do not duplicate anything already supplied by CDTB/custom.
         for filename, hashtable in hashtables.items():
@@ -1046,13 +1112,17 @@ class ExtractedHashes:
             existing_extracted = CustomHashes._read_table(local_file, filename)
             hashtable.update(existing_extracted)
 
-            cdtb_table = CustomHashes._read_table(
-                CDTBHashes.local_file(filename), filename
+            # Only the keys that this scan found matter here, so avoid loading
+            # the (very large) CDTB tables into dictionaries just to test them.
+            wanted_hashes = set(hashtable)
+            blocked_hashes = (
+                CustomHashes._read_keys(
+                    CDTBHashes.local_file(filename), filename, wanted_hashes
+                )
+                | CustomHashes._read_keys(
+                    CustomHashes.local_file(filename), filename, wanted_hashes
+                )
             )
-            custom_table = CustomHashes._read_table(
-                CustomHashes.local_file(filename), filename
-            )
-            blocked_hashes = set(cdtb_table) | set(custom_table)
             hashtable = {
                 key: value for key, value in hashtable.items()
                 if key and value and key not in blocked_hashes
@@ -1113,6 +1183,26 @@ class CustomHashes:
         return table
 
     @staticmethod
+    def _read_keys(path, filename, wanted):
+        """Return the subset of `wanted` that _read_table(path) would contain.
+
+        Same row validity rules as _read_table, but without building a
+        dictionary of every row (CDTB tables hold millions of them).
+        """
+        found = set()
+        if not wanted or not os.path.isfile(path):
+            return found
+        sep = get_hash_separator(filename)
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                key = line[:sep]
+                if key in wanted:
+                    line = line.rstrip('\r\n')
+                    if len(line) > sep and key and line[sep + 1:]:
+                        found.add(key)
+        return found
+
+    @staticmethod
     def _write_table(path, table):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if not table:
@@ -1121,10 +1211,10 @@ class CustomHashes:
             return
         temporary_file = path + '.tmp'
         with open(temporary_file, 'w', encoding='utf-8', newline='\n') as output:
-            output.writelines(
-                f'{key} {value}\n'
-                for key, value in sorted(table.items(), key=lambda item: item[1])
-            )
+            output.writelines(map(
+                '%s %s\n'.__mod__,
+                sorted(table.items(), key=itemgetter(1)),
+            ))
         os.replace(temporary_file, path)
 
     @staticmethod

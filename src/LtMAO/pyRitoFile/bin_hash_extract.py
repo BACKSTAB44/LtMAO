@@ -104,7 +104,7 @@ def _is_path_prefix(raw, prefixes, max_prefix_length):
         first += 32
     if first not in _PATH_FIRST_BYTES:
         return False
-    sample = raw[:max_prefix_length].tobytes().lower()
+    sample = bytes(raw[:max_prefix_length]).lower()
     return any(sample.startswith(prefix) for prefix in prefixes)
 
 
@@ -130,253 +130,288 @@ def _add_game_path(path, game_paths, start_game_path):
         game_paths[WADHasher.normalized_path_to_hex(path_py)] = path_py
 
 
-def _scan_string(
-    data, position, end, *, capture, collect, prefixes, max_prefix_length,
-    game_paths, start_game_path
-):
-    length = _u16(data, position, end)
-    value_start = position + 2
-    value_end = value_start + length
-    _require(value_start, length, end)
+class _Scanner:
+    """Closure-based BIN walker.
 
-    raw = data[value_start:value_end]
-    candidate = collect and _is_path_prefix(raw, prefixes, max_prefix_length)
-    if not candidate and not capture:
-        return value_end, None
+    Behaviourally identical to the previous recursive helpers, but the shared
+    parameters live in closure cells instead of being re-passed as keyword
+    arguments on every call, bounds checks are inlined, and path detection is a
+    single bytes.startswith(tuple). That removes most of the interpreter
+    overhead, which dominated extraction time (the walker is pure Python).
+    """
 
-    value = raw.tobytes().decode('utf-8')
-    if candidate:
-        _add_game_path(value.lower(), game_paths, start_game_path)
-    return value_end, value if capture else None
+    __slots__ = ('scan_field', 'reset')
 
+    def __init__(self, data, legacy, prefixes, max_prefix_length, start_game_path):
+        unpack_u32 = _U32.unpack_from
+        unpack_u16 = _U16.unpack_from
+        fixed_widths = _FIXED_WIDTHS
+        valid_kinds = _VALID_KINDS
+        first_bytes = _PATH_FIRST_BYTES
+        prefixes_lower = prefixes
+        add_game_path = _add_game_path
+        layout_error = _LayoutError
 
-def _scan_field(
-    data, position, end, *, legacy, wide_hashes, prefixes,
-    max_prefix_length, game_paths, start_game_path, mapping=None,
-    collect=True, depth=0
-):
-    if depth > 200:
-        raise _LayoutError('BIN nesting is too deep.')
+        # Per-attempt state, replaced through reset().
+        wide_hashes = _EMPTY_HASH_OFFSETS
+        game_paths = {}
+        mapping = None
+        captured = None
 
-    field_hash = _u32(data, position, end)
-    raw_kind = data[position + 4] if position + 5 <= end else None
-    if raw_kind is None:
-        raise _LayoutError('Truncated BIN field header.')
-    kind = _kind(raw_kind, legacy)
-    value_position = position + 5
+        def reset(new_wide, new_paths, new_mapping):
+            nonlocal wide_hashes, game_paths, mapping
+            wide_hashes = new_wide
+            game_paths = new_paths
+            mapping = new_mapping
 
-    capture = False
-    if mapping is not None and not mapping['seen'] and field_hash == mapping['field_hash']:
-        mapping['seen'] = True
-        capture = kind == _STRING
+        def kind_of(raw_kind):
+            kind = raw_kind + 1 if legacy and raw_kind >= 129 else raw_kind
+            if kind not in valid_kinds:
+                raise layout_error('Unsupported BIN property kind.')
+            return kind
 
-    next_position, value = _scan_value(
-        data, value_position, end, kind,
-        legacy=legacy,
-        wide_hashes=wide_hashes,
-        prefixes=prefixes,
-        max_prefix_length=max_prefix_length,
-        game_paths=game_paths,
-        start_game_path=start_game_path,
-        capture=capture,
-        mode='field' if collect else 'none',
-        depth=depth + 1,
-    )
+        # raw kind byte -> payload width, for kinds whose size is fixed.
+        fixed_by_raw = {}
+        for raw in range(256):
+            kind = raw + 1 if legacy and raw >= 129 else raw
+            if kind in valid_kinds and kind in fixed_widths:
+                fixed_by_raw[raw] = fixed_widths[kind]
+        fixed_by_raw_get = fixed_by_raw.get
 
-    if capture:
-        mapping['found'] = True
-        mapping['value'] = value
+        def scan_string(position, end, capture, collect):
+            nonlocal captured
+            if position + 2 > end:
+                raise layout_error('Truncated BIN value.')
+            length = unpack_u16(data, position)[0]
+            value_start = position + 2
+            value_end = value_start + length
+            if value_end > end:
+                raise layout_error('Truncated BIN value.')
 
-    return next_position
+            candidate = False
+            if collect and length:
+                first = data[value_start]
+                if 65 <= first <= 90:
+                    first += 32
+                if first in first_bytes:
+                    sample_end = value_start + max_prefix_length
+                    if sample_end > value_end:
+                        sample_end = value_end
+                    candidate = data[value_start:sample_end].lower().startswith(prefixes_lower)
 
+            if not candidate and not capture:
+                return value_end
 
-def _scan_value(
-    data, position, end, kind, *, legacy, wide_hashes, prefixes,
-    max_prefix_length, game_paths, start_game_path, capture=False,
-    mode='none', depth=0
-):
-    if depth > 200:
-        raise _LayoutError('BIN nesting is too deep.')
+            value = data[value_start:value_end].decode('utf-8')
+            if candidate:
+                add_game_path(value.lower(), game_paths, start_game_path)
+            if capture:
+                captured = value
+            return value_end
 
-    if kind == _STRING:
-        return _scan_string(
-            data, position, end,
-            capture=capture,
-            collect=mode != 'none',
-            prefixes=prefixes,
-            max_prefix_length=max_prefix_length,
-            game_paths=game_paths,
-            start_game_path=start_game_path,
-        )
+        def scan_field(position, end, collect, depth):
+            nonlocal captured
+            if depth > 200:
+                raise layout_error('BIN nesting is too deep.')
+            if position + 4 > end:
+                raise layout_error('Truncated BIN value.')
+            field_hash = unpack_u32(data, position)[0]
+            if position + 5 > end:
+                raise layout_error('Truncated BIN field header.')
+            raw_kind = data[position + 4]
 
-    if kind == _HASH:
-        width = 8 if position in wide_hashes else 4
-        _require(position, width, end)
-        return position + width, None
+            # Fast path: scalar fields (floats, ints, vectors, links...) are
+            # by far the most common and need no recursion.
+            width = fixed_by_raw_get(raw_kind)
+            if width is not None:
+                if (
+                    mapping is not None and not mapping['seen']
+                    and field_hash == mapping['field_hash']
+                ):
+                    mapping['seen'] = True  # kind != STRING, so no capture
+                if depth >= 200:
+                    raise layout_error('BIN nesting is too deep.')
+                value_position = position + 5
+                if value_position + width > end:
+                    raise layout_error('Truncated BIN value.')
+                return value_position + width
 
-    width = _FIXED_WIDTHS.get(kind)
-    if width is not None:
-        _require(position, width, end)
-        return position + width, None
+            kind = kind_of(raw_kind)
 
-    if kind in (_LIST, _LIST2):
-        item_kind = _kind(data[position], legacy) if position < end else None
-        if item_kind is None:
-            raise _LayoutError('Truncated BIN list header.')
-        size = _u32(data, position + 1, end)
-        region_start = position + 5
-        region_end = region_start + size
-        _require(region_start, size, end)
-        count = _u32(data, region_start, region_end)
-        item_position = region_start + 4
+            capture = False
+            if mapping is not None and not mapping['seen'] and field_hash == mapping['field_hash']:
+                mapping['seen'] = True
+                capture = kind == _STRING
 
-        # Fixed-width arrays contain no path strings; skip them without
-        # allocating a Python list or iterating over every scalar value.
-        item_width = _FIXED_WIDTHS.get(item_kind)
-        if item_kind == _HASH:
-            remaining = region_end - item_position
-            valid_sizes = (count * 4,) if legacy else (count * 4, count * 8)
-            if remaining not in valid_sizes:
-                raise _LayoutError('BIN Hash-list size does not match its count.')
-            item_position = region_end
-        elif item_width is not None:
-            item_position += count * item_width
-            _require(region_start, item_position - region_start, region_end)
-        else:
-            child_mode = 'value' if mode != 'none' else 'none'
-            for _ in range(count):
-                item_position, _ = _scan_value(
-                    data, item_position, region_end, item_kind,
-                    legacy=legacy,
-                    wide_hashes=wide_hashes,
-                    prefixes=prefixes,
-                    max_prefix_length=max_prefix_length,
-                    game_paths=game_paths,
-                    start_game_path=start_game_path,
-                    mode=child_mode,
-                    depth=depth + 1,
+            next_position = scan_value(
+                position + 5, end, kind, capture,
+                'field' if collect else 'none', depth + 1,
+            )
+
+            if capture:
+                mapping['found'] = True
+                mapping['value'] = captured
+            return next_position
+
+        def scan_value(position, end, kind, capture, mode, depth):
+            if depth > 200:
+                raise layout_error('BIN nesting is too deep.')
+
+            if kind == _STRING:
+                return scan_string(position, end, capture, mode != 'none')
+
+            if kind == _HASH:
+                width = 8 if position in wide_hashes else 4
+                if position + width > end:
+                    raise layout_error('Truncated BIN value.')
+                return position + width
+
+            width = fixed_widths.get(kind)
+            if width is not None:
+                if position + width > end:
+                    raise layout_error('Truncated BIN value.')
+                return position + width
+
+            if kind == _LIST or kind == _LIST2:
+                if position >= end:
+                    raise layout_error('Truncated BIN list header.')
+                item_kind = kind_of(data[position])
+                if position + 5 > end:
+                    raise layout_error('Truncated BIN value.')
+                size = unpack_u32(data, position + 1)[0]
+                region_start = position + 5
+                region_end = region_start + size
+                if region_end > end:
+                    raise layout_error('Truncated BIN value.')
+                if region_start + 4 > region_end:
+                    raise layout_error('Truncated BIN value.')
+                count = unpack_u32(data, region_start)[0]
+                item_position = region_start + 4
+
+                item_width = fixed_widths.get(item_kind)
+                if item_kind == _HASH:
+                    remaining = region_end - item_position
+                    valid_sizes = (count * 4,) if legacy else (count * 4, count * 8)
+                    if remaining not in valid_sizes:
+                        raise layout_error('BIN Hash-list size does not match its count.')
+                    item_position = region_end
+                elif item_width is not None:
+                    item_position += count * item_width
+                    if item_position > region_end:
+                        raise layout_error('Truncated BIN value.')
+                else:
+                    child_mode = 'value' if mode != 'none' else 'none'
+                    child_depth = depth + 1
+                    for _ in range(count):
+                        item_position = scan_value(
+                            item_position, region_end, item_kind, False,
+                            child_mode, child_depth,
+                        )
+
+                if item_position != region_end:
+                    raise layout_error('BIN list size does not match its contents.')
+                return region_end
+
+            if kind == _POINTER or kind == _EMBED:
+                if position + 4 > end:
+                    raise layout_error('Truncated BIN value.')
+                class_hash = unpack_u32(data, position)[0]
+                if class_hash == 0:
+                    return position + 4
+
+                if position + 8 > end:
+                    raise layout_error('Truncated BIN value.')
+                size = unpack_u32(data, position + 4)[0]
+                region_start = position + 8
+                region_end = region_start + size
+                if region_end > end:
+                    raise layout_error('Truncated BIN value.')
+                if region_start + 2 > region_end:
+                    raise layout_error('Truncated BIN value.')
+                field_count = unpack_u16(data, region_start)[0]
+                field_position = region_start + 2
+                collect_nested = mode != 'none'
+                child_depth = depth + 1
+
+                for _ in range(field_count):
+                    field_position = scan_field(
+                        field_position, region_end, collect_nested, child_depth
+                    )
+
+                if field_position != region_end:
+                    raise layout_error('BIN embedded object size does not match its contents.')
+                return region_end
+
+            if kind == _OPTION:
+                if position >= end:
+                    raise layout_error('Truncated BIN option header.')
+                item_kind = kind_of(data[position])
+                if position + 2 > end:
+                    raise layout_error('Truncated BIN option header.')
+                present = data[position + 1]
+                value_position = position + 2
+                if not present:
+                    return value_position
+                child_mode = 'value' if mode == 'field' and item_kind == _STRING else 'none'
+                return scan_value(
+                    value_position, end, item_kind, False, child_mode, depth + 1
                 )
 
-        if item_position != region_end:
-            raise _LayoutError('BIN list size does not match its contents.')
-        return region_end, None
+            if kind == _MAP:
+                if position >= end or position + 1 >= end:
+                    raise layout_error('Truncated BIN map header.')
+                key_kind = kind_of(data[position])
+                value_kind = kind_of(data[position + 1])
 
-    if kind in (_POINTER, _EMBED):
-        class_hash = _u32(data, position, end)
-        if class_hash == 0:
-            return position + 4, None
+                if position + 6 > end:
+                    raise layout_error('Truncated BIN value.')
+                size = unpack_u32(data, position + 2)[0]
+                region_start = position + 6
+                region_end = region_start + size
+                if region_end > end:
+                    raise layout_error('Truncated BIN value.')
+                if region_start + 4 > region_end:
+                    raise layout_error('Truncated BIN value.')
+                count = unpack_u32(data, region_start)[0]
+                item_position = region_start + 4
+                child_mode = 'value' if mode == 'field' else 'none'
 
-        size = _u32(data, position + 4, end)
-        region_start = position + 8
-        region_end = region_start + size
-        _require(region_start, size, end)
-        field_count = _u16(data, region_start, region_end)
-        field_position = region_start + 2
-        collect_nested = mode != 'none'
+                key_width = fixed_widths.get(key_kind)
+                value_width = fixed_widths.get(value_kind)
+                if key_width is not None and value_width is not None:
+                    expected_size = count * (key_width + value_width)
+                    if item_position + expected_size != region_end:
+                        raise layout_error('Fixed-width BIN map size does not match its count.')
+                    return region_end
 
-        for _ in range(field_count):
-            field_position = _scan_field(
-                data, field_position, region_end,
-                legacy=legacy,
-                wide_hashes=wide_hashes,
-                prefixes=prefixes,
-                max_prefix_length=max_prefix_length,
-                game_paths=game_paths,
-                start_game_path=start_game_path,
-                collect=collect_nested,
-                depth=depth + 1,
-            )
+                child_depth = depth + 1
+                for _ in range(count):
+                    item_position = scan_value(
+                        item_position, region_end, key_kind, False,
+                        child_mode, child_depth,
+                    )
+                    item_position = scan_value(
+                        item_position, region_end, value_kind, False,
+                        child_mode, child_depth,
+                    )
 
-        if field_position != region_end:
-            raise _LayoutError('BIN embedded object size does not match its contents.')
-        return region_end, None
+                if item_position != region_end:
+                    raise layout_error('BIN map size does not match its contents.')
+                return region_end
 
-    if kind == _OPTION:
-        item_kind = _kind(data[position], legacy) if position < end else None
-        if item_kind is None:
-            raise _LayoutError('Truncated BIN option header.')
-        present = data[position + 1] if position + 2 <= end else None
-        if present is None:
-            raise _LayoutError('Truncated BIN option header.')
-        value_position = position + 2
-        if not present:
-            return value_position, None
-        child_mode = 'value' if mode == 'field' and item_kind == _STRING else 'none'
-        return _scan_value(
-            data, value_position, end, item_kind,
-            legacy=legacy,
-            wide_hashes=wide_hashes,
-            prefixes=prefixes,
-            max_prefix_length=max_prefix_length,
-            game_paths=game_paths,
-            start_game_path=start_game_path,
-            mode=child_mode,
-            depth=depth + 1,
-        )
+            raise layout_error('Unsupported BIN property kind.')
 
-    if kind == _MAP:
-        key_raw = data[position] if position < end else None
-        value_raw = data[position + 1] if position + 1 < end else None
-        if key_raw is None or value_raw is None:
-            raise _LayoutError('Truncated BIN map header.')
-        key_kind = _kind(key_raw, legacy)
-        value_kind = _kind(value_raw, legacy)
+        self.scan_field = scan_field
+        self.reset = reset
 
-        size = _u32(data, position + 2, end)
-        region_start = position + 6
-        region_end = region_start + size
-        _require(region_start, size, end)
-        count = _u32(data, region_start, region_end)
-        item_position = region_start + 4
-        child_mode = 'value' if mode == 'field' else 'none'
-
-        # Numeric maps cannot contain path strings; skip their payload in one
-        # bounds-checked step instead of iterating through every key/value pair.
-        key_width = _FIXED_WIDTHS.get(key_kind)
-        value_width = _FIXED_WIDTHS.get(value_kind)
-        if key_width is not None and value_width is not None:
-            expected_size = count * (key_width + value_width)
-            if item_position + expected_size != region_end:
-                raise _LayoutError('Fixed-width BIN map size does not match its count.')
-            return region_end, None
-
-        for _ in range(count):
-            item_position, _ = _scan_value(
-                data, item_position, region_end, key_kind,
-                legacy=legacy,
-                wide_hashes=wide_hashes,
-                prefixes=prefixes,
-                max_prefix_length=max_prefix_length,
-                game_paths=game_paths,
-                start_game_path=start_game_path,
-                mode=child_mode,
-                depth=depth + 1,
-            )
-            item_position, _ = _scan_value(
-                data, item_position, region_end, value_kind,
-                legacy=legacy,
-                wide_hashes=wide_hashes,
-                prefixes=prefixes,
-                max_prefix_length=max_prefix_length,
-                game_paths=game_paths,
-                start_game_path=start_game_path,
-                mode=child_mode,
-                depth=depth + 1,
-            )
-
-        if item_position != region_end:
-            raise _LayoutError('BIN map size does not match its contents.')
-        return region_end, None
-
-    raise _LayoutError('Unsupported BIN property kind.')
 
 def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
     total = len(data)
-    signature = data[:4].tobytes()
+    signature = bytes(data[:4])
 
     if signature == b'PTCH':
         _require(0, 20, total)
-        if data[12:16].tobytes() != b'PROP':
+        if bytes(data[12:16]) != b'PROP':
             raise _LayoutError('PTCH BIN is missing its PROP header.')
         position = 16
     elif signature == b'PROP':
@@ -393,6 +428,9 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
     max_prefix_length = max((len(prefix) for prefix in prefixes), default=0)
     game_paths = {}
     bin_entries = {}
+    scanner = _Scanner(data, legacy, prefixes, max_prefix_length, start_game_path)
+    scan_field = scanner.scan_field
+    reset_scanner = scanner.reset
 
     if version >= 2:
         link_count = _u32(data, position, total)
@@ -406,7 +444,7 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
             _require(position, link_length, total)
             raw_link = data[position:position + link_length]
             if _is_path_prefix(raw_link, prefixes, max_prefix_length):
-                link = raw_link.tobytes().decode('utf-8').lower()
+                link = bytes(raw_link).decode('utf-8').lower()
                 _add_game_path(link, game_paths, start_game_path)
             position += link_length
 
@@ -456,18 +494,10 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
                     'value': None,
                 }
 
+            reset_scanner(wide_hashes, entry_game_paths, mapping)
             field_position = body_start + 6
             for _ in range(field_count):
-                field_position = _scan_field(
-                    data, field_position, body_end,
-                    legacy=legacy,
-                    wide_hashes=wide_hashes,
-                    prefixes=prefixes,
-                    max_prefix_length=max_prefix_length,
-                    game_paths=entry_game_paths,
-                    start_game_path=start_game_path,
-                    mapping=mapping,
-                )
+                field_position = scan_field(field_position, body_end, True, 0)
 
             if field_position != body_end:
                 raise _LayoutError('BIN object size does not match its fields.')
@@ -525,18 +555,108 @@ def extract_bin_hashes(data, *, bin_hashes, start_game_path):
     BIN.read. Ambiguous or malformed inputs are left to the existing reader
     and its raw recovery path.
     """
+    if not isinstance(data, bytes):
+        data = bytes(data)
     try:
         return _scan_mode(
-            memoryview(data), bin_hashes, start_game_path, legacy=False
+            data, bin_hashes, start_game_path, legacy=False
         )
     except AmbiguousHashWidthError:
         return None
     except (HashWidthResolutionError, _LayoutError):
         try:
             return _scan_mode(
-                memoryview(data), bin_hashes, start_game_path, legacy=True
+                data, bin_hashes, start_game_path, legacy=True
             )
         except Exception:
             return None
     except Exception:
         return None
+
+
+
+# ---------------------------------------------------------------------------
+# Process-pool workers
+#
+# Hash extraction is pure-Python CPU work, so threads cannot speed it up (the
+# GIL serialises them, and contention can even make it slower). Large inputs
+# are therefore split across processes. These functions live at module level
+# so they can be pickled by name under the Windows "spawn" start method.
+#
+# A worker only handles the common, well-understood case: BIN assets that the
+# fast walker can fully resolve. Anything else (SKN/SKL, BINs the walker
+# declines, any exception) is reported as 'defer' and handled by the caller
+# with the original in-process code, so results are identical to a sequential
+# run and are merged in input order.
+# ---------------------------------------------------------------------------
+_BIN_EXTENSIONS = ('bin', 'skn', 'skl')
+
+
+def scan_wad_chunk_batch(wad_path, chunks, bin_hashes, start_game_path):
+    """Process one batch of WAD chunks. Returns one record per chunk:
+
+    ('done', tables, unknown, decompressed_bytes)  - BIN fully handled here
+    ('skip', unknown)                              - unknown chunk, not BIN/SKN/SKL
+    ('defer',)                                     - caller must process it
+    """
+    from .stream import BytesStream
+    from .wad import WADExtensioner
+
+    records = []
+    stream = BytesStream.reader(wad_path)
+    try:
+        for chunk in chunks:
+            try:
+                unknown = 0
+                if chunk.extension is None:
+                    unknown = 1
+                    prefix = chunk.read_prefix(stream, size=8)
+                    extension = WADExtensioner.guess_asset_extension(prefix)
+                    if extension not in _BIN_EXTENSIONS:
+                        records.append(('skip', unknown))
+                        continue
+                    chunk.extension = extension
+                if chunk.extension != 'bin':
+                    records.append(('defer',))
+                    continue
+                chunk.read_data(stream)
+                result = extract_bin_hashes(
+                    chunk.data, bin_hashes=bin_hashes,
+                    start_game_path=start_game_path,
+                )
+                if result is None:
+                    records.append(('defer',))
+                else:
+                    records.append(
+                        ('done', result, unknown, chunk.decompressed_size or 0)
+                    )
+            except Exception:
+                records.append(('defer',))
+            finally:
+                chunk.data = None
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+    return records
+
+
+def scan_bin_file_batch(paths, bin_hashes, start_game_path):
+    """Process one batch of .bin files from disk. Records are ('done', tables)
+    or ('defer',), as in scan_wad_chunk_batch."""
+    records = []
+    for path in paths:
+        try:
+            if not path.lower().endswith('.bin'):
+                records.append(('defer',))
+                continue
+            with open(path, 'rb') as source:
+                data = source.read()
+            result = extract_bin_hashes(
+                data, bin_hashes=bin_hashes, start_game_path=start_game_path
+            )
+            records.append(('defer',) if result is None else ('done', result))
+        except Exception:
+            records.append(('defer',))
+    return records

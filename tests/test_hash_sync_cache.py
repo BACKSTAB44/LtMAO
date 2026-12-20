@@ -154,7 +154,12 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
             self.assertTrue(CDTBHashes.sync_all())
             self.assert_sync_called(sync_hashes)
 
-        self.assertEqual(CDTBHashes.ETAG, etags)
+        self.assertNotIn("hashes.game.txt", CDTBHashes.ETAG)
+        self.assertNotIn("renamed.hashes.game.txt", CDTBHashes.ETAG)
+        self.assertEqual(
+            set(CDTBHashes.ETAG),
+            set(ALL_HASHES) - {"hashes.game.txt"},
+        )
 
     def test_missing_etag_file_invalidates_recent_cache(self):
         self.write_valid_cache()
@@ -183,6 +188,32 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
         self.assertIsInstance(
             json.loads(Path(CDTBHashes.etag_path).read_text(encoding="utf-8")),
             dict,
+        )
+
+    def test_non_string_etag_value_is_ignored(self):
+        self.write_valid_cache()
+        etags = json.loads(Path(CDTBHashes.etag_path).read_text(encoding="utf-8"))
+        etags["hashes.game.txt"] = 12345
+        Path(CDTBHashes.etag_path).write_text(
+            json.dumps(etags), encoding="utf-8"
+        )
+
+        etags_seen_by_sync = []
+
+        def sync_hashes(*filenames, changed_files=None):
+            etags_seen_by_sync.append(dict(CDTBHashes.ETAG))
+            return True
+
+        with patch.object(
+            CDTBHashes, "sync_hashes", side_effect=sync_hashes
+        ) as sync_mock:
+            self.assertTrue(CDTBHashes.sync_all())
+            self.assert_sync_called(sync_mock)
+
+        self.assertEqual(
+            etags_seen_by_sync,
+            [{filename: value for filename, value in etags.items()
+              if filename != "hashes.game.txt"}],
         )
 
     def test_modified_local_hash_table_is_downloaded_again(self):

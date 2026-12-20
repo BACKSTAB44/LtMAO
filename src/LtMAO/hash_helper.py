@@ -172,6 +172,7 @@ class CDTBHashes:
                     relative_path,
                     stat.st_size,
                     getattr(stat, 'st_mtime_ns', int(stat.st_mtime * 1_000_000_000)),
+                    getattr(stat, 'st_ctime_ns', int(stat.st_ctime * 1_000_000_000)),
                 ])
         signatures.sort(key=lambda item: item[0])
         return signatures
@@ -335,7 +336,7 @@ class CDTBHashes:
                 previous_signatures = {
                     item[0]: item[1:]
                     for item in marker_txt_files
-                    if isinstance(item, list) and len(item) == 3
+                    if isinstance(item, list) and len(item) == 4
                 }
                 current_signatures = {
                     item[0]: item[1:]

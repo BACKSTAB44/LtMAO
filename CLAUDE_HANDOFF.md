@@ -1,14 +1,14 @@
-# LtMAO — Claude handoff
+# LtMAO-nxt — Claude handoff
 
 ## Repository state
 
 - Repository: `BACKSTAB44/LtMAO`
-- Working branch: `nxt`
-- Production/base branch: `nxt`
-- Base commit: `17a65ad9d3c4e821cfec4adb7707b70c6f1a6cce`
-- The implementation audit was completed on the current source tree before this handoff-only update. Use the live `hash-helper-optimization` HEAD as the source of truth rather than pinning a commit from an earlier handoff revision.
-- The branch is based directly on `nxt` with no production-branch edits. Recheck the live branch comparison before further work because this handoff document is committed separately.
-- Production branch was not modified. Continue work on `hash-helper-optimization` unless explicitly asked otherwise.
+- Product/display name: `LtMAO-nxt`
+- Rebranded branch: `nxt`
+- Source of truth: the live HEAD of `nxt`; verify it before making further changes.
+- The `nxt` branch was created from the repository's previous default branch and contains the product rebrand.
+- The GitHub default-branch setting still needs to be switched to `nxt` in repository settings; the connected GitHub interface does not expose that setting.
+- Keep the internal Python package/import namespace `LtMAO` unchanged for compatibility.
 
 ## User priorities and feedback
 
@@ -23,7 +23,7 @@ User also asked to:
 
 Do not reintroduce permanent elapsed-time instrumentation unless explicitly requested.
 
-## Current changed paths relative to `nxt`
+## Earlier implementation files discussed in this handoff
 
 1. `src/LtMAO/hash_helper.py`
 2. `src/LtMAO/pyRitoFile/bin_hash_extract.py`
@@ -255,4 +255,4 @@ Then launch LtMAO on Windows and verify:
 - Preserve hash mappings, WAD behavior, and source priority.
 - Do not reintroduce permanent timing/profiling instrumentation unless explicitly requested.
 - Do not claim speedups as measured without repeatable benchmarks.
-- Do not merge into `nxt` without the user's explicit instruction.
+- Do not merge feature branches into `nxt` without the user's explicit instruction.

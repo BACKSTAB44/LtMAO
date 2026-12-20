@@ -39,18 +39,19 @@ def prepare_hash_sync():
     setting.init()
     hash_helper.init()
 
-    # Warm up requests (~0.5 s to import on Windows) in the background while
-    # the main window is being built, so the sync can hit the network the
-    # moment the window appears instead of importing it first.
+
+def warm_requests_in_background():
+    """Import requests (~0.5 s on Windows) in a thread, overlapping Qt startup,
+    so the hash sync can reach the network as soon as the window is visible."""
     import threading
 
-    def warm_requests():
+    def warm():
         try:
             import requests  # noqa: F401
         except Exception:
             pass
 
-    threading.Thread(target=warm_requests, name='warm_requests', daemon=True).start()
+    threading.Thread(target=warm, name='warm_requests', daemon=True).start()
 
 
 def start_hash_sync():
@@ -118,6 +119,8 @@ if __name__ == '__main__':
         # imports or widget construction for the GIL.
         from LtMAO import setting
         setting.init()  # cheap (JSON); the theme and window geometry need it
+
+        warm_requests_in_background()
 
         from LtMAO import qtGUI
         qtGUI.show(on_splash=prepare_hash_sync, on_shown=start_hash_sync)

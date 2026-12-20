@@ -1438,7 +1438,7 @@ Steps to install lemon3d maya:
     2. Click Install button below, select Documents/maya/<version> folder to install lemon3d.
     3. Open maya, on toolbar select Windows -> Settings/Preferences -> Plug-in Manager. 
     4. Tick Loaded/Auto Load on lemon3d.py inside Plug-in Manager panel.
-Note: lemon3d is part of LtMAO so do not delete/move LtMAO, 
+Note: lemon3d is bundled with LtMAO-nxt. Keep the full application folder intact; do not delete or move the `src/LtMAO` package. 
       otherwise lemon3d need to reinstalled through below button again.                
 """))
     button = QToolButton()

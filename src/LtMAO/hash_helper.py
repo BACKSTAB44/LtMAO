@@ -1,56 +1,79 @@
 # requests costs ~0.5 s to import on Windows. It is imported lazily inside the
 # sync worker so importing hash_helper never delays the GUI.
-import os, os.path, json, traceback, threading, sys
-from collections import deque
-from time import perf_counter
+import os, os.path, json, hashlib, traceback, threading, sys
+from time import time
+from operator import itemgetter
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import lepath, pyRitoFile, setting
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
 
-# Keep pre-GUI hash messages in memory rather than creating a startup log file.
-_STARTUP_LOG_LOCK = threading.Lock()
-_STARTUP_LOG_BUFFER = deque(maxlen=512)
-
+# Hash tables rarely change; avoid six network requests on every GUI launch.
+CDTB_SYNC_INTERVAL_SECONDS = 6 * 60 * 60
+_HASH_INIT_LOCK = threading.Lock()
 
 def _startup_log(message):
-    """Send hash-sync logs to stdout or briefly buffer them until the GUI is ready."""
-    with _STARTUP_LOG_LOCK:
-        stream = getattr(sys, 'stdout', None)
-        if stream is not None:
-            try:
-                stream.write(f'{message}\n')
-                stream.flush()
-                return
-            except Exception:
-                pass
-        _STARTUP_LOG_BUFFER.append(str(message))
-
-
-def flush_startup_log():
-    """Replay buffered startup messages after the GUI has connected its log."""
+    """Write a hash-sync message when the application's log is available."""
     stream = getattr(sys, 'stdout', None)
     if stream is None:
-        return 0
+        return
+    try:
+        stream.write(f'{message}\n')
+        stream.flush()
+    except Exception:
+        pass
 
-    flushed = 0
-    with _STARTUP_LOG_LOCK:
-        while _STARTUP_LOG_BUFFER:
-            message = _STARTUP_LOG_BUFFER.popleft()
-            try:
-                stream.write(f'{message}\n')
-                stream.flush()
-            except Exception:
-                _STARTUP_LOG_BUFFER.appendleft(message)
-                break
-            flushed += 1
-    return flushed
 
 def get_hash_separator(filename):
     # space separator in hashes txt
     # use this to skip using split()
     return 16 if filename in WAD_HASHES else 8
+
+
+def _unique_wad_payloads(chunks):
+    """Drop repeated candidate records that point to the same WAD payload.
+
+    WAD duplicate chunks reuse the original file offset and compressed payload.
+    Hash extraction depends on asset bytes, not the chunk's path/hash, so an
+    identical payload only needs to be inspected once. Keep the extension in
+    the identity because known path extensions determine which parser is used.
+    """
+    seen = set()
+    unique = []
+    duplicates = 0
+    for chunk in chunks:
+        identity = (
+            chunk.offset,
+            chunk.compressed_size,
+            chunk.decompressed_size,
+            chunk.compression_type,
+            chunk.extension,
+        )
+        if identity in seen:
+            duplicates += 1
+            continue
+        seen.add(identity)
+        unique.append(chunk)
+    return unique, duplicates
+
+
+def _files_equal(first_path, second_path, chunk_size=1024**2):
+    """Compare file contents without filecmp's process-wide stat cache."""
+    try:
+        if os.path.getsize(first_path) != os.path.getsize(second_path):
+            return False
+
+        with open(first_path, 'rb') as first, open(second_path, 'rb') as second:
+            while True:
+                first_chunk = first.read(chunk_size)
+                second_chunk = second.read(chunk_size)
+                if first_chunk != second_chunk:
+                    return False
+                if not first_chunk:
+                    return True
+    except OSError:
+        return False
 
 
 def _extract_worker_count(batch_count):
@@ -60,6 +83,75 @@ def _extract_worker_count(batch_count):
     logical_cpus = os.cpu_count() or 2
     reserved_budget = max(1, logical_cpus // 2)
     return max(1, min(3, reserved_budget, batch_count))
+
+
+PROCESS_MIN_BYTES = 12 * 1024 * 1024  # below this, spawning workers costs more than it saves
+
+
+def _process_worker_count(batch_count):
+    """Worker processes for CPU-bound extraction (0/1 means: stay in-process).
+
+    Extraction is pure-Python work, so threads cannot run it in parallel under
+    the GIL (and contention can make it slower than a single thread). Leave a
+    core free for the GUI.
+    """
+    if batch_count < 2:
+        return 1
+    return max(1, min(4, (os.cpu_count() or 2) - 1, batch_count))
+
+
+def _run_ordered_in_processes(workers, batch_count, submit, merge, inline):
+    """Run batches in a process pool, merging results strictly in input order.
+
+    submit(pool, index) -> future; merge(index, result); inline(index) -> result
+    computes a batch in this process. If the pool cannot start or a worker
+    fails (spawn blocked, a worker crash, unpicklable data...), every batch that
+    has not been merged yet is computed in-process instead, so the outcome is
+    the same as a sequential run.
+    """
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    next_merge = 0
+    failed = False
+    pool = None
+    try:
+        try:
+            pool = ProcessPoolExecutor(
+                max_workers=workers,
+                mp_context=multiprocessing.get_context('spawn'),
+            )
+        except Exception:
+            failed = True
+        pending = {}
+        next_submit = 0
+        while not failed and next_merge < batch_count:
+            try:
+                while next_submit < batch_count and next_submit - next_merge < workers * 2:
+                    pending[next_submit] = submit(pool, next_submit)
+                    next_submit += 1
+                result = pending.pop(next_merge).result()
+            except Exception:
+                failed = True
+                break
+            # Merge outside the try: a bug here must not be retried silently.
+            merge(next_merge, result)
+            next_merge += 1
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+    if failed:
+        _startup_log('hash_helper: Parallel extraction unavailable, continuing in this process.')
+    for index in range(next_merge, batch_count):
+        merge(index, inline(index))
+
+
+def _merge_ordered_batch_results(completed_batches, next_batch_index, merge):
+    """Merge only contiguous completed batches, preserving input order."""
+    while next_batch_index in completed_batches:
+        merge(completed_batches.pop(next_batch_index))
+        next_batch_index += 1
+    return next_batch_index
 
 
 def to_human(size): return str(size >> ((max(size.bit_length()-1, 0)//10)*10)) + \
@@ -121,46 +213,144 @@ class CDTBHashes:
                 total_size += os.path.getsize(lepath.join(root, file))
         return to_human(total_size)
 
+    @staticmethod
+    def local_txt_signatures():
+        """Return cheap metadata signatures for every local CDTB text table."""
+        signatures = []
+        for root, dirs, files in os.walk(CDTBHashes.local_dir):
+            dirs.sort()
+            for filename in files:
+                if not filename.lower().endswith('.txt'):
+                    continue
+                path = lepath.join(root, filename)
+                try:
+                    stat = os.stat(path)
+                except OSError:
+                    continue
+                relative_path = os.path.relpath(
+                    path, CDTBHashes.local_dir
+                ).replace(os.sep, '/')
+                signatures.append([
+                    relative_path,
+                    stat.st_size,
+                    getattr(stat, 'st_mtime_ns', int(stat.st_mtime * 1_000_000_000)),
+                    getattr(stat, 'st_ctime_ns', int(stat.st_ctime * 1_000_000_000)),
+                ])
+        signatures.sort(key=lambda item: item[0])
+        return signatures
+
     etag_path = f'{local_dir}/etag.json'
+    sync_marker_path = f'{local_dir}/.sync-complete'
     ETAG = {}
+    _sync_lock = threading.Lock()
 
     @staticmethod
-    def sync_hashes(*filenames):
+    def sync_hashes(*filenames, changed_files=None):
+        sync_success = {}
+        sync_success_lock = threading.Lock()
+
         def sync_hash(filename):
             try:
                 import requests
                 local_file = CDTBHashes.local_file(filename)
                 remote_file = CDTBHashes.remote_file(filename)
-                # GET request
-                get = requests.get(remote_file, stream=True, timeout=(10, 60))
-                get.raise_for_status()
-                # get etag and compare, new etag = sync
-                etag_local = CDTBHashes.ETAG.get(filename, None)
-                etag_remote = get.headers['ETag']
-                if etag_local == None or etag_local != etag_remote or not os.path.exists(local_file):
-                    # Download atomically; preserve the previous table on failure.
-                    os.makedirs(os.path.dirname(local_file), exist_ok=True)
-                    temp_file = local_file + '.download.tmp'
-                    # download file
-                    bytes_downloaded = 0
-                    chunk_size = 1024**2
-                    bytes_downloaded_log = 0
-                    bytes_downloaded_log_limit = 1024**2
-                    with open(temp_file, 'wb') as f:
-                        for chunk in get.iter_content(chunk_size):
-                            chunk_length = len(chunk)
-                            bytes_downloaded += chunk_length
-                            f.write(chunk)
-                            bytes_downloaded_log += chunk_length
-                            if bytes_downloaded_log > bytes_downloaded_log_limit:
-                                _startup_log(f'hash_helper: Downloading: {remote_file}: {to_human(bytes_downloaded)}')
-                                bytes_downloaded_log = 0
-                    os.replace(temp_file, local_file)
-                    CDTBHashes.ETAG[filename] = etag_remote
-                get.close()
+                etag_local = CDTBHashes.ETAG.get(filename)
+                local_exists = os.path.isfile(local_file)
+                file_changed = False
+
+                # A conditional request lets the server return a tiny 304
+                # response for unchanged tables instead of preparing a body.
+                headers = {}
+                if etag_local and local_exists:
+                    headers['If-None-Match'] = etag_local
+
+                with requests.get(
+                    remote_file,
+                    headers=headers,
+                    stream=True,
+                    timeout=(10, 60),
+                ) as response:
+                    if response.status_code == 304:
+                        if local_exists:
+                            with sync_success_lock:
+                                sync_success[filename] = True
+                            _startup_log(
+                                f'hash_helper: Finish: Sync hash: {local_file}'
+                            )
+                            return
+                        raise RuntimeError(
+                            f'Received HTTP 304 without a local hash table: {filename}'
+                        )
+
+                    response.raise_for_status()
+                    if response.status_code != 200:
+                        raise RuntimeError(
+                            f'Unexpected HTTP status {response.status_code} for {filename}'
+                        )
+                    etag_remote = response.headers.get('ETag')
+                    if etag_remote is None:
+                        # Drop stale validators even if the body transfer fails;
+                        # the next retry must be unconditional as well.
+                        CDTBHashes.ETAG.pop(filename, None)
+                    needs_download = (
+                        not local_exists
+                        or etag_remote is None
+                        or etag_local != etag_remote
+                    )
+
+                    if needs_download:
+                        # Download atomically; preserve the previous table on failure.
+                        os.makedirs(os.path.dirname(local_file), exist_ok=True)
+                        temp_file = local_file + '.download.tmp'
+                        try:
+                            bytes_downloaded = 0
+                            chunk_size = 1024**2
+                            bytes_downloaded_log = 0
+                            bytes_downloaded_log_limit = 1024**2
+                            with open(temp_file, 'wb') as output:
+                                for chunk in response.iter_content(chunk_size):
+                                    if not chunk:
+                                        continue
+                                    chunk_length = len(chunk)
+                                    bytes_downloaded += chunk_length
+                                    output.write(chunk)
+                                    bytes_downloaded_log += chunk_length
+                                    if bytes_downloaded_log > bytes_downloaded_log_limit:
+                                        _startup_log(
+                                            f'hash_helper: Downloading: {remote_file}: '
+                                            f'{to_human(bytes_downloaded)}'
+                                        )
+                                        bytes_downloaded_log = 0
+                            same_content = (
+                                local_exists and _files_equal(temp_file, local_file)
+                            )
+
+                            if same_content:
+                                os.remove(temp_file)
+                            else:
+                                os.replace(temp_file, local_file)
+                                file_changed = True
+                        except Exception:
+                            try:
+                                os.remove(temp_file)
+                            except OSError:
+                                pass
+                            raise
+
+                    if etag_remote is not None:
+                        CDTBHashes.ETAG[filename] = etag_remote
+
+                with sync_success_lock:
+                    sync_success[filename] = True
+                    if file_changed and changed_files is not None:
+                        changed_files.append(filename)
                 _startup_log(f'hash_helper: Finish: Sync hash: {local_file}')
             except Exception as e:
-                _startup_log(f'hash_helper: Error: Sync hash: {filename}: {e}')
+                with sync_success_lock:
+                    sync_success[filename] = False
+                _startup_log(
+                    f'hash_helper: Error: Sync hash: {filename}: {e}'
+                )
                 _startup_log(traceback.format_exc())
             
         threads = [
@@ -174,20 +364,161 @@ class CDTBHashes:
             thread.start()
         for thread in threads:
             thread.join()
-        _startup_log('hash_helper: Finish: Sync all hashes.')
+        return all(sync_success.get(filename, False) for filename in filenames)
 
     @staticmethod
-    def sync_all():
-        # read etags
-        CDTBHashes.ETAG = {}
-        if os.path.exists(CDTBHashes.etag_path):
-            with open(CDTBHashes.etag_path, 'r', encoding='utf-8') as f:
-                CDTBHashes.ETAG = json.load(f)
-        CDTBHashes.sync_hashes(*ALL_HASHES)
-        # write etags
-        with open(CDTBHashes.etag_path, 'w+', encoding='utf-8') as f:
-            json.dump(CDTBHashes.ETAG, f, indent=4, ensure_ascii=False)
+    def sync_all(force=False, report_up_to_date=False):
+        with CDTBHashes._sync_lock:
+            local_files_exist = all(
+                os.path.isfile(CDTBHashes.local_file(filename))
+                for filename in ALL_HASHES
+            )
 
+            # The cache marker stores a fingerprint of etag.json. This means
+            # manual edits (including renaming/removing an ETag entry) invalidate
+            # the six-hour shortcut and force a fresh check against CommunityDragon.
+            etag_data = {}
+            etag_fingerprint = None
+            try:
+                with open(CDTBHashes.etag_path, 'rb') as etag_file:
+                    etag_bytes = etag_file.read()
+                loaded_etags = json.loads(etag_bytes.decode('utf-8'))
+                if isinstance(loaded_etags, dict):
+                    # Only accept validators for the six known tables and only
+                    # as non-empty strings; malformed values must not become
+                    # invalid HTTP header values in requests.
+                    etag_data = {
+                        filename: etag
+                        for filename, etag in loaded_etags.items()
+                        if filename in ALL_HASHES
+                        and isinstance(etag, str)
+                        and etag
+                        and etag.isascii()
+                        and '\\r' not in etag
+                        and '\\n' not in etag
+                    }
+                    if etag_data == loaded_etags:
+                        etag_fingerprint = hashlib.sha256(etag_bytes).hexdigest()
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                pass
+
+            marker_timestamp = 0
+            marker_fingerprint = None
+            marker_txt_files = None
+            try:
+                with open(CDTBHashes.sync_marker_path, 'r', encoding='utf-8') as marker:
+                    marker_data = json.load(marker)
+                if isinstance(marker_data, dict):
+                    marker_timestamp = float(marker_data.get('synced_at', 0))
+                    marker_fingerprint = marker_data.get('etag_sha256')
+                    marker_txt_files = marker_data.get('txt_files')
+            except (OSError, ValueError, TypeError):
+                pass
+
+            current_txt_files = CDTBHashes.local_txt_signatures()
+            txt_cache_matches = marker_txt_files == current_txt_files
+            etag_cache_matches = (
+                etag_fingerprint is not None
+                and marker_fingerprint == etag_fingerprint
+            )
+
+            # When a known local table changes, clear only its validator. That
+            # makes its next request unconditional, restoring the server copy
+            # instead of accepting a 304 for a locally edited file.
+            modified_tables = []
+            if isinstance(marker_txt_files, list):
+                previous_signatures = {
+                    item[0]: item[1:]
+                    for item in marker_txt_files
+                    if isinstance(item, list) and len(item) == 4
+                }
+                current_signatures = {
+                    item[0]: item[1:]
+                    for item in current_txt_files
+                }
+                for filename in ALL_HASHES:
+                    if previous_signatures.get(filename) != current_signatures.get(filename):
+                        modified_tables.append(filename)
+            else:
+                # Older releases stored only a timestamp in .sync-complete and
+                # had no record of local table metadata. We cannot distinguish
+                # untouched files from edits made before this upgrade, so force
+                # one unconditional refresh of the six authoritative CDTB tables.
+                modified_tables = list(ALL_HASHES)
+                _startup_log(
+                    'hash_helper: Previous sync has no local table snapshot; '
+                    'refreshing CDTB tables once.'
+                )
+
+            if (
+                not force
+                and local_files_exist
+                and marker_timestamp
+                and etag_cache_matches
+                and txt_cache_matches
+                and time() - marker_timestamp < CDTB_SYNC_INTERVAL_SECONDS
+            ):
+                age = max(0, int(time() - marker_timestamp))
+                _startup_log(
+                    f'hash_helper: Finish: Sync all hashes (local cache, '
+                    f'{age // 3600}h {(age % 3600) // 60}m old).'
+                )
+                return True
+
+            if etag_fingerprint is None:
+                _startup_log(
+                    'hash_helper: ETag cache is missing or invalid; checking all hashes.'
+                )
+
+            CDTBHashes.ETAG = etag_data
+            for filename in modified_tables:
+                CDTBHashes.ETAG.pop(filename, None)
+                _startup_log(
+                    f'hash_helper: Local CDTB table modified; refreshing: {filename}'
+                )
+
+            changed_files = []
+            sync_succeeded = CDTBHashes.sync_hashes(
+                *ALL_HASHES,
+                changed_files=changed_files,
+            )
+
+            # Save validators atomically, including any learned from successful
+            # requests when another table failed.
+            etag_bytes = json.dumps(
+                CDTBHashes.ETAG,
+                indent=4,
+                ensure_ascii=False,
+            ).encode('utf-8')
+            os.makedirs(os.path.dirname(CDTBHashes.etag_path), exist_ok=True)
+            temporary_etag = CDTBHashes.etag_path + '.tmp'
+            with open(temporary_etag, 'wb') as etag_file:
+                etag_file.write(etag_bytes)
+            os.replace(temporary_etag, CDTBHashes.etag_path)
+
+            # Persist the latest validators and local-file snapshot after every
+            # attempt. A failed or partial sync receives timestamp zero, which
+            # prevents an older successful marker from suppressing the retry.
+            marker_data = {
+                'synced_at': time() if sync_succeeded else 0,
+                'etag_sha256': hashlib.sha256(etag_bytes).hexdigest(),
+                'txt_files': CDTBHashes.local_txt_signatures(),
+            }
+            marker_bytes = json.dumps(
+                marker_data,
+                separators=(',', ':'),
+            ).encode('ascii')
+            os.makedirs(os.path.dirname(CDTBHashes.sync_marker_path), exist_ok=True)
+            temporary_marker = CDTBHashes.sync_marker_path + '.tmp'
+            with open(temporary_marker, 'wb') as marker:
+                marker.write(marker_bytes)
+            os.replace(temporary_marker, CDTBHashes.sync_marker_path)
+
+            if report_up_to_date and sync_succeeded and not changed_files:
+                _startup_log('hash_helper: Hashes are already up to date.')
+            else:
+                _startup_log('hash_helper: Finish: Sync all hashes.')
+            return sync_succeeded
 
 class ExtractedHashes:
     # extracted hash
@@ -214,12 +545,15 @@ class ExtractedHashes:
     
     @staticmethod
     def extract(*file_paths):
-        extract_started = perf_counter()
-        wad_elapsed = 0.0
-        direct_elapsed = 0.0
-        persistence_elapsed = 0.0
+        wad_unknown_count = 0
+        wad_asset_count = 0
+        wad_bin_count = 0
+        wad_skn_count = 0
+        wad_skl_count = 0
+        wad_decompressed_bytes = 0
         wad_count = 0
         wad_candidate_count = 0
+        wad_duplicate_count = 0
         raw_scan_fallback_count = 0
         raw_scan_fallback_lock = threading.Lock()
 
@@ -539,13 +873,17 @@ class ExtractedHashes:
                 recover_raw_mappings()
 
         def extract_wad(path):
-            nonlocal wad_candidate_count
+            nonlocal wad_candidate_count, wad_duplicate_count
+            nonlocal wad_unknown_count, wad_asset_count, wad_bin_count
+            nonlocal wad_skn_count, wad_skl_count, wad_decompressed_bytes
+
             wad = pyRitoFile.wad.WAD().read(path)
 
             # Use known WAD paths to avoid decompressing already identified
             # non-BIN assets (textures, audio, meshes, etc.). Unknown hashes
             # still need a lightweight content sniff to identify BIN/SKN/SKL.
             wad.un_hash(Storage.hashtables)
+
             candidates = [
                 chunk for chunk in wad.chunks
                 if (
@@ -557,6 +895,11 @@ class ExtractedHashes:
                 )
             ]
             wad_candidate_count += len(candidates)
+            if not candidates:
+                return
+
+            candidates, duplicates = _unique_wad_payloads(candidates)
+            wad_duplicate_count += duplicates
             if not candidates:
                 return
 
@@ -572,71 +915,118 @@ class ExtractedHashes:
                     with streams_lock:
                         opened_streams.append(stream)
 
-                # One output map per batch, not per asset. This reduces
-                # future scheduling and temporary-dictionary overhead on large WADs.
+                # One output map per batch to reduce temporary allocations.
                 target = new_tables()
+                stats = {
+                    'unknown': 0,
+                    'assets': 0,
+                    'bin': 0,
+                    'skn': 0,
+                    'skl': 0,
+                    'bytes': 0,
+                }
                 for chunk in batch:
                     try:
                         if chunk.extension is None:
-                            # Only inspect the small file signature first. This
-                            # streams a bounded prefix from compressed chunks too,
-                            # instead of fully decompressing every unknown WAD entry.
+                            stats['unknown'] += 1
                             prefix = chunk.read_prefix(stream, size=8)
                             extension = pyRitoFile.wad.WADExtensioner.guess_asset_extension(prefix)
                             if extension not in ('bin', 'skn', 'skl'):
                                 continue
                             chunk.extension = extension
 
+                        if chunk.extension not in ('bin', 'skn', 'skl'):
+                            continue
+
                         chunk.read_data(stream)
+                        stats['bytes'] += chunk.decompressed_size or 0
+                        stats['assets'] += 1
+
                         if chunk.extension == 'bin':
+                            stats['bin'] += 1
                             extract_bin(chunk.data, raw=True, target=target)
                         elif chunk.extension == 'skn':
+                            stats['skn'] += 1
                             extract_skn(chunk.data, raw=True, target=target)
                         elif chunk.extension == 'skl':
+                            stats['skl'] += 1
                             extract_skl(chunk.data, raw=True, target=target)
                     except Exception:
                         # Continue with other assets if one chunk is unsupported.
                         pass
                     finally:
                         chunk.free_data()
-                return target
+                return target, stats
+
+            def merge_batch(result):
+                nonlocal wad_unknown_count, wad_asset_count, wad_bin_count
+                nonlocal wad_skn_count, wad_skl_count, wad_decompressed_bytes
+                extracted, stats = result
+                for filename, entries in extracted.items():
+                    hashtables[filename].update(entries)
+                wad_unknown_count += stats['unknown']
+                wad_asset_count += stats['assets']
+                wad_bin_count += stats['bin']
+                wad_skn_count += stats['skn']
+                wad_skl_count += stats['skl']
+                wad_decompressed_bytes += stats['bytes']
 
             try:
                 batch_size = 32
-                batch_count = (len(candidates) + batch_size - 1) // batch_size
-                if batch_count == 1:
-                    extracted = process_batch(candidates)
-                    for filename, entries in extracted.items():
-                        hashtables[filename].update(entries)
-                else:
-                    workers = _extract_worker_count(batch_count)
-                    max_pending = workers
-                    batch_iterator = (
-                        candidates[index:index + batch_size]
-                        for index in range(0, len(candidates), batch_size)
-                    )
-                    pending = set()
+                batches = [
+                    candidates[start:start + batch_size]
+                    for start in range(0, len(candidates), batch_size)
+                ]
 
-                    with ThreadPoolExecutor(
-                        max_workers=workers,
-                        thread_name_prefix='hash-extract'
-                    ) as pool:
-                        for _ in range(min(max_pending, batch_count)):
-                            try:
-                                pending.add(pool.submit(process_batch, next(batch_iterator)))
-                            except StopIteration:
-                                break
+                # Estimate the parsing work (unknown chunks are mostly just
+                # sniffed, so they count for little) to decide whether worker
+                # processes are worth their start-up cost.
+                estimated_bytes = sum(
+                    (chunk.decompressed_size or 0)
+                    * (1.0 if chunk.extension is not None else 0.25)
+                    for chunk in candidates
+                )
+                workers = _process_worker_count(len(batches))
+                if extract_bin_hashes is None:
+                    workers = 1
+                if workers >= 2 and estimated_bytes >= PROCESS_MIN_BYTES:
+                    from .pyRitoFile import bin_hash_extract as worker_module
 
-                        while pending:
-                            done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                            for future in done:
-                                extracted = future.result()
-                                for filename, entries in extracted.items():
+                    def merge_records(index, records):
+                        batch = batches[index]
+                        for chunk, record in zip(batch, records):
+                            if record[0] == 'done':
+                                _, tables, unknown, size = record
+                                for filename, entries in tables.items():
                                     hashtables[filename].update(entries)
-                                try:
-                                    pending.add(pool.submit(process_batch, next(batch_iterator)))
-                                except StopIteration:
-                                    pass
+                                nonlocal_stats['unknown'] += unknown
+                                nonlocal_stats['assets'] += 1
+                                nonlocal_stats['bin'] += 1
+                                nonlocal_stats['bytes'] += size
+                            elif record[0] == 'skip':
+                                nonlocal_stats['unknown'] += record[1]
+                            else:
+                                merge_batch(process_batch([chunk]))
+
+                    nonlocal_stats = {'unknown': 0, 'assets': 0, 'bin': 0, 'bytes': 0}
+                    _run_ordered_in_processes(
+                        workers, len(batches),
+                        lambda pool, index: pool.submit(
+                            worker_module.scan_wad_chunk_batch,
+                            path, batches[index], bin_hashes, start_game_path,
+                        ),
+                        merge_records,
+                        lambda index: [('defer',)] * len(batches[index]),
+                    )
+                    wad_unknown_count += nonlocal_stats['unknown']
+                    wad_asset_count += nonlocal_stats['assets']
+                    wad_bin_count += nonlocal_stats['bin']
+                    wad_decompressed_bytes += nonlocal_stats['bytes']
+                else:
+                    # Pure-Python parsing: threads would only fight over the
+                    # GIL, so run the batches one after another.
+                    for batch in batches:
+                        merge_batch(process_batch(batch))
             finally:
                 for stream in opened_streams:
                     try:
@@ -660,11 +1050,11 @@ class ExtractedHashes:
             CustomHashes.read_wad_hashes()
         for wad_path in wad_paths:
             wad_count += 1
-            wad_started = perf_counter()
             extract_wad(wad_path)
-            wad_elapsed += perf_counter() - wad_started
 
-        direct_started = perf_counter()
+        def merge_direct_batch(extracted):
+            for filename, entries in extracted.items():
+                hashtables[filename].update(entries)
 
         def process_direct_batch(batch):
             target = new_tables()
@@ -678,58 +1068,61 @@ class ExtractedHashes:
                     extract_skl(file_path, target=target)
             return target
 
-        if len(direct_assets) <= 8:
-            extracted = process_direct_batch(direct_assets)
-            for filename, entries in extracted.items():
-                hashtables[filename].update(entries)
-        elif direct_assets:
-            batch_size = 8
-            batch_count = (len(direct_assets) + batch_size - 1) // batch_size
-            workers = _extract_worker_count(batch_count)
-            batch_iterator = (
-                direct_assets[index:index + batch_size]
-                for index in range(0, len(direct_assets), batch_size)
+        def merge_direct_records(batch, records):
+            for file_path, record in zip(batch, records):
+                if record[0] == 'done':
+                    for filename, entries in record[1].items():
+                        hashtables[filename].update(entries)
+                else:
+                    merge_direct_batch(process_direct_batch([file_path]))
+
+        direct_batches = [
+            direct_assets[start:start + 8]
+            for start in range(0, len(direct_assets), 8)
+        ]
+        direct_workers = _process_worker_count(len(direct_batches))
+        if extract_bin_hashes is None:
+            direct_workers = 1
+        try:
+            direct_bytes = sum(
+                os.path.getsize(p) for p in direct_assets if p.lower().endswith('.bin')
+            ) if direct_workers >= 2 else 0
+        except OSError:
+            direct_bytes = 0
+        if direct_workers >= 2 and direct_bytes >= PROCESS_MIN_BYTES:
+            from .pyRitoFile import bin_hash_extract as worker_module
+
+            _run_ordered_in_processes(
+                direct_workers, len(direct_batches),
+                lambda pool, index: pool.submit(
+                    worker_module.scan_bin_file_batch,
+                    direct_batches[index], bin_hashes, start_game_path,
+                ),
+                lambda index, records: merge_direct_records(direct_batches[index], records),
+                lambda index: [('defer',)] * len(direct_batches[index]),
             )
-            pending = set()
-            max_pending = workers
-
-            with ThreadPoolExecutor(
-                max_workers=workers,
-                thread_name_prefix='hash-files'
-            ) as pool:
-                for _ in range(min(max_pending, batch_count)):
-                    try:
-                        pending.add(pool.submit(process_direct_batch, next(batch_iterator)))
-                    except StopIteration:
-                        break
-
-                while pending:
-                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                    for future in done:
-                        extracted = future.result()
-                        for filename, entries in extracted.items():
-                            hashtables[filename].update(entries)
-                        try:
-                            pending.add(pool.submit(process_direct_batch, next(batch_iterator)))
-                        except StopIteration:
-                            pass
-        direct_elapsed = perf_counter() - direct_started
-
+        else:
+            # Pure-Python parsing: run sequentially (threads only add GIL contention).
+            for batch in direct_batches:
+                merge_direct_batch(process_direct_batch(batch))
         # Persist only newly discovered mappings. Keep older unique extracted
         # mappings, but do not duplicate anything already supplied by CDTB/custom.
-        persistence_started = perf_counter()
         for filename, hashtable in hashtables.items():
             local_file = ExtractedHashes.local_file(filename)
             existing_extracted = CustomHashes._read_table(local_file, filename)
             hashtable.update(existing_extracted)
 
-            cdtb_table = CustomHashes._read_table(
-                CDTBHashes.local_file(filename), filename
+            # Only the keys that this scan found matter here, so avoid loading
+            # the (very large) CDTB tables into dictionaries just to test them.
+            wanted_hashes = set(hashtable)
+            blocked_hashes = (
+                CustomHashes._read_keys(
+                    CDTBHashes.local_file(filename), filename, wanted_hashes
+                )
+                | CustomHashes._read_keys(
+                    CustomHashes.local_file(filename), filename, wanted_hashes
+                )
             )
-            custom_table = CustomHashes._read_table(
-                CustomHashes.local_file(filename), filename
-            )
-            blocked_hashes = set(cdtb_table) | set(custom_table)
             hashtable = {
                 key: value for key, value in hashtable.items()
                 if key and value and key not in blocked_hashes
@@ -748,15 +1141,15 @@ class ExtractedHashes:
 
             Storage._loaded_signatures.pop(filename, None)
 
-        persistence_elapsed = perf_counter() - persistence_started
-        total_elapsed = perf_counter() - extract_started
         print(
             f'hash_helper: Finish: Extract: {len(file_paths)} input(s), '
             f'{wad_count} WAD(s), {wad_candidate_count} candidate WAD chunks, '
+            f'{wad_duplicate_count} duplicate payloads skipped, '
             f'{len(direct_assets)} direct assets, '
             f'{raw_scan_fallback_count} BIN recovery scans; '
-            f'WAD {wad_elapsed:.2f}s, direct {direct_elapsed:.2f}s, '
-            f'save {persistence_elapsed:.2f}s, total {total_elapsed:.2f}s.'
+            f'{wad_asset_count} assets: {wad_bin_count} BIN, {wad_skn_count} SKN, '
+            f'{wad_skl_count} SKL, {wad_unknown_count} unknown candidates, '
+            f'{wad_decompressed_bytes / (1024 * 1024):.1f} MiB.'
         )
 
 class CustomHashes:
@@ -790,6 +1183,26 @@ class CustomHashes:
         return table
 
     @staticmethod
+    def _read_keys(path, filename, wanted):
+        """Return the subset of `wanted` that _read_table(path) would contain.
+
+        Same row validity rules as _read_table, but without building a
+        dictionary of every row (CDTB tables hold millions of them).
+        """
+        found = set()
+        if not wanted or not os.path.isfile(path):
+            return found
+        sep = get_hash_separator(filename)
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                key = line[:sep]
+                if key in wanted:
+                    line = line.rstrip('\r\n')
+                    if len(line) > sep and key and line[sep + 1:]:
+                        found.add(key)
+        return found
+
+    @staticmethod
     def _write_table(path, table):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if not table:
@@ -798,10 +1211,10 @@ class CustomHashes:
             return
         temporary_file = path + '.tmp'
         with open(temporary_file, 'w', encoding='utf-8', newline='\n') as output:
-            output.writelines(
-                f'{key} {value}\n'
-                for key, value in sorted(table.items(), key=lambda item: item[1])
-            )
+            output.writelines(map(
+                '%s %s\n'.__mod__,
+                sorted(table.items(), key=itemgetter(1)),
+            ))
         os.replace(temporary_file, path)
 
     @staticmethod
@@ -1012,14 +1425,26 @@ class CustomHashes:
 
 
 def init():
-    # load setting first
-    def resolve_path(value):
-        return value if os.path.isabs(value) else os.path.abspath(os.path.join(ROOT_DIR, value))
-    CDTBHashes.local_dir = resolve_path(setting.get('CDTBHashes.local_dir', CDTBHashes.local_dir))
-    CDTBHashes.etag_path = lepath.join(CDTBHashes.local_dir, 'etag.json')
-    ExtractedHashes.local_dir = resolve_path(setting.get('ExtractedHashes.local_dir', ExtractedHashes.local_dir))
-    CustomHashes.local_dir = resolve_path(setting.get('CustomHashes.local_dir', CustomHashes.local_dir))
-    # ensure folder
-    os.makedirs(CDTBHashes.local_dir, exist_ok=True)
-    os.makedirs(ExtractedHashes.local_dir, exist_ok=True)
-    os.makedirs(CustomHashes.local_dir, exist_ok=True)
+    # Startup sync and the first GUI page can request initialization together.
+    # Keep path resolution and directory creation as one small, idempotent step.
+    with _HASH_INIT_LOCK:
+        def resolve_path(value):
+            return value if os.path.isabs(value) else os.path.abspath(os.path.join(ROOT_DIR, value))
+
+        CDTBHashes.local_dir = resolve_path(
+            setting.get('CDTBHashes.local_dir', CDTBHashes.local_dir)
+        )
+        CDTBHashes.etag_path = lepath.join(CDTBHashes.local_dir, 'etag.json')
+        CDTBHashes.sync_marker_path = lepath.join(
+            CDTBHashes.local_dir, '.sync-complete'
+        )
+        ExtractedHashes.local_dir = resolve_path(
+            setting.get('ExtractedHashes.local_dir', ExtractedHashes.local_dir)
+        )
+        CustomHashes.local_dir = resolve_path(
+            setting.get('CustomHashes.local_dir', CustomHashes.local_dir)
+        )
+
+        os.makedirs(CDTBHashes.local_dir, exist_ok=True)
+        os.makedirs(ExtractedHashes.local_dir, exist_ok=True)
+        os.makedirs(CustomHashes.local_dir, exist_ok=True)

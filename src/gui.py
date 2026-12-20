@@ -31,38 +31,15 @@ def relaunch_with_bundled_runtime():
     return True
 
 
-def prepare_hash_sync():
-    """Resolve hash paths. Runs once the splash is on screen (imports pyRitoFile)."""
-    from LtMAO import setting, hash_helper
-
-    # setting.init() is cheap and idempotent; qtGUI already needs it earlier.
-    setting.init()
-    hash_helper.init()
-
-
-def warm_requests_in_background():
-    """Import requests (~0.5 s on Windows) in a thread, overlapping Qt startup,
-    so the hash sync can reach the network as soon as the window is visible."""
-    import threading
-
-    def warm():
-        try:
-            import requests  # noqa: F401
-        except Exception:
-            pass
-
-    threading.Thread(target=warm, name='warm_requests', daemon=True).start()
-
-
 def start_hash_sync():
     """Start CDTB hash downloads in the background (after the window is shown)."""
     import threading
     import traceback
 
-    from LtMAO import hash_helper
-
     def sync_hashes():
         try:
+            from LtMAO import hash_helper
+            hash_helper.init()
             hash_helper.CDTBHashes.sync_all()
         except Exception:
             log_file = os.path.join(ROOT_DIR, 'pref', 'hash_sync_error.log')
@@ -113,17 +90,14 @@ if __name__ == '__main__':
         if relaunch_with_bundled_runtime():
             raise SystemExit(0)
 
-        # Show the splash first. Hash-path setup (imports pyRitoFile, ~100 ms)
-        # runs right after the splash is painted, and the network sync starts
-        # only after the main window is visible so it never competes with
-        # imports or widget construction for the GIL.
+        # Load settings before the Qt window reads its geometry and page.
+        # Hash-path setup and network synchronization run in the background
+        # after the main window appears.
         from LtMAO import setting
         setting.init()  # cheap (JSON); the theme and window geometry need it
 
-        warm_requests_in_background()
-
         from LtMAO import qtGUI
-        qtGUI.show(on_splash=prepare_hash_sync, on_shown=start_hash_sync)
+        qtGUI.show(on_shown=start_hash_sync)
     except SystemExit:
         raise
     except Exception as error:

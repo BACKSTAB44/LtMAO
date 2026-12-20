@@ -539,11 +539,14 @@ def dir2bnk(input_dir, output_file, is_bnk):
     }.values()
 
     if is_bnk:
-        # Read the original BNK first so its BKHD is preserved
-        audio = pyRitoFile.bnk.BNK()
+        # Restore the original BKHD chunk saved by bnk2dir when available.
+        bkhd_file = lepath.join(input_dir, '.bkhd')
+        bkhd_chunk = None
+        if os.path.isfile(bkhd_file):
+            with open(bkhd_file, 'rb') as f:
+                bkhd_chunk = f.read()
 
-        if self.audio_path and os.path.exists(self.audio_path):
-            audio.read(self.audio_path)
+        audio = pyRitoFile.bnk.BNK()
 
         # Rebuild only the WEM list
         audio.didx = pyRitoFile.bnk.BNKSectionData()
@@ -566,6 +569,8 @@ def dir2bnk(input_dir, output_file, is_bnk):
                 audio.didx.wems.append(wem)
 
         audio.write(output_file, wem_datas)
+        if bkhd_chunk is not None:
+            BankHelper.set_bkhd_chunk(output_file, bkhd_chunk)
     else:
         # Restore WPK metadata when this folder came from wpk2dir. New or
         # manually assembled folders fall back to the normal WPK defaults.

@@ -7,7 +7,6 @@ from PySide6.QtCore import (
     Slot,
 )
 from PySide6.QtGui import (
-    QPainter,
     QFont,
     QPixmap,
     QImage,
@@ -38,46 +37,11 @@ from PySide6.QtWidgets import (
 from . import helper, log
 
 # The control module imports every tool page's widget classes. Load it only
-# after QApplication exists and the splash has been painted.
+# after QApplication exists and main-window construction has started.
 from .. import setting
 import os.path
 
 qtwidgets = helper.Keeper()
-
-
-class FastSplash(QWidget):
-    """Minimal stand-in for QSplashScreen.
-
-    The first QSplashScreen.show() call blocks for a constant ~1.0 s (measured
-    on Windows and Linux with a bare PySide6 script, independent of fonts and
-    of any LtMAO code), while a plain top-level QWidget with the same window
-    flags shows in a few milliseconds. This keeps QSplashScreen's behaviour:
-    a frameless always-on-top window sized to its pixmap and centred on screen.
-    """
-
-    def __init__(self):
-        super().__init__(
-            None,
-            Qt.WindowType.SplashScreen
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint,
-        )
-        self._pixmap = QPixmap()
-
-    def setPixmap(self, pixmap):
-        self._pixmap = pixmap
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, pixmap.hasAlpha())
-        self.setFixedSize(pixmap.deviceIndependentSize().toSize())
-
-    def showEvent(self, event):
-        screen = self.screen()
-        if screen is not None:
-            self.move(screen.availableGeometry().center() - self.rect().center())
-        super().showEvent(event)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.drawPixmap(0, 0, self._pixmap)
 
 
 class ChangelogBridge(QObject):
@@ -109,14 +73,27 @@ class VersionBridge(QObject):
         if label is not None:
             label.setText(title)
 
-# main
-def show(on_splash=None, on_shown=None):
-    """Build and run the GUI.
 
-    on_splash runs once the splash is painted (before the heavy imports);
-    on_shown runs after the main window is visible.
-    """
-    build_app(on_splash, on_shown)
+class HashUpdateBridge(QObject):
+    finished = Signal()
+
+    def __init__(self, button):
+        super().__init__(button)
+        self.button = button
+        self.finished.connect(
+            self.enable_button,
+            Qt.ConnectionType.QueuedConnection,
+        )
+
+    @Slot()
+    def enable_button(self):
+        # The sync runs on a worker; re-enable the button on the GUI thread.
+        self.button.setEnabled(True)
+
+# main
+def show(on_shown=None):
+    """Build and run the GUI, invoking on_shown after the main window appears."""
+    build_app(on_shown)
 
 # utils
 def read_background_rgba(path):
@@ -192,8 +169,7 @@ def init_theme():
     theme_dir = './res/themes/raora'
     app_icon = f'{theme_dir}/appicon.ico'
     theme_paths = {
-        # One multi-purpose icon is used for both the splash and Windows icons.
-        'splash': app_icon,
+        # Shared by the main window, taskbar, tray icon, and launch shortcut.
         'background': f'{theme_dir}/background.webp',
         'titlebaricon': f'{theme_dir}/titlebaricon.png',
         'appicon': app_icon
@@ -356,25 +332,37 @@ def init_theme():
     """
     return theme_paths
 
-def check_version():
-    import requests
-
-    title = 'LtMAO-ritobin-update'
+def read_local_version():
     try:
         with open('./version', 'r', encoding='utf-8') as f:
-            version = f.read().strip()
-        title = f'LtMAO-ritobin-update V{version}'
+            return f.read().strip()
+    except OSError as error:
+        print(f'qtGUI: check_version: Could not read local version: {error}')
+        return ''
 
+
+def check_version():
+    version = qtwidgets.local_version
+    if not version:
+        print('qtGUI: check_version: Local version is unavailable.')
+        return
+
+    import requests
+
+    try:
         remote_file = 'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/ritobin-update/version'
         response = requests.get(remote_file, timeout=(3, 8))
         response.raise_for_status()
         remote_version = response.text.strip()
         if version != remote_version:
-            title += f' - New version found: {remote_version}, redownload LtMAO to update.'
+            title = (
+                f'LtMAO-ritobin-update V{version} - New version found: '
+                f'{remote_version}, redownload LtMAO to update.'
+            )
+            qtwidgets.version_bridge.title_ready.emit(title)
     except Exception as error:
         print(f'qtGUI: check_version: Error: {error}')
 
-    qtwidgets.version_bridge.title_ready.emit(title)
     print('qtGUI: Finish: Check version.')
 def sync_changelog():
     import requests
@@ -407,7 +395,7 @@ def sync_changelog():
     print('qtGUI: Finish: Sync changelog.')
 
 # events
-def before_splash():
+def prepare_theme():
     set_font()
     qtwidgets.theme_paths = init_theme()
     
@@ -416,7 +404,7 @@ def before_main_window():
     global control
 
     # importlib avoids a package-level name lookup before the submodule exists.
-    # This keeps the heavy widget imports deferred until after splash paint.
+    # Defer tool-page imports until Qt has entered the event loop.
     from importlib import import_module
     control = import_module('.control', __package__)
     control.qtwidgets = qtwidgets
@@ -438,9 +426,17 @@ def after_window_shown():
 
     # Run the standard startup checks once the main window is visible.
     helper.SafeThread.start('check_version', check_version)
-    helper.SafeThread.start('sync_changelog', sync_changelog)
 
     def create_launch_shortcut():
+        # Most installations already have the launcher shortcut. Avoid importing
+        # win32com and the wider Windows helper module on every normal launch.
+        root_dir = os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
+        launch_file = os.path.join(root_dir, 'LtMAO.lnk')
+        if os.path.exists(launch_file):
+            return
+
         from .. import winLT
         try:
             winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
@@ -455,33 +451,24 @@ def after_window_shown():
 
 
 # builds
-def build_app(on_splash=None, on_shown=None):
-    # Create the lightweight Qt shell first; do not import tool controls yet.
+def build_app(on_shown=None):
+    # Create the Qt application and schedule imports/layout work after the
+    # event loop starts. No splash window or splash image is created.
     qtwidgets.app = app = QApplication([])
     qtwidgets.changelog_text = ''
     qtwidgets.changelog_bridge = ChangelogBridge()
     qtwidgets.version_bridge = VersionBridge()
     setup_application_style(app)
-    before_splash()
-
-    qtwidgets.splash = splash = FastSplash()
-    build_splash_screen(splash)
-    splash.show()
-    splash.activateWindow()
-    # Force the splash paint before the queued main-window construction starts.
-    splash.repaint()
+    prepare_theme()
 
     def create_main_window():
         try:
-            if on_splash is not None:
-                on_splash()
             before_main_window()
 
             qtwidgets.main_window = window = QMainWindow()
             build_main_window(window)
             after_main_window()
 
-            splash.close()
             window.show()
             window.activateWindow()
             after_window_shown()
@@ -498,34 +485,23 @@ def build_app(on_splash=None, on_shown=None):
             except OSError:
                 pass
 
-            qtwidgets.splash_label.setText(
-                'LtMAO failed to start. See pref/startup_error.log.'
-            )
             QMessageBox.critical(
-                splash,
+                getattr(qtwidgets, 'main_window', None),
                 'LtMAO startup error',
                 f'{error}\n\nFull details: pref/startup_error.log',
             )
             app.quit()
 
-    # app.exec() begins processing events before this callback performs the
-    # heavier control import and constructs the main window.
+    # Let Qt enter its event loop before importing the controls and building
+    # the window, preserving deferred-construction behavior.
     QTimer.singleShot(0, create_main_window)
     app.exec()
 
-def build_splash_screen(splash: FastSplash):
-    pixmap = QPixmap(qtwidgets.theme_paths['splash']).scaled(400, 400, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-    splash.setPixmap(pixmap)
-    layout = QVBoxLayout()
-    label = QLabel()
-    qtwidgets.splash_label = label
-    label.setStyleSheet('background-color: rgba(0, 0, 0, 127); color: rgba(255, 255, 255, 255);')
-    layout.addWidget(label, stretch=1, alignment=Qt.AlignmentFlag.AlignBottom)
-    splash.setLayout(layout)
-    log.link_splash(label)
-    print('qtGUI: Finish: Build splash screen.')
-
 def build_main_window(window: QMainWindow):
+    # Read the local version before constructing the title bar, so the first
+    # visible frame already includes it. The online check runs independently.
+    qtwidgets.local_version = read_local_version()
+
     geometry = setting.get('qtGUI.geometry', [0, 0, 1280, 720])
     window.setGeometry(*geometry)
     window.setWindowIcon(QIcon(qtwidgets.theme_paths['appicon']))
@@ -534,7 +510,7 @@ def build_main_window(window: QMainWindow):
     window.setContentsMargins(0, 0, 0, 0)
     window.setStyleSheet(qtwidgets.window_stylesheet)
     # Decode and attach the current theme background before showing the
-    # window. The splash remains visible throughout this short operation.
+    # window, avoiding an empty background frame.
     background_pixmap = load_theme_pixmap(qtwidgets.theme_paths['background'])
     background_widget = QLabel()
     background_widget.setObjectName('backgroundWidget')
@@ -756,11 +732,53 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     layout.addWidget(icon_label, stretch=3)
 
     # icon
-    qtwidgets.title_label = title_label = QLabel('LtMAO-ritobin-update')
+    version = qtwidgets.local_version
+    title = f'LtMAO-ritobin-update V{version}' if version else 'LtMAO-ritobin-update'
+    qtwidgets.title_label = title_label = QLabel(title)
     title_label.setStyleSheet('background-color: rgba(0, 0, 0, 127)')
     layout.addWidget(title_label, stretch=100)
 
     # buttons
+    # update hashes
+    update_hashes_button = QToolButton()
+    update_hashes_button.setText('🟡 Update Hashes')
+    update_hashes_button.setToolTip(
+        'Check CommunityDragon Data for hash updates and download changed tables.'
+    )
+    update_hashes_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    layout.addWidget(update_hashes_button, stretch=5)
+    qtwidgets.update_hashes_button = update_hashes_button
+    qtwidgets.hash_update_bridge = HashUpdateBridge(update_hashes_button)
+
+    def update_hashes_cmd(event=False):
+        update_hashes_button.setEnabled(False)
+
+        def check_and_sync():
+            from .. import hash_helper
+            # Startup path resolution also runs in a worker; repeat the
+            # idempotent setup here so a very fast manual click cannot race it.
+            hash_helper.init()
+            hash_helper.CDTBHashes.sync_all(
+                force=True,
+                report_up_to_date=True,
+            )
+
+        try:
+            started = helper.SafeThread.start(
+                'hash_helper_update_button',
+                check_and_sync,
+                on_finished=qtwidgets.hash_update_bridge.finished.emit,
+            )
+        except Exception:
+            update_hashes_button.setEnabled(True)
+            raise
+
+        if not started:
+            # Another worker already owns the slot; leave the control usable.
+            update_hashes_button.setEnabled(True)
+
+    update_hashes_button.clicked.connect(update_hashes_cmd)
+
     # tray
     qtwidgets.tray_icon = tray_icon = QSystemTrayIcon()
     tray_icon.setIcon(QIcon(qtwidgets.theme_paths['appicon']))
@@ -811,6 +829,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # Fill the complete title bar so hover hitboxes reach the window's top edge.
     for titlebar_button in (
+        update_hashes_button,
         tray_button,
         min_button,
         nor_button,

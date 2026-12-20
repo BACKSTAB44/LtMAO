@@ -2,33 +2,54 @@ class Keeper:
     def __init__(self):
         pass
 
-from threading import Thread
+from threading import Lock, Thread
 
 class SafeThread:
     cached = {}
-    
+    _lock = Lock()
+
     @staticmethod
     def check_safe(thread):
-        if thread == None:
-            return True
-        return False
-    
+        return thread is None
+
     @staticmethod
-    def start(thread_name, target):
-        if thread_name not in SafeThread.cached:
-            SafeThread.cached[thread_name] = None
-        if SafeThread.check_safe(SafeThread.cached[thread_name]):
+    def start(thread_name, target, on_finished=None):
+        # Check and reserve the thread name atomically so two UI actions cannot
+        # start duplicate workers between the check and the assignment.
+        with SafeThread._lock:
+            if not SafeThread.check_safe(SafeThread.cached.get(thread_name)):
+                print(
+                    f'{thread_name}: Error: Thread is already running, wait for it to end.'
+                )
+                return False
+
             def cmd():
                 try:
                     target()
                 except:
                     import traceback
                     print(traceback.format_exc())
+                finally:
+                    # Release the slot before notifying the UI that work ended.
+                    with SafeThread._lock:
+                        if SafeThread.cached.get(thread_name) is worker:
+                            SafeThread.cached[thread_name] = None
+
+                    if on_finished is not None:
+                        try:
+                            on_finished()
+                        except:
+                            import traceback
+                            print(traceback.format_exc())
+
+            worker = Thread(target=cmd, daemon=True)
+            SafeThread.cached[thread_name] = worker
+            try:
+                worker.start()
+            except Exception:
                 SafeThread.cached[thread_name] = None
-            SafeThread.cached[thread_name] = Thread(target=cmd, daemon=True)
-            SafeThread.cached[thread_name].start()
-        else:
-            print(f'{thread_name}: Error: Thread is already running, wait for it to end.')
+                raise
+            return True
 
 
 def link_dnd_cmd(widget, dnd_cmd):

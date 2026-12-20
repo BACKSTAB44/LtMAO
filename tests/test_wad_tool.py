@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from LtMAO import wad_tool  # noqa: E402
-from LtMAO.pyRitoFile.wad import WAD, WADHasher, WADExtensioner  # noqa: E402
+from LtMAO.pyRitoFile.wad import WAD, WADHasher, WADExtensioner, WADChunk  # noqa: E402
 
 
 def quiet(function, *args, **kwargs):
@@ -229,6 +229,34 @@ class WadReaderFastPathTests(unittest.TestCase):
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(WADExtensioner.get_extension(path), expected)
+
+
+    def test_un_hash_uses_lcu_priority_and_leaves_unknown_hashes(self):
+        game_hash = "0000000000000001"
+        lcu_hash = "0000000000000002"
+        unknown_hash = "0000000000000003"
+        wad = WAD(chunks=[
+            WADChunk(hash=game_hash),
+            WADChunk(hash=lcu_hash),
+            WADChunk(hash=unknown_hash),
+        ])
+
+        wad.un_hash({
+            "hashes.game.txt": {
+                game_hash: "assets/game/override.bin",
+                lcu_hash: "assets/game/fallback.bin",
+            },
+            "hashes.lcu.txt": {
+                lcu_hash: "data/menu/localization.json",
+            },
+        })
+
+        self.assertEqual(wad.chunks[0].hash, "assets/game/override.bin")
+        self.assertEqual(wad.chunks[0].extension, "bin")
+        self.assertEqual(wad.chunks[1].hash, "data/menu/localization.json")
+        self.assertEqual(wad.chunks[1].extension, "json")
+        self.assertEqual(wad.chunks[2].hash, unknown_hash)
+        self.assertIsNone(wad.chunks[2].extension)
 
 
 if __name__ == "__main__":

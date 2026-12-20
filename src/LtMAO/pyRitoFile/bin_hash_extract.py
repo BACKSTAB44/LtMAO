@@ -437,9 +437,10 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
         field_count = _u16(data, body_start + 4, body_end)
 
         def scan_fields(wide_hashes):
-            # Keep the mapping state local to each attempt. If narrow Hash
-            # widths do not fit, the object is rescanned with resolved offsets.
+            # Keep mapping state and discovered paths local to each attempt.
+            # A failed narrow scan must not leak paths found at misaligned bytes.
             mapping = None
+            entry_game_paths = {}
             if entry_type == vfx_type:
                 mapping = {
                     'field_hash': particle_path_hash,
@@ -463,21 +464,21 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
                     wide_hashes=wide_hashes,
                     prefixes=prefixes,
                     max_prefix_length=max_prefix_length,
-                    game_paths=game_paths,
+                    game_paths=entry_game_paths,
                     start_game_path=start_game_path,
                     mapping=mapping,
                 )
 
             if field_position != body_end:
                 raise _LayoutError('BIN object size does not match its fields.')
-            return mapping
+            return mapping, entry_game_paths
 
         # Four-byte Hash values are the normal/cheapest case. Try that layout
         # first and invoke the recursive width resolver only when it fails.
         # The resolver also prefers four-byte values whenever that layout fits,
         # so a successful first pass is equivalent to resolving every object.
         try:
-            mapping = scan_fields(_EMPTY_HASH_OFFSETS)
+            mapping, entry_game_paths = scan_fields(_EMPTY_HASH_OFFSETS)
         except _LayoutError:
             if legacy:
                 raise
@@ -486,7 +487,8 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
             wide_hashes = {
                 record_start + offset for offset in relative_wide_hashes
             }
-            mapping = scan_fields(wide_hashes)
+            mapping, entry_game_paths = scan_fields(wide_hashes)
+        game_paths.update(entry_game_paths)
 
         if mapping is not None:
             if not mapping['found']:

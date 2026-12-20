@@ -69,7 +69,7 @@ class FileInspectorTests(unittest.TestCase):
 
     def test_blnd_inspection_uses_decoder_and_writes_json(self):
         parsed = {
-            "file": r"C:\\Users\\Win 10\\Desktop\\BLND-DECODER SCRIPT\\rengarSkin02.blnd",
+            "file": r"C:\Users\Win 10\Desktop\BLND-DECODER SCRIPT\rengarSkin02.blnd",
             "format_evidence": {"legacy_corpus": "decoder research metadata"},
             "header": {"clip_count": 48},
             "clips": [{"name": "Idle"}],

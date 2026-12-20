@@ -54,9 +54,15 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
         marker = {
             "synced_at": time.time(),
             "etag_sha256": hashlib.sha256(etag_bytes).hexdigest(),
+            "txt_files": CDTBHashes.local_txt_signatures(),
         }
         Path(CDTBHashes.sync_marker_path).write_text(
             json.dumps(marker), encoding="ascii"
+        )
+
+    def assert_sync_called(self, sync_hashes):
+        sync_hashes.assert_called_once_with(
+            *ALL_HASHES, changed_files=[]
         )
 
     def test_recent_successful_sync_skips_network_requests(self):
@@ -78,9 +84,7 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
             CDTBHashes, "sync_hashes", return_value=True
         ) as sync_hashes:
             self.assertTrue(CDTBHashes.sync_all())
-            sync_hashes.assert_called_once_with(
-                *ALL_HASHES, changed_files=[]
-            )
+            self.assert_sync_called(sync_hashes)
 
         self.assertEqual(CDTBHashes.ETAG, etags)
 
@@ -92,9 +96,7 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
             CDTBHashes, "sync_hashes", return_value=True
         ) as sync_hashes:
             self.assertTrue(CDTBHashes.sync_all())
-            sync_hashes.assert_called_once_with(
-                *ALL_HASHES, changed_files=[]
-            )
+            self.assert_sync_called(sync_hashes)
 
         self.assertTrue(os.path.isfile(CDTBHashes.etag_path))
 
@@ -108,14 +110,47 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
             CDTBHashes, "sync_hashes", return_value=True
         ) as sync_hashes:
             self.assertTrue(CDTBHashes.sync_all())
-            sync_hashes.assert_called_once_with(
-                *ALL_HASHES, changed_files=[]
-            )
+            self.assert_sync_called(sync_hashes)
 
         self.assertIsInstance(
             json.loads(Path(CDTBHashes.etag_path).read_text(encoding="utf-8")),
             dict,
         )
+
+    def test_modified_local_hash_table_is_downloaded_again(self):
+        self.write_valid_cache()
+        changed_filename = "hashes.game.txt"
+        Path(CDTBHashes.local_file(changed_filename)).write_text(
+            "manually modified local content\n", encoding="utf-8"
+        )
+
+        etags_seen_by_sync = {}
+
+        def sync_hashes(*filenames, changed_files=None):
+            etags_seen_by_sync.update(CDTBHashes.ETAG)
+            return True
+
+        with patch.object(
+            CDTBHashes, "sync_hashes", side_effect=sync_hashes
+        ) as sync_mock:
+            self.assertTrue(CDTBHashes.sync_all())
+            self.assert_sync_called(sync_mock)
+
+        # Clearing this validator forces an unconditional 200 response instead
+        # of a 304 that would leave the manually edited local file untouched.
+        self.assertNotIn(changed_filename, etags_seen_by_sync)
+        self.assertIn("hashes.lcu.txt", etags_seen_by_sync)
+
+    def test_modifying_any_other_local_txt_file_invalidates_cache(self):
+        self.write_valid_cache()
+        extra_table = Path(CDTBHashes.local_dir) / "extra-cdtb-table.txt"
+        extra_table.write_text("local extra data\n", encoding="utf-8")
+
+        with patch.object(
+            CDTBHashes, "sync_hashes", return_value=True
+        ) as sync_hashes:
+            self.assertTrue(CDTBHashes.sync_all())
+            self.assert_sync_called(sync_hashes)
 
     def test_force_refresh_bypasses_recent_sync_cache(self):
         self.write_valid_cache()
@@ -124,9 +159,7 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
             CDTBHashes, "sync_hashes", return_value=True
         ) as sync_hashes:
             self.assertTrue(CDTBHashes.sync_all(force=True))
-            sync_hashes.assert_called_once_with(
-                *ALL_HASHES, changed_files=[]
-            )
+            self.assert_sync_called(sync_hashes)
 
         self.assertTrue(os.path.isfile(CDTBHashes.etag_path))
         self.assertTrue(os.path.isfile(CDTBHashes.sync_marker_path))
@@ -139,9 +172,7 @@ class CDTBHashSyncCacheTests(unittest.TestCase):
             CDTBHashes, "sync_hashes", return_value=True
         ) as sync_hashes:
             self.assertTrue(CDTBHashes.sync_all())
-            sync_hashes.assert_called_once_with(
-                *ALL_HASHES, changed_files=[]
-            )
+            self.assert_sync_called(sync_hashes)
 
 
 if __name__ == "__main__":

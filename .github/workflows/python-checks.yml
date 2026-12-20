@@ -69,7 +69,7 @@ jobs:
           win32com.client; print('Bundled pywin32: PASS')"
 
       - name: Smoke-test bundled FBX SDK binding
-        run: cpy\python.exe -c "import fbx; print('Bundled FBX binding: PASS')"
+        run: cpy\python.exe -c "import fbx; print('Bundled FBX binding PASS')"
 
       - name: Run the complete test suite with bundled Python
         run: cpy\python.exe -m unittest discover -s tests -p "test_*.py" -v

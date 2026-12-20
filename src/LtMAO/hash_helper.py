@@ -441,28 +441,23 @@ class CDTBHashes:
                 etag_file.write(etag_bytes)
             os.replace(temporary_etag, CDTBHashes.etag_path)
 
-            # If this is the first run with metadata-aware markers, persist a
-            # baseline even after a partial failure. Validators for the six
-            # tables were cleared above; successful requests have new ETags,
-            # failed ones remain without validators and will be retried
-            # unconditionally. A zero timestamp prevents a partial sync from
-            # activating the six-hour cache.
-            needs_initial_snapshot = not isinstance(marker_txt_files, list)
-            if sync_succeeded or needs_initial_snapshot:
-                marker_data = {
-                    'synced_at': time() if sync_succeeded else 0,
-                    'etag_sha256': hashlib.sha256(etag_bytes).hexdigest(),
-                    'txt_files': CDTBHashes.local_txt_signatures(),
-                }
-                marker_bytes = json.dumps(
-                    marker_data,
-                    separators=(',', ':'),
-                ).encode('ascii')
-                os.makedirs(os.path.dirname(CDTBHashes.sync_marker_path), exist_ok=True)
-                temporary_marker = CDTBHashes.sync_marker_path + '.tmp'
-                with open(temporary_marker, 'wb') as marker:
-                    marker.write(marker_bytes)
-                os.replace(temporary_marker, CDTBHashes.sync_marker_path)
+            # Persist the latest validators and local-file snapshot after every
+            # attempt. A failed or partial sync receives timestamp zero, which
+            # prevents an older successful marker from suppressing the retry.
+            marker_data = {
+                'synced_at': time() if sync_succeeded else 0,
+                'etag_sha256': hashlib.sha256(etag_bytes).hexdigest(),
+                'txt_files': CDTBHashes.local_txt_signatures(),
+            }
+            marker_bytes = json.dumps(
+                marker_data,
+                separators=(',', ':'),
+            ).encode('ascii')
+            os.makedirs(os.path.dirname(CDTBHashes.sync_marker_path), exist_ok=True)
+            temporary_marker = CDTBHashes.sync_marker_path + '.tmp'
+            with open(temporary_marker, 'wb') as marker:
+                marker.write(marker_bytes)
+            os.replace(temporary_marker, CDTBHashes.sync_marker_path)
 
             if report_up_to_date and sync_succeeded and not changed_files:
                 _startup_log('hash_helper: Hashes are already up to date.')

@@ -24,7 +24,4 @@ def test_flat_list_linked_bins_returns_transitive_dependencies_once():
         "b": ["root", "c"],
         "c": [],
     }
-    assert bumpath.flat_list_linked_bins("root", linked_bins) == ["a", "c", "b"] or (
-        set(bumpath.flat_list_linked_bins("root", linked_bins)) == {"a", "b", "c"}
-        and len(bumpath.flat_list_linked_bins("root", linked_bins)) == 3
-    )
+    assert bumpath.flat_list_linked_bins("root", linked_bins) == ["a", "b", "c"]

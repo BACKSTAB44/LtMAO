@@ -53,7 +53,7 @@ Nine paths differ from the base, including this handoff document:
 - `requests` is imported lazily inside sync workers, not during normal module import.
 - Downloads use streamed responses, a `(10, 60)` timeout, and context-managed responses.
 - Conditional GET sends saved ETags. A valid HTTP 304 leaves an unchanged local file untouched.
-- HTTP 200 downloads are written to `.download.tmp` and only replace the old table after a successful transfer.
+- HTTP 200 downloads are written to `.download.tmp` and only replace the old table after a successful transfer. The temporary download is compared byte-for-byte with an existing local table: identical bytes are discarded without replacing the file; different bytes replace it atomically and count as an actual update.
 - `sync_all(force=False)` uses a six-hour local cache only when all expected tables exist and the cache fingerprints still match.
 - `sync_all(force=True)` bypasses that six-hour cache but still uses valid ETags to avoid downloading unchanged tables.
 
@@ -75,7 +75,7 @@ Nine paths differ from the base, including this handoff document:
 #### Logging and timing
 
 - Removed `time.perf_counter()` and elapsed-duration output from hash syncing and extraction. `time.time()` remains only for checking the age of the six-hour cache.
-- A manual check reports `hash_helper: Hashes are already up to date.` when it succeeds without downloading any tables.
+- A manual check reports `hash_helper: Hashes are already up to date.` when the remote recheck finds no content difference, including an unconditional response whose bytes match the local table.
 - A changed table is reported through the normal sync/download messages.
 - Progress messages approximately every MiB remain during actual downloads; they are not elapsed-time profiling.
 
@@ -102,7 +102,7 @@ Nine paths differ from the base, including this handoff document:
 - Added **`🟡 Update Hashes`** immediately to the left of the existing **`🟣 Tray`** button.
 - Clicking it calls `CDTBHashes.sync_all(force=True, report_up_to_date=True)` on a `SafeThread`, so network checks and downloads do not block the GUI.
 - The button is disabled while the worker is running and re-enabled through a queued Qt signal on the GUI thread.
-- It checks the remote CommunityDragon data even when the six-hour startup cache is fresh. If nothing needs downloading, the console reports `Hashes are already up to date.`
+- It checks the remote CommunityDragon data even when the six-hour startup cache is fresh. If the recheck finds no content difference, the console reports `Hashes are already up to date.`
 
 #### Existing hash-helper page control
 
@@ -120,8 +120,9 @@ Nine paths differ from the base, including this handoff document:
 - Manual ETag rename invalidates the cache.
 - Missing ETag file invalidates the cache.
 - Invalid ETag JSON triggers a refresh instead of aborting.
-- Editing a known local table clears only that table's ETag so it is re-downloaded.
+- Editing a known local table clears only that table's ETag so it is rechecked unconditionally. Identical downloaded bytes are not counted as an update; different bytes replace the local file.
 - Adding/changing another local CDTB `.txt` invalidates the cached check.
+- Unconditional same-byte responses are treated as up to date; responses with different bytes are recorded as actual updates.
 - Forced refresh bypasses the recent marker.
 - A missing table forces refresh.
 

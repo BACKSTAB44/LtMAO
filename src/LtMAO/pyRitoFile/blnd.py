@@ -99,41 +99,6 @@ def elf32_lower(s: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Evidence summary embedded in every translation
-# ---------------------------------------------------------------------------
-
-FORMAT_EVIDENCE = {
-    'legacy_corpus': '788 BLND files, patch 4.21',
-    'modern_comparison': 'patch 8.19 BIN/PY',
-    'primary_direct_matches': ['Braum', 'Kalista', 'Yasuo'],
-    'clip_type_ids_confirmed': {
-        '1': 'AtomicClipData',
-        '2': 'SelectorClipData',
-        '3': 'SequencerClipData',
-        '4': 'ParallelClipData',
-        '6': 'ParametricClipData',
-        '7': 'ConditionBoolClipData',
-        '8': 'ConditionFloatClipData',
-    },
-    'event_type_ids_confirmed': {
-        '1': 'SoundEventData',
-        '2': 'ParticleEventData',
-        '3': 'SubmeshVisibilityEventData',
-        '4': 'FadeEventData',
-        '5': 'JointSnapEventData',
-        '6': 'EnableLookAtEventData',
-    },
-    'important_confirmations': [
-        'TimeBlend record +0x0C = TimeBlendData.mTime; Braum matches 1806/1806 keys and times.',
-        'Header +0x20 = transition-source group count; +0x40 points to the transition table.',
-        'Header +0x34 = mUseCascadeBlend; +0x38 = mCascadeBlendValue (VelKoz direct match).',
-        'ConditionFloatPair +0x08 = mHoldAnimationToHigher; all 13 non-zero legacy occurrences match SRU modern graphs.',
-        'Mask remap second column maps mask-weight slot -> skeleton joint index; six non-identity minion masks verify as full SKL permutations.',
-    ],
-}
-
-
-# ---------------------------------------------------------------------------
 # Events
 # ---------------------------------------------------------------------------
 
@@ -748,7 +713,6 @@ def parse_blnd(path):
 
     return {
         'file': str(path),
-        'format_evidence': FORMAT_EVIDENCE,
         'header': {
             'magic': MAGIC.decode(),
             'version': u32(b, 0x08),
@@ -1405,11 +1369,18 @@ def prepare_json_export(parsed, debug=False):
     """
     Prepare a JSON export without discarding parsed data.
 
-    All parsed values—including unknown numeric values, zeros, indices,
-    offsets, hashes, lookup tables, and runtime arrays—are retained. Only
-    explanatory *_comment fields are omitted in normal mode. The input is
-    updated in place for lower memory use and faster export.
+    Decoder research metadata is not part of an individual BLND asset and is
+    never exported. The file field is reduced to the asset basename. All
+    parsed values—including unknown numeric values, zeros, indices, offsets,
+    hashes, lookup tables, and runtime arrays—are retained. Only explanatory
+    *_comment fields are omitted in normal mode. The input is updated in place
+    for lower memory use and faster export.
     """
+    parsed.pop("format_evidence", None)
+    file_name = parsed.get("file")
+    if isinstance(file_name, str):
+        parsed["file"] = Path(file_name.replace("\\", "/")).name
+
     _nest_clip_related_data(parsed)
     parsed.setdefault("format", "r3d2blnd")
     parsed.setdefault("schema_version", 1)

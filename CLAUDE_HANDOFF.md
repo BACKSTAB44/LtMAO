@@ -6,7 +6,7 @@
 - Working branch: `hash-helper-optimization`
 - Production/base branch: `ritobin-update`
 - Base commit: `17a65ad9d3c4e821cfec4adb7707b70c6f1a6cce`
-- The feature branch is based directly on that production commit. Latest comparison before this handoff revision: 30 commits ahead, 0 behind.
+- The feature branch is based directly on that production commit. Check the live branch comparison for the current ahead/behind count; this document intentionally avoids a hard-coded count that becomes stale with each handoff edit.
 - `ritobin-update` has not been modified. Keep further work isolated on `hash-helper-optimization` unless explicitly asked otherwise.
 - Use the live feature-branch HEAD; do not rely on commit hashes from older handoff notes.
 

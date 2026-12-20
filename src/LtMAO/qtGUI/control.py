@@ -771,7 +771,8 @@ def build_wad_tool(widget: QWidget):
     helper.link_dnd_cmd(widget, dnd_cmd)
 
 def build_lemon3d(widget: QWidget):
-    from ..lemon3d import lemon_fbx, lemon_maya
+    from ..lemon3d import lemon_maya
+    from ..lemon3d.fbx_worker import fbx_to_skin, skin_to_fbx
     layout = QHBoxLayout()
     tab_widget = QTabWidget()
     tab_widget.setStyleSheet(qtwidgets.tab_stylesheet)
@@ -839,7 +840,7 @@ def build_lemon3d(widget: QWidget):
     layout2.addLayout(layout3)
     def to_fbx():
         def lemon_thrd():
-            lemon_fbx.skin_to_fbx(
+            skin_to_fbx(
                 skl_line.text(), 
                 skn_line.text(), 
                 anm_line.text(),
@@ -872,7 +873,7 @@ def build_lemon3d(widget: QWidget):
     layout2.addLayout(layout3)
     def to_skin():
         def lemon_thrd():
-            lemon_fbx.fbx_to_skin(
+            fbx_to_skin(
                 fbx_line.text(), 
                 lepath.ext(output_skn.text(), '.skn', '.skl'), 
                 output_skn.text(),

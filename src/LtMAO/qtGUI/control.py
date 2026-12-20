@@ -1089,7 +1089,7 @@ def build_texsmart(widget: QWidget):
     # Mipmap stripping, placed directly below "Make 2x, 4x DDS".
     from .. import mipmap_stripper
 
-    strip_label = QLabel('Strip MipMaps')
+    strip_label = QLabel('Strip Mipmaps')
     layout.addWidget(strip_label)
 
     strip_buttons = QHBoxLayout()
@@ -1100,7 +1100,7 @@ def build_texsmart(widget: QWidget):
 
         def strip_thread():
             report = mipmap_stripper.strip_paths(paths)
-            print(f"Ritoddstex: Strip all MipMaps: {mipmap_stripper.format_summary(report)}")
+            print(f"Ritoddstex: Strip all Mipmaps: {mipmap_stripper.format_summary(report)}")
 
         helper.SafeThread.start('mipmap_stripper', strip_thread)
 

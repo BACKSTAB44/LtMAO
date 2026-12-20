@@ -350,13 +350,13 @@ def check_version():
     import requests
 
     try:
-        remote_file = 'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/ritobin-update/version'
+        remote_file = 'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/nxt/version'
         response = requests.get(remote_file, timeout=(3, 8))
         response.raise_for_status()
         remote_version = response.text.strip()
         if version != remote_version:
             title = (
-                f'LtMAO-ritobin-update V{version} - New version found: '
+                f'LtMAO-nxt V{version} - New version found: '
                 f'{remote_version}, redownload LtMAO to update.'
             )
             qtwidgets.version_bridge.title_ready.emit(title)
@@ -370,7 +370,7 @@ def sync_changelog():
     local_file = './pref/changelog.txt'
     try:
         # read online
-        url=f'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=ritobin-update&per_page=100'
+        url=f'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&per_page=100'
         response = requests.get(url, timeout=(3, 10))
         response.raise_for_status()
         commits = response.json()
@@ -433,7 +433,7 @@ def after_window_shown():
         root_dir = os.path.dirname(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
-        launch_file = os.path.join(root_dir, 'LtMAO.lnk')
+        launch_file = os.path.join(root_dir, 'LtMAO-nxt.lnk')
         if os.path.exists(launch_file):
             return
 
@@ -487,7 +487,7 @@ def build_app(on_shown=None):
 
             QMessageBox.critical(
                 getattr(qtwidgets, 'main_window', None),
-                'LtMAO startup error',
+                'LtMAO-nxt startup error',
                 f'{error}\n\nFull details: pref/startup_error.log',
             )
             app.quit()
@@ -733,7 +733,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # icon
     version = qtwidgets.local_version
-    title = f'LtMAO-ritobin-update V{version}' if version else 'LtMAO-ritobin-update'
+    title = f'LtMAO-nxt V{version}' if version else 'LtMAO-nxt'
     qtwidgets.title_label = title_label = QLabel(title)
     title_label.setStyleSheet('background-color: rgba(0, 0, 0, 127)')
     layout.addWidget(title_label, stretch=100)

@@ -461,7 +461,7 @@ class Inspector:
             with open(wem_file, 'rb') as f:
                 wem_datas.append(f.read())
 
-        # Build the BNK normally
+        # Rebuild the selected bank format using its own writer.
         self.audio.write(output_file, wem_datas)
 
         # Restore the complete original BKHD chunk

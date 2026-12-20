@@ -93,9 +93,9 @@ class Context:
         },
         'dds': {
             'dds2tex': True,
+            'mipmapstrip': True,
             'dds2png': True,
             'dds2x4x': True,
-            'mipmapstrip': True,
         },
         'png': {
             'png2ddsmm': True,

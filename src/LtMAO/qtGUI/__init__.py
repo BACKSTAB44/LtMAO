@@ -109,6 +109,23 @@ class VersionBridge(QObject):
         if label is not None:
             label.setText(title)
 
+
+class HashUpdateBridge(QObject):
+    finished = Signal()
+
+    def __init__(self, button):
+        super().__init__(button)
+        self.button = button
+        self.finished.connect(
+            self.enable_button,
+            Qt.ConnectionType.QueuedConnection,
+        )
+
+    @Slot()
+    def enable_button(self):
+        # The sync runs on a worker; re-enable the button on the GUI thread.
+        self.button.setEnabled(True)
+
 # main
 def show(on_splash=None, on_shown=None):
     """Build and run the GUI.
@@ -779,6 +796,34 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     layout.addWidget(title_label, stretch=100)
 
     # buttons
+    # update hashes
+    update_hashes_button = QToolButton()
+    update_hashes_button.setText('🟡 Update Hashes')
+    update_hashes_button.setToolTip(
+        'Check CommunityDragon Data for hash updates and download changed tables.'
+    )
+    update_hashes_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    layout.addWidget(update_hashes_button, stretch=5)
+    qtwidgets.update_hashes_button = update_hashes_button
+    qtwidgets.hash_update_bridge = HashUpdateBridge(update_hashes_button)
+
+    def update_hashes_cmd(event=False):
+        update_hashes_button.setEnabled(False)
+
+        def check_and_sync():
+            try:
+                from .. import hash_helper
+                hash_helper.CDTBHashes.sync_all(
+                    force=True,
+                    report_up_to_date=True,
+                )
+            finally:
+                qtwidgets.hash_update_bridge.finished.emit()
+
+        helper.SafeThread.start('hash_helper_update_button', check_and_sync)
+
+    update_hashes_button.clicked.connect(update_hashes_cmd)
+
     # tray
     qtwidgets.tray_icon = tray_icon = QSystemTrayIcon()
     tray_icon.setIcon(QIcon(qtwidgets.theme_paths['appicon']))
@@ -829,6 +874,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # Fill the complete title bar so hover hitboxes reach the window's top edge.
     for titlebar_button in (
+        update_hashes_button,
         tray_button,
         min_button,
         nor_button,

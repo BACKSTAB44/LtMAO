@@ -331,6 +331,11 @@ def build_hash_helper(widget: QWidget):
     label.setMinimumHeight(40)
     layout3.addWidget(label, stretch=1)
     textedit = QPlainTextEdit()
+    textedit.setMinimumHeight(0)
+    textedit.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Ignored,
+    )
     layout3.addWidget(textedit, stretch=99) 
     layout2.addLayout(layout3, stretch=1)
     layout3 = QVBoxLayout()
@@ -350,6 +355,11 @@ def build_hash_helper(widget: QWidget):
     layout4.addStretch()
     layout3.addLayout(layout4, stretch=1)
     textedit2 = QPlainTextEdit()
+    textedit2.setMinimumHeight(0)
+    textedit2.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Ignored,
+    )
     textedit2.setReadOnly(True)
     layout3.addWidget(textedit2, stretch=99) 
     layout2.addLayout(layout3, stretch=1)
@@ -358,6 +368,8 @@ def build_hash_helper(widget: QWidget):
         textedit2.clear()
         textedit2.setPlainText('\n'.join([pyRitoFile.bin.BINHasher.raw_to_hex(text) if text != '' else '' for text in textedit.toPlainText().split('\n')]))
     textedit.textChanged.connect(input_text)
+    # Let the two hash-generation rows share the page height.
+    layout.addLayout(layout2, stretch=1)
     
     # generate wad hash
     layout2 = QHBoxLayout()
@@ -366,6 +378,11 @@ def build_hash_helper(widget: QWidget):
     label.setMinimumHeight(40)
     layout3.addWidget(label, stretch=1)
     textedit3 = QPlainTextEdit()
+    textedit3.setMinimumHeight(0)
+    textedit3.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Ignored,
+    )
     layout3.addWidget(textedit3, stretch=99) 
     layout2.addLayout(layout3, stretch=1)
     layout3 = QVBoxLayout()
@@ -385,6 +402,11 @@ def build_hash_helper(widget: QWidget):
     layout4.addStretch()
     layout3.addLayout(layout4, stretch=1)
     textedit4 = QPlainTextEdit()
+    textedit4.setMinimumHeight(0)
+    textedit4.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Ignored,
+    )
     textedit4.setReadOnly(True)
     layout3.addWidget(textedit4, stretch=99) 
     layout2.addLayout(layout3, stretch=1)
@@ -393,9 +415,8 @@ def build_hash_helper(widget: QWidget):
         textedit4.clear()
         textedit4.setPlainText('\n'.join([pyRitoFile.wad.WADHasher.raw_to_hex(text) if text != '' else '' for text in textedit3.toPlainText().split('\n')]))
     textedit3.textChanged.connect(input_text)
+    layout.addLayout(layout2, stretch=1)
 
-
-    layout.addStretch()
     widget.setLayout(layout)
 
     # drag and drop 

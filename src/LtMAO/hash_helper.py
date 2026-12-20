@@ -431,9 +431,16 @@ class CDTBHashes:
                 etag_file.write(etag_bytes)
             os.replace(temporary_etag, CDTBHashes.etag_path)
 
-            if sync_succeeded:
+            # If this is the first run with metadata-aware markers, persist a
+            # baseline even after a partial failure. Validators for the six
+            # tables were cleared above; successful requests have new ETags,
+            # failed ones remain without validators and will be retried
+            # unconditionally. A zero timestamp prevents a partial sync from
+            # activating the six-hour cache.
+            needs_initial_snapshot = not isinstance(marker_txt_files, list)
+            if sync_succeeded or needs_initial_snapshot:
                 marker_data = {
-                    'synced_at': time(),
+                    'synced_at': time() if sync_succeeded else 0,
                     'etag_sha256': hashlib.sha256(etag_bytes).hexdigest(),
                     'txt_files': CDTBHashes.local_txt_signatures(),
                 }

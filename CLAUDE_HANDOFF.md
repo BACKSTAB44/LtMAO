@@ -139,7 +139,7 @@ Do not reintroduce permanent elapsed-time instrumentation unless explicitly requ
 - `hash_helper.init()` now runs inside the background startup-sync worker instead of before the GUI is built. Page builders still call it as needed.
 - Removed the standalone `warm_requests_in_background` thread. Requests is still imported lazily by the worker that needs it (version check, hash sync, or changelog refresh).
 - The Changelog fetch is lazy: cached content is shown immediately on first open, and the latest version downloads in the background only if the user visits that page.
-- Shortcut setup now checks whether the root `LtMAO.lnk` already exists before importing `winLT`. The previous shortcut method only created a link when missing, so skipping that module import on normal launches preserves behavior.
+- Shortcut setup now checks for the root `LtMAO-nxt.lnk` before importing `winLT`. Legacy `LtMAO.lnk` shortcuts are migrated to the new name when shortcut creation/update runs, and new shortcuts display `LtMAO-nxt`.
 - Changed the unchanged-table log from `Sync hash (unchanged)` to `Sync hash`.
 - The splash used `res/themes/raora/appicon.ico`, but that same icon is still used by the main window, taskbar, tray and launch shortcut. Keep the image; only its splash use was removed.
 

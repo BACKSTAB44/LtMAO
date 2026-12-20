@@ -755,6 +755,9 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
         def check_and_sync():
             from .. import hash_helper
+            # Startup path resolution also runs in a worker; repeat the
+            # idempotent setup here so a very fast manual click cannot race it.
+            hash_helper.init()
             hash_helper.CDTBHashes.sync_all(
                 force=True,
                 report_up_to_date=True,

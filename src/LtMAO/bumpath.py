@@ -145,19 +145,26 @@ def _value_field(value):
 
 def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
                       custom_file_paths=None):
-    """Append (path, kind) tuples found anywhere inside a typed value tree."""
+    """Append (path, kind) tuples found inside a typed BIN value or field."""
     if depth >= MAX_VALUE_DEPTH:
         return
-    if value_type == BINType.STRING:
-        if _is_asset_string(value):
-            output.append((value, "string"))
-        return
-    if value_type in (BINType.FILE, BINType.HASH, BINType.LINK):
-        path = _resolve_hashed_path(
-            value, value_type, hashtables, custom_file_paths
-        )
-        if path and _is_asset_string(path):
-            output.append((path, "file" if value_type == BINType.FILE else "hash"))
+
+    # Scalar fields arrive wrapped as BINField at the entry/patch boundary,
+    # but list/map scalar members are already raw Python values.
+    if value_type in (BINType.STRING, BINType.FILE, BINType.HASH, BINType.LINK):
+        raw = value.data if _value_field(value) else value
+        if value_type == BINType.STRING:
+            if _is_asset_string(raw):
+                output.append((raw, "string"))
+        else:
+            path = _resolve_hashed_path(
+                raw, value_type, hashtables, custom_file_paths
+            )
+            if path and _is_asset_string(path):
+                output.append((
+                    path,
+                    "file" if value_type == BINType.FILE else "hash"
+                ))
         return
 
     if not _value_field(value):
@@ -170,9 +177,10 @@ def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
                 custom_file_paths
             )
     elif value_type in (BINType.POINTER, BINType.EMBED):
-        for field in value.data or ():
-            _walk_field_paths(
-                field, hashtables, output, next_depth, custom_file_paths
+        for nested_field in value.data or ():
+            _walk_typed_paths(
+                nested_field, nested_field.type, hashtables, output,
+                next_depth, custom_file_paths
             )
     elif value_type == BINType.MAP:
         for key, item in (value.data or {}).items():
@@ -193,9 +201,8 @@ def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
 
 def _walk_field_paths(field, hashtables, output, depth=0, custom_file_paths=None):
     _walk_typed_paths(
-        field.data, field.type, hashtables, output, depth, custom_file_paths
+        field, field.type, hashtables, output, depth, custom_file_paths
     )
-
 
 def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None):
     paths = []
@@ -583,19 +590,28 @@ class Bum:
                             file_hash_paths, depth=0):
         if depth >= MAX_VALUE_DEPTH:
             return value
-        if value_type == BINType.STRING:
-            return bum_path(value, prefix) if _is_asset_string(value) else value
-        if value_type in (BINType.FILE, BINType.HASH, BINType.LINK):
-            path = self._resolve_path(value, value_type, hashtables)
-            if not path or not _is_repathable_path(path):
+
+        if value_type in (BINType.STRING, BINType.FILE, BINType.HASH, BINType.LINK):
+            is_field = _value_field(value)
+            raw = value.data if is_field else value
+            if value_type == BINType.STRING:
+                updated = bum_path(raw, prefix) if _is_asset_string(raw) else raw
+            else:
+                path = self._resolve_path(raw, value_type, hashtables)
+                updated = raw
+                if path and _is_repathable_path(path):
+                    bumped = bum_path(path, prefix)
+                    if value_type == BINType.FILE or (
+                        value_type == BINType.HASH and len(str(raw)) == 16
+                    ):
+                        updated = WADHasher.raw_to_hex(bumped)
+                        file_hash_paths[updated] = bumped
+                    else:
+                        updated = BINHasher.raw_to_hex(bumped.lower())
+            if is_field:
+                value.data = updated
                 return value
-            bumped = bum_path(path, prefix)
-            if value_type == BINType.FILE or (value_type == BINType.HASH and len(str(value)) == 16):
-                new_hash = WADHasher.raw_to_hex(bumped)
-                file_hash_paths[new_hash] = bumped
-                return new_hash
-            new_hash = BINHasher.raw_to_hex(bumped.lower())
-            return new_hash
+            return updated
 
         if not _value_field(value):
             return value
@@ -609,9 +625,10 @@ class Bum:
                 for item in (value.data or ())
             ]
         elif value_type in (BINType.POINTER, BINType.EMBED):
-            for field in value.data or ():
+            for nested_field in value.data or ():
                 self._repath_field(
-                    field, prefix, hashtables, file_hash_paths, next_depth
+                    nested_field, prefix, hashtables, file_hash_paths,
+                    next_depth
                 )
         elif value_type == BINType.MAP:
             value.data = {
@@ -632,27 +649,9 @@ class Bum:
         return value
 
     def _repath_field(self, field, prefix, hashtables, file_hash_paths, depth=0):
-        field.data = self._repath_typed_value(
-            field.data, field.type, prefix, hashtables, file_hash_paths, depth
+        self._repath_typed_value(
+            field, field.type, prefix, hashtables, file_hash_paths, depth
         )
-
-    def _repath_bin(self, bin_file, hashtables, file_hash_paths):
-        bin_file.links = [
-            link if is_character_bin(link) or not _is_repathable_path(link)
-            else bum_path(link, "bum")
-            for link in (bin_file.links or ())
-        ]
-        for entry in bin_file.entries or ():
-            prefix = self.entry_prefix.get(entry.hash, "bum")
-            for field in entry.data or ():
-                self._repath_field(
-                    field, prefix, hashtables, file_hash_paths, 0
-                )
-        for patch in bin_file.patches or ():
-            patch.data = self._repath_typed_value(
-                patch.data, patch.type, "bum", hashtables,
-                file_hash_paths, 0
-            )
 
     def _combine_linked(self, seed, linked_bins, bin_outputs):
         main_path = bin_outputs.get(seed)
@@ -770,24 +769,31 @@ class Bum:
         if depth >= MAX_VALUE_DEPTH:
             return
         if value_type == BINType.STRING:
-            if _is_consolidatable_asset(value):
-                output.append(value)
+            raw = value.data if _value_field(value) else value
+            if _is_consolidatable_asset(raw):
+                output.append(raw)
             return
         if not _value_field(value):
             return
         next_depth = depth + 1
         if value_type in (BINType.LIST, BINType.LIST2):
             for item in value.data or ():
-                self._walk_string_paths(item, value.value_type, output, next_depth)
-        elif value_type in (BINType.POINTER, BINType.EMBED):
-            for field in value.data or ():
                 self._walk_string_paths(
-                    field.data, field.type, output, next_depth
+                    item, value.value_type, output, next_depth
+                )
+        elif value_type in (BINType.POINTER, BINType.EMBED):
+            for nested_field in value.data or ():
+                self._walk_string_paths(
+                    nested_field, nested_field.type, output, next_depth
                 )
         elif value_type == BINType.MAP:
             for key, item in (value.data or {}).items():
-                self._walk_string_paths(key, value.key_type, output, next_depth)
-                self._walk_string_paths(item, value.value_type, output, next_depth)
+                self._walk_string_paths(
+                    key, value.key_type, output, next_depth
+                )
+                self._walk_string_paths(
+                    item, value.value_type, output, next_depth
+                )
         elif value_type == BINType.OPTION and value.data is not None:
             self._walk_string_paths(
                 value.data, value.value_type, output, next_depth
@@ -798,13 +804,12 @@ class Bum:
         if depth >= MAX_VALUE_DEPTH:
             return
         if value_type == BINType.FILE:
-            path = self._resolve_path(
-                value, BINType.FILE, hashtables
-            )
+            raw = value.data if _value_field(value) else value
+            path = self._resolve_path(raw, BINType.FILE, hashtables)
             if path and _is_consolidatable_asset(path):
                 output.append(path)
-            elif file_hash_paths and isinstance(value, str):
-                path = file_hash_paths.get(value.lower())
+            elif file_hash_paths and isinstance(raw, str):
+                path = file_hash_paths.get(raw.lower())
                 if path and _is_consolidatable_asset(path):
                     output.append(path)
             return
@@ -818,9 +823,9 @@ class Bum:
                     next_depth, file_hash_paths
                 )
         elif value_type in (BINType.POINTER, BINType.EMBED):
-            for field in value.data or ():
+            for nested_field in value.data or ():
                 self._walk_file_paths(
-                    field.data, field.type, hashtables, output,
+                    nested_field, nested_field.type, hashtables, output,
                     next_depth, file_hash_paths
                 )
         elif value_type == BINType.MAP:
@@ -841,15 +846,20 @@ class Bum:
 
     def _rewrite_string_paths(self, value, value_type, path_map, depth=0,
                               changed=None):
-        """Rewrite String leaves in place, preserving nested BINField objects."""
+        """Rewrite String leaves while preserving typed nested BINField objects."""
         if changed is None:
             changed = [False]
         if depth >= MAX_VALUE_DEPTH:
             return value
         if value_type == BINType.STRING:
-            replacement = path_map.get(str(value).lower())
-            if replacement is not None and replacement != value:
+            is_field = _value_field(value)
+            raw = value.data if is_field else value
+            replacement = path_map.get(str(raw).lower())
+            if replacement is not None and replacement != raw:
                 changed[0] = True
+                if is_field:
+                    value.data = replacement
+                    return value
                 return replacement
             return value
         if not _value_field(value):
@@ -864,10 +874,11 @@ class Bum:
                 for item in (value.data or ())
             ]
         elif value_type in (BINType.POINTER, BINType.EMBED):
-            for field in value.data or ():
-                field.data = self._rewrite_string_paths(
-                    field.data, field.type, path_map, next_depth, changed
-                )
+            for nested_field in value.data or ():
+                nested_field.data = self._rewrite_string_paths(
+                    nested_field, nested_field.type, path_map,
+                    next_depth, changed
+                ).data
         elif value_type == BINType.MAP:
             value.data = {
                 self._rewrite_string_paths(
@@ -899,14 +910,14 @@ class Bum:
             is_vfx = str(entry.type).lower() == vfx_class.lower()
             for field in entry.data or ():
                 strings = []
-                self._walk_string_paths(field.data, field.type, strings)
+                self._walk_string_paths(field, field.type, strings)
                 if is_vfx:
                     vfx_references.extend(strings)
                 else:
                     protected_local.update(path.lower() for path in strings)
                 file_refs = []
                 self._walk_file_paths(
-                    field.data, field.type, hashtables, file_refs, 0,
+                    field, field.type, hashtables, file_refs, 0,
                     file_hash_paths
                 )
                 protected_local.update(path.lower() for path in file_refs)
@@ -993,8 +1004,8 @@ class Bum:
             if str(entry.type).lower() != vfx_class.lower():
                 continue
             for field in entry.data or ():
-                field.data = self._rewrite_string_paths(
-                    field.data, field.type, rewrite_map, changed=touched
+                self._rewrite_string_paths(
+                    field, field.type, rewrite_map, changed=touched
                 )
         if touched[0]:
             _write_bin(bin_file, bin_path)
@@ -1180,7 +1191,7 @@ class Bum:
                             for field in entry.data or ():
                                 strings = []
                                 self._walk_string_paths(
-                                    field.data, field.type, strings
+                                    field, field.type, strings
                                 )
                                 if not is_vfx:
                                     protected_global.update(
@@ -1188,7 +1199,7 @@ class Bum:
                                     )
                                 file_refs = []
                                 self._walk_file_paths(
-                                    field.data, field.type,
+                                    field, field.type,
                                     hash_helper.Storage.hashtables, file_refs, 0,
                                     file_hash_paths
                                 )

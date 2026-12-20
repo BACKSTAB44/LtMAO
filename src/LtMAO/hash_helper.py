@@ -10,6 +10,7 @@ HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
 
 # Hash tables rarely change; avoid six network requests on every GUI launch.
 CDTB_SYNC_INTERVAL_SECONDS = 6 * 60 * 60
+_HASH_INIT_LOCK = threading.Lock()
 
 def _startup_log(message):
     """Write a hash-sync message when the application's log is available."""
@@ -1334,15 +1335,26 @@ class CustomHashes:
 
 
 def init():
-    # load setting first
-    def resolve_path(value):
-        return value if os.path.isabs(value) else os.path.abspath(os.path.join(ROOT_DIR, value))
-    CDTBHashes.local_dir = resolve_path(setting.get('CDTBHashes.local_dir', CDTBHashes.local_dir))
-    CDTBHashes.etag_path = lepath.join(CDTBHashes.local_dir, 'etag.json')
-    CDTBHashes.sync_marker_path = lepath.join(CDTBHashes.local_dir, '.sync-complete')
-    ExtractedHashes.local_dir = resolve_path(setting.get('ExtractedHashes.local_dir', ExtractedHashes.local_dir))
-    CustomHashes.local_dir = resolve_path(setting.get('CustomHashes.local_dir', CustomHashes.local_dir))
-    # ensure folder
-    os.makedirs(CDTBHashes.local_dir, exist_ok=True)
-    os.makedirs(ExtractedHashes.local_dir, exist_ok=True)
-    os.makedirs(CustomHashes.local_dir, exist_ok=True)
+    # Startup sync and the first GUI page can request initialization together.
+    # Keep path resolution and directory creation as one small, idempotent step.
+    with _HASH_INIT_LOCK:
+        def resolve_path(value):
+            return value if os.path.isabs(value) else os.path.abspath(os.path.join(ROOT_DIR, value))
+
+        CDTBHashes.local_dir = resolve_path(
+            setting.get('CDTBHashes.local_dir', CDTBHashes.local_dir)
+        )
+        CDTBHashes.etag_path = lepath.join(CDTBHashes.local_dir, 'etag.json')
+        CDTBHashes.sync_marker_path = lepath.join(
+            CDTBHashes.local_dir, '.sync-complete'
+        )
+        ExtractedHashes.local_dir = resolve_path(
+            setting.get('ExtractedHashes.local_dir', ExtractedHashes.local_dir)
+        )
+        CustomHashes.local_dir = resolve_path(
+            setting.get('CustomHashes.local_dir', CustomHashes.local_dir)
+        )
+
+        os.makedirs(CDTBHashes.local_dir, exist_ok=True)
+        os.makedirs(ExtractedHashes.local_dir, exist_ok=True)
+        os.makedirs(CustomHashes.local_dir, exist_ok=True)

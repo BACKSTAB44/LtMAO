@@ -6,7 +6,7 @@ on:
       - nxt
   pull_request:
     branches:
-      - hash-helper-optimization
+      - nxt
   workflow_dispatch:
 
 permissions:

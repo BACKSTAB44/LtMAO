@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 try:
     from LtMAO import bnk_tool
     from LtMAO.pyRitoFile.wpk import WPK, WPKWem
-except ImportError as error:  # bnk_tool's audio preview requires PyAudio.
+except (ImportError, OSError) as error:  # bnk_tool's audio preview requires PyAudio.
     bnk_tool = None
     WPK = None
     BNK_TOOL_IMPORT_ERROR = error

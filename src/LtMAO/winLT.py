@@ -400,7 +400,7 @@ class Context:
                 hkcu, menu_path, 0, winreg.KEY_WRITE
             ) as menu_key:
                 winreg.SetValueEx(
-                    menu_key, 'MUIVerb', 0, winreg.REG_SZ, 'LtMAO-nxt'
+                    menu_key, 'MUIVerb', 0, winreg.REG_SZ, 'LtMAO'
                 )
                 winreg.SetValueEx(
                     menu_key, 'Icon', 0, winreg.REG_SZ, icon_file

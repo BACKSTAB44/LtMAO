@@ -1,7 +1,12 @@
 from .stream import BytesStream
 from enum import Enum
+from struct import Struct
 import gzip
 import zlib
+
+
+_WAD_CHUNK_V1 = Struct('<QIIIB?H')
+_WAD_CHUNK_V2 = Struct('<QIIIB?HQ')
 
 # not safe because external modules
 try: 
@@ -73,11 +78,36 @@ class WADExtensioner:
         if data.startswith(b'\x33\x22\x11\x00'):
             return 'skn'
 
+    _SIMPLE_EXTENSIONS = frozenset(
+        extension
+        for extension in signature_to_extension.values()
+        if '.' not in extension
+    )
+    _COMPOUND_EXTENSIONS = tuple(sorted(
+        (
+            extension
+            for extension in signature_to_extension.values()
+            if '.' in extension
+        ),
+        key=len,
+        reverse=True,
+    ))
+
     @staticmethod
     def get_extension(path):
-        if path.endswith('.wad.client'):
-            return 'wad'
-        for _, extension in WADExtensioner.signature_to_extension.items():
+        # Most WAD paths use a conventional final suffix. Resolve those with
+        # one split/set lookup instead of testing every signature extension
+        # for every chunk in a large archive.
+        suffix = path.rsplit('.', 1)[-1]
+        if suffix in WADExtensioner._SIMPLE_EXTENSIONS:
+            return suffix
+
+        for extension in WADExtensioner._COMPOUND_EXTENSIONS:
+            if path.endswith(extension):
+                return extension
+
+        # Keep the legacy suffix matching for unusual extensionless names.
+        for extension in WADExtensioner.signature_to_extension.values():
             if path.endswith(extension):
                 return extension
             
@@ -409,21 +439,68 @@ class WAD:
             if major == 1 or major == 2:
                 toc_start_offset, toc_file_entry_size = bs.read_u16(
                     2)
-            # read chunks
+            # Read the fixed-width TOC in one operation. The old reader issued
+            # six separate buffered reads per chunk; large WADs can contain tens
+            # of thousands of records, so bulk unpacking avoids that call overhead.
             chunk_count, = bs.read_u32()
-            self.chunks = [WADChunk() for i in range(chunk_count)]
-            for chunk_id, chunk in enumerate(self.chunks):
-                chunk.id = chunk_id
-                chunk.hash = WADHasher.hash_to_hex(bs.read_u64()[0])
-                chunk.offset, chunk.compressed_size, chunk.decompressed_size, = bs.read_u32(
-                    3)
-                chunk.compression_type = WADCompressionType(
-                    bs.read_u8()[0] & 15)
-                chunk.duplicated, = bs.read_b()
-                chunk.subchunk_start, = bs.read_u16()
-                chunk.subchunk_count = chunk.compression_type.value >> 4
-                chunk.checksum = bs.read_u64()[0] if major >= 2 else 0
-            
+            chunk_struct = _WAD_CHUNK_V2 if major >= 2 else _WAD_CHUNK_V1
+            table_size = chunk_count * chunk_struct.size
+            chunk_table = bs.read(table_size)
+            if len(chunk_table) != table_size:
+                raise ValueError('Truncated WAD chunk table.')
+
+            chunks = []
+            if major >= 2:
+                for chunk_id, values in enumerate(chunk_struct.iter_unpack(chunk_table)):
+                    (
+                        chunk_hash,
+                        chunk_offset,
+                        compressed_size,
+                        decompressed_size,
+                        raw_compression_type,
+                        duplicated,
+                        subchunk_start,
+                        checksum,
+                    ) = values
+                    compression_type = WADCompressionType(raw_compression_type & 15)
+                    chunks.append(WADChunk(
+                        id=chunk_id,
+                        hash=WADHasher.hash_to_hex(chunk_hash),
+                        offset=chunk_offset,
+                        compressed_size=compressed_size,
+                        decompressed_size=decompressed_size,
+                        compression_type=compression_type,
+                        duplicated=duplicated,
+                        subchunk_start=subchunk_start,
+                        subchunk_count=compression_type.value >> 4,
+                        checksum=checksum,
+                    ))
+            else:
+                for chunk_id, values in enumerate(chunk_struct.iter_unpack(chunk_table)):
+                    (
+                        chunk_hash,
+                        chunk_offset,
+                        compressed_size,
+                        decompressed_size,
+                        raw_compression_type,
+                        duplicated,
+                        subchunk_start,
+                    ) = values
+                    compression_type = WADCompressionType(raw_compression_type & 15)
+                    chunks.append(WADChunk(
+                        id=chunk_id,
+                        hash=WADHasher.hash_to_hex(chunk_hash),
+                        offset=chunk_offset,
+                        compressed_size=compressed_size,
+                        decompressed_size=decompressed_size,
+                        compression_type=compression_type,
+                        duplicated=duplicated,
+                        subchunk_start=subchunk_start,
+                        subchunk_count=compression_type.value >> 4,
+                        checksum=0,
+                    ))
+
+            self.chunks = chunks
             return self
 
     def write(self, path, raw=False):

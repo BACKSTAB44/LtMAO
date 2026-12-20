@@ -1,4 +1,5 @@
 # LtMAO-nxt
+League modding tools. LtMAO-hai but faster and more up-to-date.
 
 # Installation
 1. Download: [LtMAO-nxt.zip](https://github.com/BACKSTAB44/LtMAO/archive/refs/heads/nxt.zip)
@@ -36,7 +37,7 @@
         - File path that starts with `assets/` or `data/` in BIN. If file type is `.dds`, extract 2x, 4x dds too.
 3. Custom Hashes:
     - Custom Hashes are used by LtMAO-nxt functions such as ritobin and wad_tool.
-    - Custom Hashes = CDTB Hashes + Extracted Hashes + User Manually Added Hashes
+    - Custom Hashes = User Manually Added Hashes.
 
 `hash_helper` also has generate wad & bin hash tool. Those generated hashes can be added to Custom Hashes with buttons.
 
@@ -104,7 +105,6 @@ Custom LtMAO-nxt Explorer context menu.
 - [LeagueToolKit](https://github.com/LeagueToolkit/LeagueToolkit)
 - [CDTB](https://github.com/CommunityDragon/CDTB)
 - [ritobin](https://github.com/moonshadow565/ritobin)
-- [Hacksaw](https://github.com/TheMartynasXS/Hacksaw)
 - [Uvee](https://github.com/LeagueToolkit/Uvee)
 - [Ritoddstex](https://github.com/Morilli/Ritoddstex)
 - [bnk-extract-GUI](https://github.com/Morilli/bnk-extract-GUI)

@@ -54,11 +54,20 @@ def unify_path(path):
 def is_character_bin(path):
     """True for a champion root BIN (characters/name/name.bin)."""
     value = _normalize(path)
-    if "characters/" not in value or not value.endswith(".bin"):
+    if not value.endswith(".bin"):
         return False
-    after = value.split("characters/", 1)[1][:-4]
-    parts = after.split("/")
-    return len(parts) >= 2 and parts[0] == parts[1]
+    parts = [part for part in value.split("/") if part]
+    try:
+        characters_index = parts.index("characters")
+    except ValueError:
+        return False
+    # A character root BIN must sit directly in the champion folder and
+    # share that folder's name; nested skin/effect BINs are not roots.
+    return (
+        len(parts) == characters_index + 3
+        and parts[characters_index + 1]
+        == os.path.splitext(parts[characters_index + 2])[0]
+    )
 
 
 def bum_path(path, prefix):
@@ -82,14 +91,9 @@ def _is_asset_string(value):
     if not isinstance(value, str):
         return False
     lower = _normalize(value)
-    return (
-        "assets/" in lower
-        or "data/" in lower
-        or "characters/" in lower
-        or "particles/" in lower
-        or "materials/" in lower
-        or lower.endswith((".tex", ".anm", ".dds", ".png", ".jpg"))
-    )
+    # Quartz's Bumpath mutates actual game asset/data paths, not arbitrary
+    # filenames that merely happen to have an asset-like extension.
+    return "assets/" in lower or "data/" in lower
 
 
 def _is_repathable_path(value):

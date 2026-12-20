@@ -25,8 +25,16 @@ class UpdaterError(RuntimeError):
     """The update could not be prepared or handed off safely."""
 
 
-def _json(url, params=None):
-    response = requests.get(url, params=params, headers=HEADERS, timeout=(3, 8))
+def _json(url, params=None, headers=None):
+    request_headers = dict(HEADERS)
+    if headers:
+        request_headers.update(headers)
+    response = requests.get(
+        url,
+        params=params,
+        headers=request_headers,
+        timeout=(3, 8),
+    )
     response.raise_for_status()
     return response.json()
 
@@ -38,27 +46,55 @@ def _version(sha):
 
 
 def check_for_update(local_version):
-    """Use the newest commit that changed the root version file as the release."""
+    """Resolve the branch once, then inspect the immutable release history at that commit."""
     local_version = str(local_version or "").strip()
     if not local_version:
         raise UpdaterError("The installed version file is missing or empty.")
 
+    # The branch name is mutable. Force HTTP caches to revalidate this one
+    # reference lookup, then pin every subsequent request to its returned SHA.
+    branch_ref = _json(
+        f"{API}/git/ref/heads/{quote(BRANCH, safe='')}",
+        headers={
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+        },
+    )
+    expected_ref = f"refs/heads/{BRANCH}"
+    if branch_ref.get("ref") != expected_ref:
+        raise UpdaterError(
+            f"GitHub returned an unexpected branch reference: {branch_ref.get('ref')!r}."
+        )
+
+    branch_object = branch_ref.get("object") or {}
+    branch_head_sha = branch_object.get("sha")
+    if branch_object.get("type") != "commit" or not branch_head_sha:
+        raise UpdaterError("GitHub returned an invalid commit for the update branch.")
+
+    # This history URL is now tied to an immutable commit SHA, so it cannot
+    # accidentally resolve against a different branch state on a later request.
     commits = _json(
         f"{API}/commits",
-        {"path": "version", "sha": BRANCH, "per_page": 100},
+        {"path": "version", "sha": branch_head_sha, "per_page": 100},
     )
     if not commits:
         raise UpdaterError("GitHub returned no version-file history.")
 
     latest = commits[0]
-    sha = latest.get("sha")
+    release_sha = latest.get("sha")
     tree = latest.get("commit", {}).get("tree", {}).get("sha")
-    if not sha or not tree:
+    if not release_sha or not tree:
         raise UpdaterError("GitHub returned incomplete release metadata.")
 
-    remote_version = _version(sha)
+    remote_version = _version(release_sha)
     if not remote_version:
         raise UpdaterError("The latest GitHub version file is empty.")
+
+    print(
+        f"updater: Resolved {BRANCH} at {branch_head_sha}; "
+        f"release boundary {release_sha} has version {remote_version}; "
+        f"installed version is {local_version}."
+    )
     if remote_version == local_version:
         return None
 
@@ -71,12 +107,16 @@ def check_for_update(local_version):
 
     base_sha = base.get("sha") if base else None
     base_tree = base.get("commit", {}).get("tree", {}).get("sha") if base else None
-    failed_marker = os.path.join(tempfile.gettempdir(), f"LtMAO-update-failed-{sha}.txt")
+    failed_marker = os.path.join(
+        tempfile.gettempdir(),
+        f"LtMAO-update-failed-{release_sha}.txt",
+    )
     return {
         "local_version": local_version,
         "version": remote_version,
-        "commit_sha": sha,
+        "commit_sha": release_sha,
         "tree_sha": tree,
+        "branch_head_sha": branch_head_sha,
         "base_commit_sha": base_sha,
         "base_tree_sha": base_tree,
         "full_snapshot_fallback": not bool(base_tree),

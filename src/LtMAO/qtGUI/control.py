@@ -2741,6 +2741,31 @@ def build_setting(widget: QWidget):
     layout2.addStretch()
     layout.addLayout(layout2)
 
+    # update checks
+    layout2 = QHBoxLayout()
+    check_updates_checkbox = QCheckBox('Check for Updates')
+    check_updates_checkbox.setToolTip(
+        'Check for new LtMAO-nxt releases at startup. '
+        'Turning this off and back on restores prompts hidden with "Don’t ask me again".'
+    )
+    check_updates_checkbox.setChecked(
+        setting.get('updater.check_updates', True)
+    )
+
+    def set_check_updates(enabled):
+        setting.set('updater.check_updates', bool(enabled))
+        if enabled:
+            setting.set('updater.dont_ask_again', False)
+        setting.save()
+
+    check_updates_checkbox.toggled.connect(set_check_updates)
+    layout2.addWidget(check_updates_checkbox)
+    layout2.addWidget(
+        QLabel('When disabled, LtMAO-nxt will not check for or install updates.')
+    )
+    layout2.addStretch()
+    layout.addLayout(layout2)
+
     # automatic updates
     layout2 = QHBoxLayout()
     auto_update_checkbox = QCheckBox('Automatically install updates')

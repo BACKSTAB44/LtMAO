@@ -25,6 +25,10 @@ class UpdaterError(RuntimeError):
     """The update could not be prepared or handed off safely."""
 
 
+class GitHubRateLimitError(UpdaterError):
+    """GitHub's REST API temporarily rejected requests due to rate limiting."""
+
+
 def _json(url, params=None, headers=None):
     request_headers = dict(HEADERS)
     if headers:
@@ -35,7 +39,19 @@ def _json(url, params=None, headers=None):
         headers=request_headers,
         timeout=(3, 8),
     )
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as error:
+        if response.status_code in (403, 429):
+            try:
+                message = str(response.json().get("message", ""))
+            except (ValueError, AttributeError):
+                message = response.text
+            if "rate limit" in message.casefold():
+                raise GitHubRateLimitError(
+                    "GitHub's REST API rate limit has been reached."
+                ) from error
+        raise
     return response.json()
 
 
@@ -45,47 +61,139 @@ def _version(sha):
     return response.text.strip()
 
 
+def _branch_version():
+    """Read the moving version file without consuming GitHub REST API quota."""
+    url = (
+        f"{RAW}/{quote(BRANCH, safe='')}/version"
+        f"?cache_bust={time.time_ns()}"
+    )
+    response = requests.get(
+        url,
+        headers={
+            **HEADERS,
+            "Cache-Control": "no-cache, no-store, max-age=0",
+            "Pragma": "no-cache",
+        },
+        timeout=(3, 8),
+    )
+    response.raise_for_status()
+    return response.text.strip()
+
+
+def _latest_version_commit_from_feed():
+    """Resolve the latest version-file commit from GitHub's Atom feed."""
+    import re
+    import xml.etree.ElementTree as ET
+
+    url = (
+        f"https://github.com/{OWNER}/{REPO}/commits/{quote(BRANCH, safe='')}/version.atom"
+        f"?cache_bust={time.time_ns()}"
+    )
+    response = requests.get(
+        url,
+        headers={
+            **HEADERS,
+            "Cache-Control": "no-cache, no-store, max-age=0",
+            "Pragma": "no-cache",
+        },
+        timeout=(3, 8),
+    )
+    response.raise_for_status()
+    root = ET.fromstring(response.content)
+    namespace = {"atom": "http://www.w3.org/2005/Atom"}
+
+    for entry in root.findall("atom:entry", namespace):
+        candidates = [entry.findtext("atom:id", default="", namespaces=namespace)]
+        candidates.extend(
+            link.attrib.get("href", "")
+            for link in entry.findall("atom:link", namespace)
+        )
+        for candidate in candidates:
+            match = re.search(
+                r"(?:Commit/|/commit/)([0-9a-f]{40})(?:$|[?#])",
+                candidate,
+                flags=re.IGNORECASE,
+            )
+            if match:
+                return match.group(1)
+
+    raise UpdaterError("GitHub's version history feed contained no commit SHA.")
+
+
+def _release_from_feed(local_version, remote_version):
+    """Build a safe full-snapshot release when REST API requests are rate-limited."""
+    release_sha = _latest_version_commit_from_feed()
+    feed_version = _version(release_sha)
+    if not feed_version or feed_version != remote_version:
+        raise UpdaterError(
+            "The release history feed changed during the update check; retry later."
+        )
+
+    failed_marker = os.path.join(
+        tempfile.gettempdir(),
+        f"LtMAO-update-failed-{release_sha}.txt",
+    )
+    return {
+        "local_version": local_version,
+        "version": remote_version,
+        "commit_sha": release_sha,
+        "tree_sha": None,
+        "branch_head_sha": None,
+        "base_commit_sha": None,
+        "base_tree_sha": None,
+        "full_snapshot_fallback": True,
+        "previous_failure": os.path.isfile(failed_marker),
+    }
+
+
 def check_for_update(local_version):
-    """Resolve the branch once, then inspect the immutable release history at that commit."""
+    """Check the tiny raw version file first; resolve release metadata only when needed."""
     local_version = str(local_version or "").strip()
     if not local_version:
         raise UpdaterError("The installed version file is missing or empty.")
 
-    # The branch name is mutable. Force HTTP caches to revalidate this one
-    # reference lookup, then pin every subsequent request to its returned SHA.
-    # GitHub documents a 60-second cache window for some REST responses.
-    # A unique query string ensures the moving branch reference cannot reuse
-    # a cached response from the previous release check.
-    branch_ref_url = (
-        f"{API}/git/ref/heads/{quote(BRANCH, safe='')}"
-        f"?cache_bust={time.time_ns()}"
-    )
-    branch_ref = _json(
-        branch_ref_url,
-        headers={
-            "Cache-Control": "no-cache, no-store, max-age=0",
-            "Pragma": "no-cache",
-        },
-    )
-    expected_ref = f"refs/heads/{BRANCH}"
-    if branch_ref.get("ref") != expected_ref:
-        raise UpdaterError(
-            f"GitHub returned an unexpected branch reference: {branch_ref.get('ref')!r}."
+    # This is a raw-content request, not a REST API request. Normal up-to-date
+    # launches therefore do not consume the 60/hour unauthenticated API quota.
+    remote_version = _branch_version()
+    if not remote_version:
+        raise UpdaterError("The latest GitHub version file is empty.")
+    if remote_version == local_version:
+        return None
+
+    # A release is available. Resolve its immutable commit and version history.
+    # If the REST API is temporarily rate-limited, fall back to the Atom feed and
+    # a full snapshot of that exact release commit.
+    try:
+        branch_ref_url = (
+            f"{API}/git/ref/heads/{quote(BRANCH, safe='')}"
+            f"?cache_bust={time.time_ns()}"
         )
+        branch_ref = _json(
+            branch_ref_url,
+            headers={
+                "Cache-Control": "no-cache, no-store, max-age=0",
+                "Pragma": "no-cache",
+            },
+        )
+        expected_ref = f"refs/heads/{BRANCH}"
+        if branch_ref.get("ref") != expected_ref:
+            raise UpdaterError(
+                f"GitHub returned an unexpected branch reference: {branch_ref.get('ref')!r}."
+            )
 
-    branch_object = branch_ref.get("object") or {}
-    branch_head_sha = branch_object.get("sha")
-    if branch_object.get("type") != "commit" or not branch_head_sha:
-        raise UpdaterError("GitHub returned an invalid commit for the update branch.")
+        branch_object = branch_ref.get("object") or {}
+        branch_head_sha = branch_object.get("sha")
+        if branch_object.get("type") != "commit" or not branch_head_sha:
+            raise UpdaterError("GitHub returned an invalid commit for the update branch.")
 
-    # This history URL is now tied to an immutable commit SHA, so it cannot
-    # accidentally resolve against a different branch state on a later request.
-    commits = _json(
-        f"{API}/commits",
-        {"path": "version", "sha": branch_head_sha, "per_page": 100},
-    )
-    if not commits:
-        raise UpdaterError("GitHub returned no version-file history.")
+        commits = _json(
+            f"{API}/commits",
+            {"path": "version", "sha": branch_head_sha, "per_page": 100},
+        )
+        if not commits:
+            raise UpdaterError("GitHub returned no version-file history.")
+    except GitHubRateLimitError:
+        return _release_from_feed(local_version, remote_version)
 
     latest = commits[0]
     release_sha = latest.get("sha")
@@ -93,17 +201,13 @@ def check_for_update(local_version):
     if not release_sha or not tree:
         raise UpdaterError("GitHub returned incomplete release metadata.")
 
-    remote_version = _version(release_sha)
-    if not remote_version:
+    release_version = _version(release_sha)
+    if not release_version:
         raise UpdaterError("The latest GitHub version file is empty.")
-
-    print(
-        f"updater: Resolved {BRANCH} at {branch_head_sha}; "
-        f"release boundary {release_sha} has version {remote_version}; "
-        f"installed version is {local_version}."
-    )
-    if remote_version == local_version:
-        return None
+    if release_version != remote_version:
+        raise UpdaterError(
+            "The update branch changed during the check; retry on the next launch."
+        )
 
     base = None
     for commit in commits[1:]:

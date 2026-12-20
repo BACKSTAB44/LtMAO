@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QMessageBox,
     QProgressDialog,
+    QCheckBox,
 )
 
 from . import helper, log
@@ -383,8 +384,8 @@ def after_main_window():
     log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
 
 def after_window_shown(on_ready=None):
-    from .. import updater
-
+    # Import the updater (and requests) on its worker, not on the GUI thread.
+    updater_ref = {'module': None}
     startup_ready = {'value': False}
     progress_dialog = {'widget': None}
 
@@ -455,7 +456,7 @@ def after_window_shown(on_ready=None):
             return
 
         try:
-            updater.launch_update(stage_root)
+            updater_ref['module'].launch_update(stage_root)
         except Exception as launch_error:
             updater.discard_stage(stage_root)
             print(f'updater: Error: Could not launch update helper: {launch_error}')
@@ -496,7 +497,7 @@ def after_window_shown(on_ready=None):
 
         def prepare_worker():
             try:
-                stage_root = updater.prepare_update(
+                stage_root = updater_ref['module'].prepare_update(
                     release,
                     root_dir,
                     progress_callback=bridge.progress.emit,
@@ -524,15 +525,13 @@ def after_window_shown(on_ready=None):
             return
 
         if release is None:
-            print('updater: LtMAO-nxt is up to date.')
             continue_normal_startup()
             return
 
         current_version = release['local_version']
         new_version = release['version']
         print(
-            f'updater: New release available: {current_version} -> {new_version} '
-            f'({release["commit_sha"]})'
+            f'updater: New release available: {current_version} -> {new_version}'
         )
 
         auto_update = bool(setting.get('updater.auto_update', False))
@@ -550,16 +549,25 @@ def after_window_shown(on_ready=None):
                 continue_normal_startup()
                 return
         elif not auto_update:
-            answer = QMessageBox.question(
-                qtwidgets.main_window,
-                'LtMAO-nxt update available',
-                f'A new version of LtMAO-nxt is available.\n\n'
+            prompt = QMessageBox(qtwidgets.main_window)
+            prompt.setIcon(QMessageBox.Icon.Information)
+            prompt.setWindowTitle('LtMAO-nxt update available')
+            prompt.setText('A new version of LtMAO-nxt is available.')
+            prompt.setInformativeText(
                 f'Installed version: {current_version}\n'
                 f'New version: {new_version}\n\n'
-                'Would you like to install it now?',
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
+                'Would you like to install it now?'
             )
+            prompt.setStandardButtons(
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            prompt.setDefaultButton(QMessageBox.StandardButton.Yes)
+            dont_ask_checkbox = QCheckBox("Don't ask me again", prompt)
+            prompt.setCheckBox(dont_ask_checkbox)
+            answer = prompt.exec()
+            if dont_ask_checkbox.isChecked():
+                setting.set('updater.dont_ask_again', True)
+                setting.save()
             if answer != QMessageBox.StandardButton.Yes:
                 continue_normal_startup()
                 return
@@ -583,13 +591,20 @@ def after_window_shown(on_ready=None):
 
     def check_worker():
         try:
-            release = updater.check_for_update(qtwidgets.local_version)
+            from .. import updater as updater_module
+            updater_ref['module'] = updater_module
+            release = updater_module.check_for_update(qtwidgets.local_version)
         except Exception as error:
             bridge.check_finished.emit(None, str(error))
         else:
             bridge.check_finished.emit(release, None)
 
-    if not helper.SafeThread.start('check_update', check_worker):
+    check_updates = bool(setting.get('updater.check_updates', True))
+    dont_ask_again = bool(setting.get('updater.dont_ask_again', False))
+    auto_update = bool(setting.get('updater.auto_update', False))
+    if not check_updates or (dont_ask_again and not auto_update):
+        continue_normal_startup()
+    elif not helper.SafeThread.start('check_update', check_worker):
         continue_normal_startup()
 
     # Build the selected tool page after the first main-window paint.

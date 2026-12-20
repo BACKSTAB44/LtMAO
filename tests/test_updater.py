@@ -31,6 +31,24 @@ class UpdaterHttpTests(unittest.TestCase):
         self.assertEqual(request_headers["Accept"], updater.HEADERS["Accept"])
         self.assertEqual(request_headers["User-Agent"], updater.HEADERS["User-Agent"])
 
+    @patch("LtMAO.updater.requests.get")
+    def test_branch_version_uses_raw_content_with_cache_busting(self, get):
+        response = Mock()
+        response.text = "2.0\n"
+        get.return_value = response
+
+        self.assertEqual(updater._branch_version(), "2.0")
+
+        url = get.call_args.args[0]
+        self.assertTrue(url.startswith(f"{updater.RAW}/nxt/version?"))
+        self.assertIn("cache_bust=", url)
+        headers = get.call_args.kwargs["headers"]
+        self.assertEqual(
+            headers["Cache-Control"],
+            "no-cache, no-store, max-age=0",
+        )
+        self.assertEqual(headers["Pragma"], "no-cache")
+
 
 class UpdaterPathTests(unittest.TestCase):
     def test_pref_is_always_excluded(self):
@@ -120,9 +138,13 @@ class UpdaterReleaseBoundaryTests(unittest.TestCase):
             "object": {"sha": sha, "type": "commit"},
         }
 
+    @patch("LtMAO.updater._branch_version")
     @patch("LtMAO.updater._version")
     @patch("LtMAO.updater._json")
-    def test_pins_release_history_to_fresh_branch_head(self, get_json, get_version):
+    def test_pins_release_history_to_fresh_branch_head(
+        self, get_json, get_version, get_branch_version
+    ):
+        get_branch_version.return_value = "2.0"
         get_json.side_effect = [
             self._branch_ref("immutable-branch-head"),
             [
@@ -157,27 +179,41 @@ class UpdaterReleaseBoundaryTests(unittest.TestCase):
         self.assertEqual(history_call.args[1]["sha"], "immutable-branch-head")
         self.assertEqual(history_call.args[1]["path"], "version")
 
-    @patch("LtMAO.updater._version")
+    @patch("LtMAO.updater._branch_version")
     @patch("LtMAO.updater._json")
-    def test_current_release_is_unchanged_by_later_development_commits(self, get_json, get_version):
-        # The branch may move through ordinary commits, but the version history
-        # queried at that exact branch SHA only selects version-changing commits.
-        get_json.side_effect = [
-            self._branch_ref("branch-with-development-commits"),
-            [
-                self._commit("release-2", "tree-2"),
-                self._commit("release-1", "tree-1"),
-            ],
-        ]
-        get_version.return_value = "2.0"
+    def test_up_to_date_check_skips_all_rest_api_calls(self, get_json, get_branch_version):
+        get_branch_version.return_value = "2.0"
 
         self.assertIsNone(updater.check_for_update("2.0"))
-        history_call = get_json.call_args_list[1]
-        self.assertEqual(history_call.args[1]["sha"], "branch-with-development-commits")
 
+        get_json.assert_not_called()
+
+    @patch("LtMAO.updater._latest_version_commit_from_feed")
     @patch("LtMAO.updater._version")
     @patch("LtMAO.updater._json")
-    def test_uses_full_snapshot_when_installed_release_is_not_in_history(self, get_json, get_version):
+    @patch("LtMAO.updater._branch_version")
+    def test_rate_limit_falls_back_to_exact_release_snapshot(
+        self, get_branch_version, get_json, get_version, get_feed_sha
+    ):
+        get_branch_version.return_value = "2.0"
+        get_json.side_effect = updater.GitHubRateLimitError("rate limited")
+        get_feed_sha.return_value = "release-2"
+        get_version.return_value = "2.0"
+
+        release = updater.check_for_update("1.0")
+
+        self.assertEqual(release["commit_sha"], "release-2")
+        self.assertEqual(release["version"], "2.0")
+        self.assertIsNone(release["tree_sha"])
+        self.assertTrue(release["full_snapshot_fallback"])
+
+    @patch("LtMAO.updater._branch_version")
+    @patch("LtMAO.updater._version")
+    @patch("LtMAO.updater._json")
+    def test_uses_full_snapshot_when_installed_release_is_not_in_history(
+        self, get_json, get_version, get_branch_version
+    ):
+        get_branch_version.return_value = "2.0"
         get_json.side_effect = [
             self._branch_ref("branch-head"),
             [self._commit("release-2", "tree-2")],
@@ -190,8 +226,10 @@ class UpdaterReleaseBoundaryTests(unittest.TestCase):
         self.assertIsNone(release["base_tree_sha"])
         self.assertEqual(release["branch_head_sha"], "branch-head")
 
+    @patch("LtMAO.updater._branch_version")
     @patch("LtMAO.updater._json")
-    def test_rejects_unexpected_branch_reference(self, get_json):
+    def test_rejects_unexpected_branch_reference(self, get_json, get_branch_version):
+        get_branch_version.return_value = "2.0"
         get_json.return_value = {
             "ref": "refs/heads/main",
             "object": {"sha": "wrong-branch", "type": "commit"},
@@ -202,8 +240,10 @@ class UpdaterReleaseBoundaryTests(unittest.TestCase):
 
         get_json.assert_called_once()
 
+    @patch("LtMAO.updater._branch_version")
     @patch("LtMAO.updater._json")
-    def test_rejects_branch_reference_without_commit_sha(self, get_json):
+    def test_rejects_branch_reference_without_commit_sha(self, get_json, get_branch_version):
+        get_branch_version.return_value = "2.0"
         get_json.return_value = {
             "ref": "refs/heads/nxt",
             "object": {"type": "tag"},

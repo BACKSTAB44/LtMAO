@@ -1,7 +1,6 @@
 # requests costs ~0.5 s to import on Windows. It is imported lazily inside the
 # sync worker so importing hash_helper never delays the GUI.
 import os, os.path, json, hashlib, traceback, threading, sys
-from collections import deque
 from time import time
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import lepath, pyRitoFile, setting

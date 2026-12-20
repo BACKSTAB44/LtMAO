@@ -426,9 +426,17 @@ def after_window_shown():
 
     # Run the standard startup checks once the main window is visible.
     helper.SafeThread.start('check_version', check_version)
-    helper.SafeThread.start('sync_changelog', sync_changelog)
 
     def create_launch_shortcut():
+        # Most installations already have the launcher shortcut. Avoid importing
+        # win32com and the wider Windows helper module on every normal launch.
+        root_dir = os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
+        launch_file = os.path.join(root_dir, 'LtMAO.lnk')
+        if os.path.exists(launch_file):
+            return
+
         from .. import winLT
         try:
             winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])

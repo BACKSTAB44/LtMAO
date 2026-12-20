@@ -817,11 +817,16 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
                 report_up_to_date=True,
             )
 
-        started = helper.SafeThread.start(
-            'hash_helper_update_button',
-            check_and_sync,
-            on_finished=qtwidgets.hash_update_bridge.finished.emit,
-        )
+        try:
+            started = helper.SafeThread.start(
+                'hash_helper_update_button',
+                check_and_sync,
+                on_finished=qtwidgets.hash_update_bridge.finished.emit,
+            )
+        except Exception:
+            update_hashes_button.setEnabled(True)
+            raise
+
         if not started:
             # Another worker already owns the slot; leave the control usable.
             update_hashes_button.setEnabled(True)

@@ -46,7 +46,6 @@ class FileInspectorTests(unittest.TestCase):
             self.assertFalse(output.exists())
 
 
-
     def test_json_writer_accepts_blnd_dictionary(self):
         obj = {
             "format": "r3d2blnd",
@@ -59,7 +58,7 @@ class FileInspectorTests(unittest.TestCase):
             file_inspector.write_json(str(output), obj)
             content = output.read_text(encoding="utf-8")
 
-        self.assertTrue(content.startswith("{\\n    "))
+        self.assertTrue(content.startswith("{\n    "))
         self.assertEqual(json.loads(content), obj)
 
     def test_blnd_signature_is_detected(self):

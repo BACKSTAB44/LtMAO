@@ -2448,24 +2448,24 @@ def build_setting(widget: QWidget):
     # restart + update + support
     layout2 = QHBoxLayout()
     button = QToolButton()
-    button.setText('♻️ Restart LtMAO')
+    button.setText('♻️ Restart LtMAO-nxt')
     def restart_cmd():
-        print(f'Start: Restart LtMAO')
+        print(f'Start: Restart LtMAO-nxt')
         os.system(lepath.join(lepath.abs(os.path.curdir),'start.bat'))
         qtwidgets.app.quit()
         
     button.clicked.connect(restart_cmd)
     layout2.addWidget(button)
     button = QToolButton()
-    button.setText('🛠️ Redownload LtMAO')
+    button.setText('🛠️ Redownload LtMAO-nxt')
     def redownload_ltmao():
         def redownload_thrd():
             def to_human(size): 
                 return str(size >> ((max(size.bit_length()-1, 0)//10)*10)) + ["", " KB", " MB", " GB", " TB", " PB", " EB"][max(size.bit_length()-1, 0)//10]
             
             import requests
-            local_file = './LtMAO-ritobin-update.zip'
-            remote_file = 'https://codeload.github.com/BACKSTAB44/LtMAO/zip/refs/heads/ritobin-update'
+            local_file = './LtMAO-nxt.zip'
+            remote_file = 'https://codeload.github.com/BACKSTAB44/LtMAO/zip/refs/heads/nxt'
             # GET request
             get = requests.get(remote_file, stream=True, timeout=(10, 60))
             get.raise_for_status()
@@ -2490,8 +2490,8 @@ def build_setting(widget: QWidget):
             with zipfile.ZipFile(local_file, 'r') as zip:
                 for zipinfo in zip.infolist():
                     # Strip only the archive's leading folder, not any later match.
-                    if zipinfo.filename.startswith('LtMAO-ritobin-update/'):
-                        zipinfo.filename = zipinfo.filename[len('LtMAO-ritobin-update/'):]
+                    if zipinfo.filename.startswith('LtMAO-nxt/'):
+                        zipinfo.filename = zipinfo.filename[len('LtMAO-nxt/'):]
                     if not zipinfo.filename:
                         continue
                     try:

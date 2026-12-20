@@ -195,6 +195,7 @@ jobs:
           assert "LtMAO.qtGUI.control" not in sys.modules
 
           app = QApplication([])
+          qtGUI.qtwidgets.app = app
           qtGUI.setup_application_style(app)
           assert app.style().objectName().lower() == "fusion"
           assert app.palette().color(QPalette.ColorRole.Window).lightness() < 100

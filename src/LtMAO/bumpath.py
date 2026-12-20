@@ -91,11 +91,16 @@ def _is_asset_string(value):
     )
 
 
-def _is_copyable_asset(value):
+def _is_repathable_path(value):
+    """True for paths Quartz repaths, including linked BIN paths."""
     if not isinstance(value, str):
         return False
     lower = _normalize(value)
-    return ("assets/" in lower or "data/" in lower) and not lower.endswith(".bin")
+    return "assets/" in lower or "data/" in lower
+
+
+def _is_copyable_asset(value):
+    return _is_repathable_path(value) and not _normalize(value).endswith(".bin")
 
 
 def _is_consolidatable_asset(value):
@@ -375,6 +380,30 @@ class Bum:
         except OSError:
             return None
 
+    def _scan_requires_hashes(self, selected):
+        """Load hash tables only if the reachable BIN graph needs a fresh parse."""
+        queue = list(selected)
+        visited = set()
+        while queue:
+            key = queue.pop()
+            if key in visited:
+                continue
+            visited.add(key)
+            source = self.source_files.get(key)
+            if source is None:
+                continue
+            signature = self._file_signature(source[0])
+            cached = self._scan_cache.get(key)
+            if cached is None or cached[0] != signature:
+                return True
+            for link in cached[1].get("links", ()):
+                if is_character_bin(link):
+                    continue
+                linked_key = self._source_key(link)
+                if linked_key is not None and linked_key not in visited:
+                    queue.append(linked_key)
+        return False
+
     def _cached_scan_metadata(self, unify_file):
         source = self.source_files.get(unify_file)
         if source is None:
@@ -410,6 +439,18 @@ class Bum:
                     if ref_key not in seen_refs:
                         seen_refs.add(ref_key)
                         refs.append(path)
+            for patch in bin_file.patches or ():
+                found = []
+                _walk_typed_paths(
+                    patch.data, patch.type, hash_helper.Storage.hashtables,
+                    found, 0, self._custom_file_paths
+                )
+                for path, kind in found:
+                    if _is_copyable_asset(path):
+                        ref_key = _relative_path(path)
+                        if ref_key not in seen_refs:
+                            seen_refs.add(ref_key)
+                            refs.append(path)
             entries.append({
                 "hash": entry_hash,
                 "name": str(entry_name),
@@ -447,11 +488,7 @@ class Bum:
             if not selected:
                 return self.scanned_tree
 
-            needs_hashes = any(
-                self._scan_cache.get(key) is None
-                or self._scan_cache[key][0] != self._file_signature(self.source_files[key][0])
-                for key in selected
-            )
+            needs_hashes = self._scan_requires_hashes(selected)
             if needs_hashes:
                 hash_helper.Storage.read_all_hashes()
             try:
@@ -550,7 +587,7 @@ class Bum:
             return bum_path(value, prefix) if _is_asset_string(value) else value
         if value_type in (BINType.FILE, BINType.HASH, BINType.LINK):
             path = self._resolve_path(value, value_type, hashtables)
-            if not path or not _is_copyable_asset(path):
+            if not path or not _is_repathable_path(path):
                 return value
             bumped = bum_path(path, prefix)
             if value_type == BINType.FILE or (value_type == BINType.HASH and len(str(value)) == 16):
@@ -601,7 +638,7 @@ class Bum:
 
     def _repath_bin(self, bin_file, hashtables, file_hash_paths):
         bin_file.links = [
-            link if is_character_bin(link) or not _is_copyable_asset(link)
+            link if is_character_bin(link) or not _is_repathable_path(link)
             else bum_path(link, "bum")
             for link in (bin_file.links or ())
         ]
@@ -802,57 +839,49 @@ class Bum:
                 next_depth, file_hash_paths
             )
 
-    def _rewrite_string_paths(self, value, value_type, path_map, depth=0):
+    def _rewrite_string_paths(self, value, value_type, path_map, depth=0,
+                              changed=None):
+        """Rewrite String leaves in place, preserving nested BINField objects."""
+        if changed is None:
+            changed = [False]
         if depth >= MAX_VALUE_DEPTH:
-            return False
+            return value
         if value_type == BINType.STRING:
             replacement = path_map.get(str(value).lower())
             if replacement is not None and replacement != value:
+                changed[0] = True
                 return replacement
             return value
         if not _value_field(value):
             return value
-        changed = False
+
         next_depth = depth + 1
         if value_type in (BINType.LIST, BINType.LIST2):
-            new_items = []
-            for item in value.data or ():
-                replacement = self._rewrite_string_paths(
-                    item, value.value_type, path_map, next_depth
+            value.data = [
+                self._rewrite_string_paths(
+                    item, value.value_type, path_map, next_depth, changed
                 )
-                if replacement is not item:
-                    changed = True
-                new_items.append(replacement)
-            value.data = new_items
+                for item in (value.data or ())
+            ]
         elif value_type in (BINType.POINTER, BINType.EMBED):
             for field in value.data or ():
-                replacement = self._rewrite_string_paths(
-                    field.data, field.type, path_map, next_depth
+                field.data = self._rewrite_string_paths(
+                    field.data, field.type, path_map, next_depth, changed
                 )
-                if replacement is not field.data:
-                    field.data = replacement
-                    changed = True
         elif value_type == BINType.MAP:
-            new_map = {}
-            for key, item in (value.data or {}).items():
-                new_key = self._rewrite_string_paths(
-                    key, value.key_type, path_map, next_depth
+            value.data = {
+                self._rewrite_string_paths(
+                    key, value.key_type, path_map, next_depth, changed
+                ): self._rewrite_string_paths(
+                    item, value.value_type, path_map, next_depth, changed
                 )
-                new_value = self._rewrite_string_paths(
-                    item, value.value_type, path_map, next_depth
-                )
-                if new_key is not key or new_value is not item:
-                    changed = True
-                new_map[new_key] = new_value
-            value.data = new_map
+                for key, item in (value.data or {}).items()
+            }
         elif value_type == BINType.OPTION and value.data is not None:
-            replacement = self._rewrite_string_paths(
-                value.data, value.value_type, path_map, next_depth
+            value.data = self._rewrite_string_paths(
+                value.data, value.value_type, path_map, next_depth, changed
             )
-            if replacement is not value.data:
-                value.data = replacement
-                changed = True
-        return changed
+        return value
 
     def _consolidate_vfx_bin(self, bin_path, output_dir, prefix, champ,
                              skin_num, shared_assets, protected_global,
@@ -959,18 +988,15 @@ class Bum:
                 shared_assets[old_lower] = new_path
                 moved += 1
 
-        touched = False
+        touched = [False]
         for entry in bin_file.entries or ():
             if str(entry.type).lower() != vfx_class.lower():
                 continue
             for field in entry.data or ():
-                replacement = self._rewrite_string_paths(
-                    field.data, field.type, rewrite_map
+                field.data = self._rewrite_string_paths(
+                    field.data, field.type, rewrite_map, changed=touched
                 )
-                if replacement is not field.data:
-                    field.data = replacement
-                    touched = True
-        if touched:
+        if touched[0]:
             _write_bin(bin_file, bin_path)
         if skipped_shared:
             print(
@@ -1077,7 +1103,7 @@ class Bum:
                     # Linked paths are repathed just like string references, but
                     # champion-root links remain untouched.
                     for index, link in enumerate(bin_file.links or ()):
-                        if not is_character_bin(link) and _is_copyable_asset(link):
+                        if not is_character_bin(link) and _is_repathable_path(link):
                             bin_file.links[index] = bum_path(link, "bum")
                     for entry in bin_file.entries or ():
                         prefix = self.entry_prefix.get(entry.hash, "bum")

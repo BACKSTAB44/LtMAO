@@ -332,8 +332,18 @@ class CDTBHashes:
                     etag_bytes = etag_file.read()
                 loaded_etags = json.loads(etag_bytes.decode('utf-8'))
                 if isinstance(loaded_etags, dict):
-                    etag_data = loaded_etags
-                    etag_fingerprint = hashlib.sha256(etag_bytes).hexdigest()
+                    # Only accept validators for the six known tables and only
+                    # as non-empty strings; malformed values must not become
+                    # invalid HTTP header values in requests.
+                    etag_data = {
+                        filename: etag
+                        for filename, etag in loaded_etags.items()
+                        if filename in ALL_HASHES
+                        and isinstance(etag, str)
+                        and etag
+                    }
+                    if etag_data == loaded_etags:
+                        etag_fingerprint = hashlib.sha256(etag_bytes).hexdigest()
             except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 pass
 

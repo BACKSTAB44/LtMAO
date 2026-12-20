@@ -356,25 +356,37 @@ def init_theme():
     """
     return theme_paths
 
-def check_version():
-    import requests
-
-    title = 'LtMAO-ritobin-update'
+def read_local_version():
     try:
         with open('./version', 'r', encoding='utf-8') as f:
-            version = f.read().strip()
-        title = f'LtMAO-ritobin-update V{version}'
+            return f.read().strip()
+    except OSError as error:
+        print(f'qtGUI: check_version: Could not read local version: {error}')
+        return ''
 
+
+def check_version():
+    version = qtwidgets.local_version
+    if not version:
+        print('qtGUI: check_version: Local version is unavailable.')
+        return
+
+    import requests
+
+    try:
         remote_file = 'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/ritobin-update/version'
         response = requests.get(remote_file, timeout=(3, 8))
         response.raise_for_status()
         remote_version = response.text.strip()
         if version != remote_version:
-            title += f' - New version found: {remote_version}, redownload LtMAO to update.'
+            title = (
+                f'LtMAO-ritobin-update V{version} - New version found: '
+                f'{remote_version}, redownload LtMAO to update.'
+            )
+            qtwidgets.version_bridge.title_ready.emit(title)
     except Exception as error:
         print(f'qtGUI: check_version: Error: {error}')
 
-    qtwidgets.version_bridge.title_ready.emit(title)
     print('qtGUI: Finish: Check version.')
 def sync_changelog():
     import requests
@@ -526,6 +538,10 @@ def build_splash_screen(splash: FastSplash):
     print('qtGUI: Finish: Build splash screen.')
 
 def build_main_window(window: QMainWindow):
+    # Read the local version before constructing the title bar, so the first
+    # visible frame already includes it. The online check runs independently.
+    qtwidgets.local_version = read_local_version()
+
     geometry = setting.get('qtGUI.geometry', [0, 0, 1280, 720])
     window.setGeometry(*geometry)
     window.setWindowIcon(QIcon(qtwidgets.theme_paths['appicon']))
@@ -756,7 +772,9 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     layout.addWidget(icon_label, stretch=3)
 
     # icon
-    qtwidgets.title_label = title_label = QLabel('LtMAO-ritobin-update')
+    version = qtwidgets.local_version
+    title = f'LtMAO-ritobin-update V{version}' if version else 'LtMAO-ritobin-update'
+    qtwidgets.title_label = title_label = QLabel(title)
     title_label.setStyleSheet('background-color: rgba(0, 0, 0, 127)')
     layout.addWidget(title_label, stretch=100)
 

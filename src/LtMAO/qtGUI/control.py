@@ -156,24 +156,39 @@ def build_hash_helper(widget: QWidget):
             if hash_id == 0:
                 if abspath in (abspath_extracted, abspath_custom):
                     raise Exception(f'hash_helper: Error: Set hash path: {abspath} is already selected as another hash path. All hash paths must be different.')
-                hash_helper.CDTBHashes.local_dir = abspath
-                hash_helper.CDTBHashes.etag_path = lepath.join(abspath, 'etag.json')
-                hash_helper.CDTBHashes.sync_marker_path = lepath.join(
-                    abspath, '.sync-complete'
-                )
-                hash_helper.CDTBHashes.ETAG = {}
-                setting.set('CDTBHashes.local_dir', abspath)
+                sync_lock = hash_helper.CDTBHashes._sync_lock
+                if not sync_lock.acquire(blocking=False):
+                    QMessageBox.warning(
+                        widget,
+                        'CDTB sync in progress',
+                        'The CDTB hashes are currently syncing. Try changing the folder again after the sync finishes.',
+                    )
+                    return
+                try:
+                    hash_helper.CDTBHashes.local_dir = abspath
+                    hash_helper.CDTBHashes.etag_path = lepath.join(
+                        abspath, 'etag.json'
+                    )
+                    hash_helper.CDTBHashes.sync_marker_path = lepath.join(
+                        abspath, '.sync-complete'
+                    )
+                    hash_helper.CDTBHashes.ETAG = {}
+                    setting.set('CDTBHashes.local_dir', abspath)
+                    setting.save()
+                finally:
+                    sync_lock.release()
             elif hash_id == 1:
                 if abspath in (abspath_cdtb, abspath_custom):
                     raise Exception(f'hash_helper: Error: Set hash path: {abspath} is already selected as another hash path. All hash paths must be different.')
                 hash_helper.ExtractedHashes.local_dir = abspath
                 setting.set('ExtractedHashes.local_dir', abspath)
+                setting.save()
             else:
                 if abspath in (abspath_cdtb, abspath_extracted):
                     raise Exception(f'hash_helper: Error: Set hash path: {abspath} is already selected as another hash path. All hash paths must be different.')
                 hash_helper.CustomHashes.local_dir = abspath
                 setting.set('CustomHashes.local_dir', abspath)
-            setting.save()
+                setting.save()
             refresh_hash_sizes()
 
     def open_hash_path(hash_id):

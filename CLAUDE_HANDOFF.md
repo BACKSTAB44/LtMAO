@@ -31,11 +31,15 @@ Do not reintroduce permanent elapsed-time instrumentation unless explicitly requ
 4. `src/LtMAO/qtGUI/__init__.py`
 5. `src/LtMAO/qtGUI/control.py`
 6. `src/LtMAO/qtGUI/helper.py`
-7. `tests/test_hash_extraction_fastpath.py` (new)
-8. `tests/test_hash_sync_cache.py` (new)
-9. `tests/test_safe_thread.py` (new)
-10. `tests/test_wad_tool.py` (modified)
-11. `CLAUDE_HANDOFF.md` (this document)
+7. `src/LtMAO/qtGUI/log.py`
+8. `src/gui.py`
+9. `.github/workflows/python-checks.yml` (new)
+10. `.github/requirements-test.txt` (new)
+11. `tests/test_hash_extraction_fastpath.py` (new)
+12. `tests/test_hash_sync_cache.py` (new)
+13. `tests/test_safe_thread.py` (new)
+14. `tests/test_wad_tool.py` (modified)
+15. `CLAUDE_HANDOFF.md` (this document)
 
 ## Implementation summary
 
@@ -115,6 +119,19 @@ Do not reintroduce permanent elapsed-time instrumentation unless explicitly requ
 - Changing the CDTB hash folder now updates `local_dir`, `etag_path`, and `sync_marker_path` together and clears the in-memory ETag map.
 - CDTB folder changes acquire the same sync lock non-blockingly. If a sync is active, the GUI warns the user rather than changing paths while worker threads are reading/writing them.
 - The old tab-level `Sync CDTB now` button is absent.
+- The Changelog page displays `pref/changelog.txt` immediately when available, then starts a background refresh only when the page is opened. It no longer triggers a network request on every application launch.
+
+#### Splash removal and launch-path simplification — `qtGUI/__init__.py`, `qtGUI/log.py`, `src/gui.py`
+
+- Removed the entire `FastSplash` widget, splash construction/painting, splash log bridge, splash-only theme-path entry, and `qtGUI: Finish: Build splash screen.` message.
+- Removed the pre-window `on_splash` callback. The app now enters the Qt event loop and schedules main-window construction directly with `QTimer.singleShot(0, ...)`, preserving deferred control imports and startup error reporting.
+- Removed the splash-only logging bridge and the pre-GUI startup-log deque/replay path. Hash sync now starts after the main window is visible, so hash logs go directly to the normal GUI log.
+- `hash_helper.init()` now runs inside the background startup-sync worker instead of before the GUI is built. Page builders still call it as needed.
+- Removed the standalone `warm_requests_in_background` thread. Requests is still imported lazily by the worker that needs it (version check, hash sync, or changelog refresh).
+- The Changelog fetch is lazy: cached content is shown immediately on first open, and the latest version downloads in the background only if the user visits that page.
+- Shortcut setup now checks whether the root `LtMAO.lnk` already exists before importing `winLT`. The previous shortcut method only created a link when missing, so skipping that module import on normal launches preserves behavior.
+- Changed the unchanged-table log from `Sync hash (unchanged)` to `Sync hash`.
+- The splash used `res/themes/raora/appicon.ico`, but that same icon is still used by the main window, taskbar, tray and launch shortcut. Keep the image; only its splash use was removed.
 
 ## Regression tests added/expanded
 
@@ -154,10 +171,12 @@ Covers:
 
 ## Validation status and remaining caveats
 
-- No tests have been executed in the user's bundled Windows Python runtime by the assistant.
+- The assistant has not run tests inside the user's locally bundled `cpy` runtime.
+- A GitHub Actions workflow now runs on `windows-latest` with Python 3.13. It compiles all files under `src` and `tests`, then runs the focused hash, SafeThread, and WAD regression suites.
+- Test dependencies are pinned in `.github/requirements-test.txt` to match the bundled runtime versions: PySide6 6.8.2.1, pyzstd 0.16.2, xxhash 3.5.0, and requests 2.32.3.
+- The first CI run completed successfully on an earlier checkpoint. Check the latest run for the live branch HEAD before treating the latest splash/changelog changes as validated.
 - No benchmark was run; do not report measured performance gains. The user has confirmed subjectively that hash operations feel faster.
-- The repository currently has no `.github/workflows/` files, so there is no configured GitHub Actions test run to inspect.
-- The source changes and test definitions were inspected through GitHub, but actual Windows/PySide6/pyzstd runtime behavior remains to be verified in the app.
+- The source changes and test definitions were inspected through GitHub; actual interaction and startup timing still need a Windows GUI check.
 
 Recommended local validation from the repository root:
 
@@ -177,6 +196,14 @@ Then launch LtMAO on Windows and verify:
 7. A failed/partial refresh is retried on the next launch.
 8. Changing the CDTB folder updates its ETag/marker paths and is refused during an active sync.
 9. Representative large WAD extraction still produces expected hashes, including duplicate-payload cases.
+
+## GitHub Language statistics note
+
+- The source tree contains non-Python feature code and supporting resources, including `res/tools/ritoshark-bin2py/src/main.rs` (source for the bundled native BIN helper), six Maya `.mel` scripts under `src/LtMAO/lemon3d/lemon_maya`, Wwise `.wwu` work units and the `.wproj`, and Wwise XML/XSD/JSON schemas.
+- The repo also contains required runtime assets and binaries: bundled Python extensions/DLLs, Wwise tools/libraries, texture/audio helper executables, theme images, and the app icon.
+- No obvious "Other" files were identified as disposable startup baggage. These files support app features, external tool execution, or rebuilding/debugging bundled helpers. Do not delete them just to alter the language percentage.
+- The shared `res/themes/raora/appicon.ico` remains necessary for the main window/taskbar, system tray, and launcher shortcut; only its splash-screen use was removed.
+- The exact 1.5% breakdown was not independently resolved to individual file paths. GitHub Linguist calculates language statistics from detected programming/markup source bytes and excludes binary, vendored, generated, documentation, and data/prose files by default; the tree's non-Python file list alone is not enough to assert that every item contributes to "Other".
 
 ## Working constraints
 

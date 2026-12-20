@@ -3,11 +3,11 @@
 ## Repository state
 
 - Repository: `BACKSTAB44/LtMAO`
-- Working branch: `hash-helper-optimization`
-- Production/base branch: `ritobin-update`
+- Working branch: `nxt`
+- Production/base branch: `nxt`
 - Base commit: `17a65ad9d3c4e821cfec4adb7707b70c6f1a6cce`
 - The implementation audit was completed on the current source tree before this handoff-only update. Use the live `hash-helper-optimization` HEAD as the source of truth rather than pinning a commit from an earlier handoff revision.
-- The branch is based directly on `ritobin-update` with no production-branch edits. Recheck the live branch comparison before further work because this handoff document is committed separately.
+- The branch is based directly on `nxt` with no production-branch edits. Recheck the live branch comparison before further work because this handoff document is committed separately.
 - Production branch was not modified. Continue work on `hash-helper-optimization` unless explicitly asked otherwise.
 
 ## User priorities and feedback
@@ -23,7 +23,7 @@ User also asked to:
 
 Do not reintroduce permanent elapsed-time instrumentation unless explicitly requested.
 
-## Current changed paths relative to `ritobin-update`
+## Current changed paths relative to `nxt`
 
 1. `src/LtMAO/hash_helper.py`
 2. `src/LtMAO/pyRitoFile/bin_hash_extract.py`
@@ -109,7 +109,7 @@ Do not reintroduce permanent elapsed-time instrumentation unless explicitly requ
 
 #### `src/LtMAO/qtGUI/__init__.py`
 
-- Local version is read before title-bar construction, so the first visible main-window frame already shows `LtMAO-ritobin-update V<version>`.
+- Local version is read before title-bar construction, so the first visible main-window frame already shows `LtMAO-nxt V<version>`.
 - The asynchronous online version check still updates the title if a newer remote version exists.
 - The only manual sync button is the yellow **`🟡 Update Hashes`** button immediately to the left of **`🟣 Tray`**.
 - It runs `CDTBHashes.sync_all(force=True, report_up_to_date=True)` in a worker thread, so it bypasses the six-hour cache but still uses ETags to avoid unnecessary large downloads.
@@ -255,4 +255,4 @@ Then launch LtMAO on Windows and verify:
 - Preserve hash mappings, WAD behavior, and source priority.
 - Do not reintroduce permanent timing/profiling instrumentation unless explicitly requested.
 - Do not claim speedups as measured without repeatable benchmarks.
-- Do not merge into `ritobin-update` without the user's explicit instruction.
+- Do not merge into `nxt` without the user's explicit instruction.

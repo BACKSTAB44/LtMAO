@@ -12,43 +12,17 @@ HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
 # Hash tables rarely change; avoid six network requests on every GUI launch.
 CDTB_SYNC_INTERVAL_SECONDS = 6 * 60 * 60
 
-# Keep pre-GUI hash messages in memory rather than creating a startup log file.
-_STARTUP_LOG_LOCK = threading.Lock()
-_STARTUP_LOG_BUFFER = deque(maxlen=512)
-
-
 def _startup_log(message):
-    """Send hash-sync logs to stdout or briefly buffer them until the GUI is ready."""
-    with _STARTUP_LOG_LOCK:
-        stream = getattr(sys, 'stdout', None)
-        if stream is not None:
-            try:
-                stream.write(f'{message}\n')
-                stream.flush()
-                return
-            except Exception:
-                pass
-        _STARTUP_LOG_BUFFER.append(str(message))
-
-
-def flush_startup_log():
-    """Replay buffered startup messages after the GUI has connected its log."""
+    """Write a hash-sync message when the application's log is available."""
     stream = getattr(sys, 'stdout', None)
     if stream is None:
-        return 0
+        return
+    try:
+        stream.write(f'{message}\\n')
+        stream.flush()
+    except Exception:
+        pass
 
-    flushed = 0
-    with _STARTUP_LOG_LOCK:
-        while _STARTUP_LOG_BUFFER:
-            message = _STARTUP_LOG_BUFFER.popleft()
-            try:
-                stream.write(f'{message}\n')
-                stream.flush()
-            except Exception:
-                _STARTUP_LOG_BUFFER.appendleft(message)
-                break
-            flushed += 1
-    return flushed
 
 def get_hash_separator(filename):
     # space separator in hashes txt
@@ -239,7 +213,7 @@ class CDTBHashes:
                             with sync_success_lock:
                                 sync_success[filename] = True
                             _startup_log(
-                                f'hash_helper: Finish: Sync hash (unchanged): {local_file}'
+                                f'hash_helper: Finish: Sync hash: {local_file}'
                             )
                             return
                         raise RuntimeError(

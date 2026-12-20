@@ -6,16 +6,19 @@
 - Working branch: `hash-helper-optimization`
 - Production/base branch: `ritobin-update`
 - Base commit: `17a65ad9d3c4e821cfec4adb7707b70c6f1a6cce`
-- Current code/test HEAD before this handoff refresh: `17dfb4e682002d70292b1097fc2dfc5dd0eec602`
-- Branch comparison before this handoff refresh: 30 commits ahead, 0 behind `ritobin-update`.
-- The branch is based directly on the production branch baseline. `ritobin-update` has not been modified.
-- Continue on `hash-helper-optimization`; do not merge unless the user explicitly asks.
+- The feature branch is based directly on that production commit. Latest comparison before this handoff revision: 30 commits ahead, 0 behind.
+- `ritobin-update` has not been modified. Keep further work isolated on `hash-helper-optimization` unless explicitly asked otherwise.
+- Use the live feature-branch HEAD; do not rely on commit hashes from older handoff notes.
 
-## Goal and user feedback
+## Goals and user feedback
 
-This branch contains hash-sync and WAD/BIN extraction optimizations, plus GUI improvements. The user has confirmed that hashes are faster in their environment. They also asked to remove unnecessary elapsed-time tracking. Do not describe the speedup as benchmarked: no repeatable benchmark was run by the assistant.
+This branch improves CDTB hash synchronization and WAD hash extraction while keeping LtMAO responsive. The user confirmed that hash operations are now faster. They also asked to remove elapsed-time tracking, show the local version in the initial title bar frame, and add a manual **Update Hashes** button.
 
-## Changed paths relative to `ritobin-update`
+No performance benchmark was run by the assistant. The user's report that hashes are faster is qualitative feedback, not a measured speedup.
+
+## Changes relative to `ritobin-update`
+
+Nine paths differ from the base, including this handoff document:
 
 1. `src/LtMAO/hash_helper.py`
 2. `src/LtMAO/pyRitoFile/bin_hash_extract.py`
@@ -25,121 +28,124 @@ This branch contains hash-sync and WAD/BIN extraction optimizations, plus GUI im
 6. `tests/test_hash_extraction_fastpath.py` (new)
 7. `tests/test_hash_sync_cache.py` (new)
 8. `tests/test_wad_tool.py` (modified)
-9. `CLAUDE_HANDOFF.md` (this handoff)
+9. `CLAUDE_HANDOFF.md` (this document)
 
-## 1. BIN hash extraction fast path
-
-File: `src/LtMAO/pyRitoFile/bin_hash_extract.py`
+### 1. BIN hash extraction fast path — `bin_hash_extract.py`
 
 - `_scan_mode()` tries the common 4-byte `Hash` layout first.
-- The more expensive recursive `resolve_object_body_hash_widths()` fallback is used only when the narrow scan does not find a valid result.
-- Candidate game paths are held in an entry-local map, so failed narrow scans cannot leak misaligned strings or false positives into the final output.
-- Tests cover the normal narrow path (resolver not called) and the wide-hash fallback.
+- The recursive `resolve_object_body_hash_widths()` fallback is only used when the narrow scan cannot produce a valid result.
+- Candidate game paths are collected in an entry-local map, so failed narrow scans cannot leak false-positive or misaligned strings into the result.
+- Tests cover the common narrow path (resolver not called) and a wide-hash layout (resolver used as fallback).
 
-## 2. WAD extraction and reader optimizations
+### 2. WAD extraction and CDTB synchronization — `hash_helper.py`
 
-Files: `src/LtMAO/hash_helper.py`, `src/LtMAO/pyRitoFile/wad.py`
+#### WAD hash extraction
 
-- Added `_unique_wad_payloads(chunks)` to skip repeated WAD entries that point at the same payload. Identity is `(offset, compressed_size, decompressed_size, compression_type, extension)`; extension is retained because it affects parser selection.
-- WAD candidates are processed in batches, with local per-batch maps and a bounded worker count.
-- BIN payloads use the low-allocation BIN walker, with the regular reader as a recovery fallback.
-- WAD chunk TOCs are read as one byte block and decoded with `struct.Struct.iter_unpack()` instead of multiple small reads per field.
-- Added packed TOC layouts: v1 `<QIIIB?H`, v2/v3 `<QIIIB?HQ`.
-- Common extension matching uses sets/tuples for simple and compound extensions; legacy suffix matching remains as fallback.
-- `WAD.un_hash()` performs direct lookups and preserves priority: LCU first, then game. Unknown hashes remain untouched.
-- Extraction logs retain counts and decompressed MiB, but do not track elapsed time.
+- Added `_unique_wad_payloads(chunks)` to skip repeated WAD entries that point to the same payload. The identity is `(offset, compressed_size, decompressed_size, compression_type, extension)`; extension remains part of the key because it affects parser selection.
+- WAD candidate work is processed in batches with per-batch maps and a small worker budget.
+- The low-allocation BIN hash extraction path is used for BIN payloads.
+- Extraction summaries retain useful counts (candidate chunks, duplicates skipped, direct assets, recovery scans, BIN/SKN/SKL/unknown counts, and decompressed MiB), but no elapsed-time measurements.
 
-## 3. CDTB hash synchronization
+#### CDTB data source and sync
 
-File: `src/LtMAO/hash_helper.py`
+- The six tables synced are `hashes.binentries.txt`, `hashes.binhashes.txt`, `hashes.bintypes.txt`, `hashes.binfields.txt`, `hashes.game.txt`, and `hashes.lcu.txt`.
+- The remote URL is the CommunityDragon CDN mirror for the `CommunityDragon/Data` repository's `hashes/lol` data.
+- `requests` is imported lazily inside sync workers, not during normal module import.
+- Downloads use streamed responses, a `(10, 60)` timeout, and context-managed responses.
+- Conditional GET sends saved ETags. A valid HTTP 304 leaves an unchanged local file untouched.
+- HTTP 200 downloads are written to `.download.tmp` and only replace the old table after a successful transfer.
+- `sync_all(force=False)` uses a six-hour local cache only when all expected tables exist and the cache fingerprints still match.
+- `sync_all(force=True)` bypasses that six-hour cache but still uses valid ETags to avoid downloading unchanged tables.
 
-### Network and file handling
+#### Manual edits to `etag.json` now invalidate the cache
 
-- `requests` is imported inside the sync worker, avoiding its import cost during normal GUI/module initialization.
-- Downloads are streamed; responses are closed with a context manager and use timeout `(10, 60)`.
-- ETags enable conditional requests. A valid HTTP 304 keeps the existing local file; changed or unvalidated files are downloaded.
-- HTTP 200 downloads go to `.download.tmp` and replace the destination only after a successful transfer.
-- ETag metadata is saved atomically to `etag.json`.
-- The six expected upstream tables are `ALL_HASHES`: four BIN tables plus `hashes.game.txt` and `hashes.lcu.txt`.
-- The remote source is CommunityDragon Data at `https://raw.communitydragon.org/data/hashes/lol/`.
+- The sync marker stores a SHA-256 fingerprint of the exact `etag.json` bytes.
+- At startup, the current ETag file is fingerprinted and compared with the successful-sync marker.
+- Renaming/removing an ETag key, changing a value, deleting the file, or making the JSON invalid prevents the six-hour skip. A fresh remote check then runs; invalid/missing ETag data is handled without aborting startup.
+- This specifically fixes the case where manually renaming an ETag entry previously had no effect because the recent-sync marker short-circuited before `etag.json` was read.
 
-### Six-hour cache and local-edit detection
+#### Local CDTB `.txt` changes now invalidate the cache
 
-- Normal startup uses a six-hour cache (`CDTB_SYNC_INTERVAL_SECONDS = 6 * 60 * 60`) only when all six expected files exist and both the ETag metadata and local table signatures match the successful-sync marker.
-- The marker is JSON and contains:
-  - `synced_at`
-  - `etag_sha256` — SHA-256 of the saved `etag.json` bytes
-  - `txt_files` — metadata signatures for every local `.txt` file under the CDTB directory
-- Each text-file signature stores relative path, size, `mtime_ns`, and `ctime_ns`. This is a cheap metadata scan; it does not reread/hash the 223 MB game table on every launch.
-- Editing, renaming, or deleting entries in `etag.json` invalidates the cache and triggers a new remote check. Removing/renaming a known table's ETag means its request has no `If-None-Match` validator, so that table is downloaded again.
-- Editing a known local CDTB table invalidates the cache and clears that table's ETag in memory for that sync. This is important: it forces a full response for that table rather than allowing a 304 to leave the local edit in place. The server copy replaces the modified local file.
-- Adding/changing another local `.txt` file also invalidates the cache and rechecks the six supported upstream tables. Only the six names in `ALL_HASHES` are downloaded from CommunityDragon by this sync path.
-- Missing tables, missing/invalid ETag JSON, a missing/stale marker, or `force=True` trigger a check.
-- The marker is rewritten only when all six syncs succeed. Partial failures do not refresh the cache.
-- `sync_all(force=False)` is the normal cached path. `sync_all(force=True)` bypasses the six-hour cache but still uses valid ETags for unchanged files.
+- `CDTBHashes.local_txt_signatures()` walks the CDTB hash folder and records a cheap signature for every local `.txt` file: relative path, size, modification time, and change/creation time in nanoseconds.
+- The signatures are metadata-only; they do not read or hash the huge table contents on every application launch.
+- The successful-sync marker stores this signature list. Any changed, removed, added, or renamed local `.txt` file causes a remote check instead of the six-hour early return.
+- When one of the six known CDTB tables differs from its saved signature, only that table's ETag is removed before syncing. Its request is therefore unconditional and downloads the CommunityDragon copy, instead of accepting a 304 that would leave a manually edited local table in place. The other tables retain their ETags and can return 304.
+- After all six sync requests succeed, the marker is atomically updated with the new ETag fingerprint and current local `.txt` signatures. If sync fails, the previous successful marker is not advanced.
 
-### Download log context from the user
+#### Logging and timing
 
-The user's original first-sync log showed all six files downloading with HTTP 200. `hashes.game.txt` was about 223 MB and took approximately 37.5 seconds; all six syncs completed in about 37.7 seconds. This was the initial full download, not overhead from elapsed-time tracking. The branch still emits approximate per-MiB progress messages during an actual download.
+- Removed `time.perf_counter()` and elapsed-duration output from hash syncing and extraction. `time.time()` remains only for checking the age of the six-hour cache.
+- A manual check reports `hash_helper: Hashes are already up to date.` when it succeeds without downloading any tables.
+- A changed table is reported through the normal sync/download messages.
+- Progress messages approximately every MiB remain during actual downloads; they are not elapsed-time profiling.
 
-### Timing
+### 3. WAD reader and hash lookup — `wad.py`
 
-- Removed `time.perf_counter()` and elapsed-time output from `hash_helper.py`.
-- `time.time()` remains only for the six-hour cache age and marker timestamp, not performance profiling.
+- WAD chunk TOCs are read as one bulk byte block and decoded with `struct.Struct.iter_unpack()`, instead of issuing multiple small reads per field per chunk.
+- Packed layouts:
+  - v1: `<QIIIB?H`
+  - v2/v3: `<QIIIB?HQ`
+- Extension detection uses fast set membership for common simple extensions and a tuple for compound extensions such as `template.html` and `min.js`; legacy suffix matching remains as fallback.
+- `WAD.un_hash()` uses direct game/LCU lookups. LCU priority is preserved ahead of game, matching the existing hash-table lookup order. Unknown hashes remain unchanged.
 
-## 4. GUI changes
+### 4. GUI startup and hash controls — `qtGUI/__init__.py`, `qtGUI/control.py`
 
-Files: `src/LtMAO/qtGUI/__init__.py`, `src/LtMAO/qtGUI/control.py`
+#### Initial title version
 
-### Initial title-bar version
+- `read_local_version()` reads the local `version` file.
+- `build_main_window()` reads and stores the version before building the title bar.
+- The first main-window frame therefore displays `LtMAO-ritobin-update V<local-version>`; it no longer waits for the asynchronous online version check to append the local version.
+- The background version check still updates the title if it finds a newer remote version.
 
-- The local `version` file is read before constructing the title bar.
-- The first visible main-window frame includes `LtMAO-ritobin-update V<local-version>` rather than showing the app name first and appending the version later.
-- The asynchronous online version check remains in the background and only changes the title when a newer remote version is found.
+#### New title-bar button
 
-### Update Hashes title-bar button
+- Added **`🟡 Update Hashes`** immediately to the left of the existing **`🟣 Tray`** button.
+- Clicking it calls `CDTBHashes.sync_all(force=True, report_up_to_date=True)` on a `SafeThread`, so network checks and downloads do not block the GUI.
+- The button is disabled while the worker is running and re-enabled through a queued Qt signal on the GUI thread.
+- It checks the remote CommunityDragon data even when the six-hour startup cache is fresh. If nothing needs downloading, the console reports `Hashes are already up to date.`
 
-- Added `🟡 Update Hashes` to the title bar, immediately to the left of `🟣 Tray`.
-- Clicking it runs `CDTBHashes.sync_all(force=True, report_up_to_date=True)` in a `SafeThread`, so network activity does not block the GUI.
-- The button is disabled while its worker runs and re-enabled through a Qt queued signal on the GUI thread.
-- It checks CommunityDragon using ETags: unchanged tables return 304 and stay local; changed/unvalidated tables download.
-- When no table is downloaded, the console logs exactly: `hash_helper: Hashes are already up to date.`
-- When tables are downloaded, the normal sync completion output is used.
-- The existing `🔄 Sync CDTB now` button remains on the hash-helper tool page and continues to force a sync.
+#### Existing hash-helper page control
 
-## 5. Tests added/modified
+- The hash-helper page also has a `🔄 Sync CDTB now` control, which runs `CDTBHashes.sync_all(force=True)` in a worker thread.
 
-- `tests/test_hash_extraction_fastpath.py`:
-  - common narrow BIN layout avoids the recursive resolver;
-  - wide layout uses the recovery resolver;
-  - identical WAD payloads are deduplicated while differing extensions remain distinct.
-- `tests/test_hash_sync_cache.py`:
-  - fresh successful cache skips network requests;
-  - renamed, missing, and malformed ETag metadata invalidate the cache;
-  - editing a known local CDTB table clears its ETag so it is downloaded again;
-  - adding another local `.txt` file invalidates the cache;
-  - force refresh bypasses the cache;
-  - missing expected tables force a refresh.
-- `tests/test_wad_tool.py`:
-  - bulk v1/v2/v3 TOC decoding and checksum behavior;
-  - common, compound, and legacy extension matching;
-  - LCU-first lookup, game-table fallback, and unknown-hash preservation.
+### 5. Tests added/modified
 
-## Validation status
+`tests/test_hash_extraction_fastpath.py`:
+- Common BIN layout avoids the recursive width resolver.
+- Wide layout invokes the resolver fallback.
+- Duplicate payload identities are removed, while same offsets with different extensions are retained.
 
-The tests have been authored and updated, but were not executed in the assistant environment or the user's Windows runtime. No GitHub Actions workflows are configured in this repository, so there is no CI result to report. Do not claim the tests pass. Run the relevant modules with the bundled Windows interpreter (`cpy/python.exe`) before merging.
+`tests/test_hash_sync_cache.py`:
+- Recent valid sync marker skips network requests.
+- Manual ETag rename invalidates the cache.
+- Missing ETag file invalidates the cache.
+- Invalid ETag JSON triggers a refresh instead of aborting.
+- Editing a known local table clears only that table's ETag so it is re-downloaded.
+- Adding/changing another local CDTB `.txt` invalidates the cached check.
+- Forced refresh bypasses the recent marker.
+- A missing table forces refresh.
 
-Recommended verification:
-1. Start normally with a valid recent marker and unchanged files; confirm the six-hour cache skips requests.
-2. Rename/delete a known key in `etag.json`; confirm startup sync runs and requests the table whose validator is missing.
-3. Edit `hashes.game.txt` locally; confirm the next sync downloads the server version rather than accepting a 304.
-4. Click `🟡 Update Hashes` with no upstream changes; confirm the exact “Hashes are already up to date” console message.
-5. Click it when upstream has changed; confirm only changed tables are downloaded and the UI remains responsive.
-6. Run `tests/test_hash_sync_cache.py`, `tests/test_hash_extraction_fastpath.py`, and `tests/test_wad_tool.py`; then validate WAD extraction against known expected mappings.
+`tests/test_wad_tool.py`:
+- Bulk WAD v1/v2/v3 TOC decoding and checksum handling.
+- Common, compound, and legacy extension cases.
+- LCU-first lookup, game-table fallback, and preservation of unknown hashes.
+
+**Validation status:** The assistant has not executed these tests in the user's bundled Windows runtime. No measured performance benchmark has been run. Run the relevant test modules and exercise the GUI on Windows before merging.
+
+## Suggested Windows verification
+
+1. Launch the app and confirm the local version is already present on the first visible main-window frame.
+2. Confirm **Update Hashes** appears immediately to the left of **Tray** with the yellow marker.
+3. Click **Update Hashes** with no remote changes; expect `Hashes are already up to date.` and verify the window remains responsive.
+4. Edit or rename an entry in `pref/hashes/cdtb_hashes/etag.json`, relaunch, and confirm the six-hour cache is bypassed.
+5. Edit a known CDTB table such as `hashes.game.txt`, relaunch, and confirm that table is downloaded again while unchanged tables use ETags.
+6. Add or remove a `.txt` file in the CDTB hash folder and confirm the cached check is invalidated.
+7. Launch within six hours without editing any cache files; confirm the local-cache skip occurs.
+8. Run the three relevant test modules with the bundled interpreter and test a representative WAD extraction against known expected hashes.
 
 ## Working constraints
 
-- Keep network sync, directory scans, and extraction off the GUI thread.
-- Do not reintroduce permanent elapsed-time instrumentation unless explicitly requested.
-- The user prefers practical changes and honest reporting; do not claim measured speedups or passing tests without evidence.
-- Keep all ongoing work on `hash-helper-optimization`; do not alter `ritobin-update` without explicit instruction.
+- Keep network and heavy extraction work off the GUI thread.
+- Do not reintroduce permanent timing/profiling instrumentation unless explicitly requested.
+- Do not claim speedups as measured without repeatable benchmarks.
+- Do not merge into `ritobin-update` without the user's explicit instruction.

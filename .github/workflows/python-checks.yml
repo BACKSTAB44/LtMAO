@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: full-branch-audit-hash-helper-optimization-fbx-diagnostic
+  group: full-branch-audit-hash-helper-optimization-fbx-worker
   cancel-in-progress: true
 
 jobs:

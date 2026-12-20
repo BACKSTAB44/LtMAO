@@ -1,6 +1,6 @@
 # requests costs ~0.5 s to import on Windows. It is imported lazily inside the
 # sync worker so importing hash_helper never delays the GUI.
-import os, os.path, json, traceback, threading, sys
+import os, os.path, json, hashlib, traceback, threading, sys
 from collections import deque
 from time import time
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
@@ -262,54 +262,93 @@ class CDTBHashes:
     @staticmethod
     def sync_all(force=False, report_up_to_date=False):
         with CDTBHashes._sync_lock:
-            # A successful sync is cached for six hours. The GUI already loads
-            # the local hash tables immediately, so repeating six remote checks
-            # on every relaunch only delays the completion log without helping
-            # the current session. Missing local tables always force a refresh.
             local_files_exist = all(
                 os.path.isfile(CDTBHashes.local_file(filename))
                 for filename in ALL_HASHES
             )
-            try:
-                marker_mtime = os.path.getmtime(CDTBHashes.sync_marker_path)
-            except OSError:
-                marker_mtime = 0
 
+            # The cache marker stores a fingerprint of etag.json. This means
+            # manual edits (including renaming/removing an ETag entry) invalidate
+            # the six-hour shortcut and force a fresh check against CommunityDragon.
+            etag_data = {}
+            etag_fingerprint = None
+            try:
+                with open(CDTBHashes.etag_path, 'rb') as etag_file:
+                    etag_bytes = etag_file.read()
+                loaded_etags = json.loads(etag_bytes.decode('utf-8'))
+                if isinstance(loaded_etags, dict):
+                    etag_data = loaded_etags
+                    etag_fingerprint = hashlib.sha256(etag_bytes).hexdigest()
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                pass
+
+            marker_timestamp = 0
+            marker_fingerprint = None
+            try:
+                with open(CDTBHashes.sync_marker_path, 'r', encoding='utf-8') as marker:
+                    marker_data = json.load(marker)
+                if isinstance(marker_data, dict):
+                    marker_timestamp = float(marker_data.get('synced_at', 0))
+                    marker_fingerprint = marker_data.get('etag_sha256')
+            except (OSError, ValueError, TypeError):
+                pass
+
+            etag_cache_matches = (
+                etag_fingerprint is not None
+                and marker_fingerprint == etag_fingerprint
+            )
             if (
                 not force
                 and local_files_exist
-                and marker_mtime
-                and time() - marker_mtime < CDTB_SYNC_INTERVAL_SECONDS
+                and marker_timestamp
+                and etag_cache_matches
+                and time() - marker_timestamp < CDTB_SYNC_INTERVAL_SECONDS
             ):
-                age = max(0, int(time() - marker_mtime))
+                age = max(0, int(time() - marker_timestamp))
                 _startup_log(
                     f'hash_helper: Finish: Sync all hashes (local cache, '
                     f'{age // 3600}h {(age % 3600) // 60}m old).'
                 )
                 return True
 
-            # read etags
-            CDTBHashes.ETAG = {}
-            if os.path.exists(CDTBHashes.etag_path):
-                with open(CDTBHashes.etag_path, 'r', encoding='utf-8') as f:
-                    CDTBHashes.ETAG = json.load(f)
+            if etag_fingerprint is None:
+                _startup_log(
+                    'hash_helper: ETag cache is missing or invalid; checking all hashes.'
+                )
 
+            CDTBHashes.ETAG = etag_data
             changed_files = []
             sync_succeeded = CDTBHashes.sync_hashes(
                 *ALL_HASHES,
                 changed_files=changed_files,
             )
 
-            # write etags regardless of partial failures, preserving any
-            # validators learned from successful requests.
-            with open(CDTBHashes.etag_path, 'w+', encoding='utf-8') as f:
-                json.dump(CDTBHashes.ETAG, f, indent=4, ensure_ascii=False)
+            # Save validators atomically, including any learned from successful
+            # requests when another table failed.
+            etag_bytes = json.dumps(
+                CDTBHashes.ETAG,
+                indent=4,
+                ensure_ascii=False,
+            ).encode('utf-8')
+            os.makedirs(os.path.dirname(CDTBHashes.etag_path), exist_ok=True)
+            temporary_etag = CDTBHashes.etag_path + '.tmp'
+            with open(temporary_etag, 'wb') as etag_file:
+                etag_file.write(etag_bytes)
+            os.replace(temporary_etag, CDTBHashes.etag_path)
 
             if sync_succeeded:
+                marker_data = {
+                    'synced_at': time(),
+                    'etag_sha256': hashlib.sha256(etag_bytes).hexdigest(),
+                }
+                marker_bytes = json.dumps(
+                    marker_data,
+                    separators=(',', ':'),
+                ).encode('ascii')
                 os.makedirs(os.path.dirname(CDTBHashes.sync_marker_path), exist_ok=True)
                 temporary_marker = CDTBHashes.sync_marker_path + '.tmp'
-                with open(temporary_marker, 'w', encoding='ascii') as marker:
-                    marker.write(str(time()))
+                with open(temporary_marker, 'wb') as marker:
+                    marker.write(marker_bytes)
                 os.replace(temporary_marker, CDTBHashes.sync_marker_path)
 
             if report_up_to_date and sync_succeeded and not changed_files:
@@ -317,7 +356,6 @@ class CDTBHashes:
             else:
                 _startup_log('hash_helper: Finish: Sync all hashes.')
             return sync_succeeded
-
 
 class ExtractedHashes:
     # extracted hash

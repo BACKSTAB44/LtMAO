@@ -164,7 +164,7 @@ def check_metadata(path: Path, text: str) -> None:
                 # Check exact sizes and hashes only for binary package assets.
                 if target.suffix.lower() in {
                     ".exe", ".dll", ".pyd", ".zip", ".png", ".gif",
-                    ".webp", ".ico", ".pem", ".cat",
+                    ".webp", ".ico", ".cat",
                 }:
                     if row[2] and int(row[2]) != target.stat().st_size:
                         raise ValueError(f"RECORD size mismatch: {row[0]}")

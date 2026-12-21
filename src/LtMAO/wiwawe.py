@@ -7,6 +7,9 @@ input_dir = f'{wiwawe_dir}/input'
 ouput_dir = f'{wiwawe_dir}/output'
 
 def copy_wav_to_input(wav_files):
+    # Work folders are created only when a conversion actually runs.
+    os.makedirs(input_dir, exist_ok=True)
+    os.makedirs(ouput_dir, exist_ok=True)
     map_sounds = {}
     for wav_file in wav_files:
         basename = lepath.ext(os.path.basename(wav_file), '.wav', '')
@@ -45,12 +48,9 @@ def copy_output_to_wem(map_sounds):
                 shutil.copy2(map_wems[basename], wem_file)
 
 def reset_cache():
-    shutil.rmtree(input_dir, ignore_errors=True)
-    shutil.rmtree(ouput_dir, ignore_errors=True)
-    os.makedirs(input_dir, exist_ok=True)
-    os.makedirs(ouput_dir, exist_ok=True)
-    if os.path.exists(wsources_file):
-        os.remove(wsources_file)
+    # Remove the whole work folder; it is recreated on the next conversion, so
+    # nothing is left behind in pref/ once a conversion has finished.
+    shutil.rmtree(wiwawe_dir, ignore_errors=True)
 
 def wav2wem(wav_files):
     map_sounds = copy_wav_to_input(wav_files)
@@ -73,6 +73,5 @@ def ogg2wem(ogg_files):
         
 
 def init():
-    os.makedirs(wiwawe_dir, exist_ok=True)
-    os.makedirs(input_dir, exist_ok=True)
-    os.makedirs(ouput_dir, exist_ok=True)
+    # Nothing to prepare: work folders are created by the first conversion.
+    pass

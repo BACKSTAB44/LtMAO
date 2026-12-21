@@ -399,6 +399,7 @@ def after_window_shown():
         )
 
     QTimer.singleShot(0, build_initial_page)
+    control.start_background_prepare()
 
     # Run the standard startup checks once the main window is visible.
     updater_ui.init(qtwidgets)

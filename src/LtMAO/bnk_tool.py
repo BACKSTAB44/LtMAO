@@ -338,8 +338,9 @@ class Inspector:
     
     @staticmethod
     def reset_cache():
+        # The folder is created on demand (get_cache_dir), so opening the tab or
+        # clearing the cache never leaves an empty pref/bnk_tool behind.
         rmtree(Inspector.cache_dir, ignore_errors=True)
-        os.makedirs(Inspector.cache_dir, exist_ok=True)
 
     def __init__(self, audio_path, events_path='', bin_path='', volume=0.5):
         self.volume = volume
@@ -469,12 +470,14 @@ class Inspector:
             BankHelper.set_bkhd_chunk(output_file, original_bkhd)
 
     def get_cache_dir(self):
-        return lepath.join(
+        cache_dir = lepath.join(
             Inspector.cache_dir, 
             lepath.ext(os.path.basename(self.audio_path), '.bnk', '') 
             if self.is_bnk 
             else lepath.ext(os.path.basename(self.audio_path), '.wpk', '')
-    )
+        )
+        os.makedirs(cache_dir, exist_ok=True)
+        return cache_dir
 
     def get_cache_wem_file(self, wem_id):
         return lepath.join(self.get_cache_dir(), f'{wem_id}.wem')
@@ -781,4 +784,5 @@ def guess_events_bnk(bank_file):
        
 
 def init():
-    os.makedirs(Inspector.cache_dir, exist_ok=True)
+    # Nothing to prepare: the cache folder is created when a bank is inspected.
+    pass

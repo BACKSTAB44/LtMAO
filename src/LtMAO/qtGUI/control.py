@@ -95,6 +95,100 @@ def on_page_id_changed(event, page_id):
         setting.set('qtGUI.page_id', page_id)
         setting.save()
 
+# --- background preparation -------------------------------------------------
+# Opening a tool page for the first time used to import its modules (audio DLLs,
+# parsers...) and build and style its widgets in one go on the GUI thread, which
+# showed up as a short freeze. After the window is up we import those modules
+# on a worker thread and build the pages one at a time on idle ticks, so a first
+# click only has to show an already finished page.
+PREWARM_MODULES = (
+    'bnk_tool', 'wiwawe', 'hash_helper', 'pyRitoFile', 'mask_viewer',
+    'hapiBin', 'bumpath', 'wad_tool', 'sborf', 'sco2scb', 'texsmart',
+)
+# Pages that are never built ahead of time: they touch the registry, Maya or
+# FBX tooling, and are rarely opened.
+NO_PREBUILD_PAGE_IDS = (8, 13)
+# Opened first, since they were the ones that stuttered.
+PREBUILD_FIRST_PAGE_IDS = (10, 11)
+PREBUILD_START_DELAY_MS = 900
+PREBUILD_STEP_DELAY_MS = 120
+
+
+def _prewarm_imports():
+    from importlib import import_module
+    for name in PREWARM_MODULES:
+        try:
+            import_module(f'{__package__.rsplit(".", 1)[0]}.{name}')
+        except Exception as error:
+            print(f'qtGUI: Prewarm skipped {name}: {error}')
+
+
+def _prebuild_order():
+    first = [c for c in all if c.page_id in PREBUILD_FIRST_PAGE_IDS]
+    rest = [
+        c for c in all
+        if c.page_id not in PREBUILD_FIRST_PAGE_IDS
+        and c.page_id not in NO_PREBUILD_PAGE_IDS
+        and c.page_id != 100
+    ]
+    return [c for c in first + rest if not c.built]
+
+
+def prebuild_page(c):
+    """Build and style a hidden page now. Returns True when it is ready."""
+    if c.built:
+        return True
+    try:
+        c.build_command(c.content)
+        for child in c.content.findChildren(QWidget):
+            child.ensurePolished()
+    except Exception as error:
+        # Leave it unbuilt: opening the page builds it again and reports normally.
+        print(f'qtGUI: Prebuild skipped {c.name.splitlines()[-1]}: {error}')
+        # Undo the half-built page so a later build starts from a clean widget.
+        layout = c.content.layout()
+        if layout is not None:
+            QWidget().setLayout(layout)
+        for child in c.content.findChildren(QWidget):
+            child.deleteLater()
+        return False
+    c.built = True
+    return True
+
+
+def start_background_prepare(delay_ms=PREBUILD_START_DELAY_MS):
+    """Call once after the main window is shown."""
+    import threading
+    state = {'queue': None, 'imports_done': False}
+
+    def step():
+        if not state['imports_done']:
+            QTimer.singleShot(PREBUILD_STEP_DELAY_MS, step)
+            return
+        if state['queue'] is None:
+            state['queue'] = _prebuild_order()
+        while state['queue']:
+            c = state['queue'].pop(0)
+            if c.built:
+                continue
+            prebuild_page(c)
+            break
+        if state['queue']:
+            QTimer.singleShot(PREBUILD_STEP_DELAY_MS, step)
+
+    def imports_worker():
+        _prewarm_imports()
+        state['imports_done'] = True
+
+    def begin():
+        threading.Thread(
+            target=imports_worker, name='ltmao-prewarm', daemon=True
+        ).start()
+        step()
+
+    QTimer.singleShot(delay_ms, begin)
+
+
 all = [
     Control('📖\nhash_helper', 1, lambda widget: build_hash_helper(widget)),
     Control('🎬\nmask_viewer', 2, lambda widget: build_mask_viewer(widget)),
@@ -2336,7 +2430,13 @@ def build_bnk_tool(widget: QWidget):
                             )
                         qtwidgets.select_cd = 0.0
                         qtwidgets.is_selecting = False
-            time.sleep(fixed_delta_time)
+            # Poll at 60 Hz only while a selection countdown is running; idle
+            # waiting at a relaxed rate keeps the GUI thread's GIL share free.
+            time.sleep(
+                fixed_delta_time
+                if qtwidgets.is_selecting
+                else 0.05
+            )
     # autoplay checkbox
     auto_playcheckbox = QCheckBox()
     auto_playcheckbox.setChecked(setting.get('bnk_tool.auto_play', True))

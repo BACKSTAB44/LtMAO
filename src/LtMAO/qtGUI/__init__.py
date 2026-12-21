@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
-from . import helper, log
+from . import helper, log, updater_ui
 
 # The control module imports every tool page's widget classes. Load it only
 # after QApplication exists and main-window construction has started.
@@ -340,29 +340,6 @@ def read_local_version():
         return ''
 
 
-def check_version():
-    version = qtwidgets.local_version
-    if not version:
-        print('qtGUI: check_version: Local version is unavailable.')
-        return
-
-    import requests
-
-    try:
-        remote_file = 'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/nxt/version'
-        response = requests.get(remote_file, timeout=(3, 8))
-        response.raise_for_status()
-        remote_version = response.text.strip()
-        if version != remote_version:
-            title = (
-                f' LtMAO-nxt V{version} - New version found: '
-                f'{remote_version}, redownload LtMAO to update.'
-            )
-            qtwidgets.version_bridge.title_ready.emit(title)
-    except Exception as error:
-        print(f'qtGUI: check_version: Error: {error}')
-
-    print('qtGUI: Finish: Check version.')
 def sync_changelog():
     import requests
     full_changelog_text = ''
@@ -424,7 +401,8 @@ def after_window_shown():
     QTimer.singleShot(0, build_initial_page)
 
     # Run the standard startup checks once the main window is visible.
-    helper.SafeThread.start('check_version', check_version)
+    updater_ui.init(qtwidgets)
+    helper.SafeThread.start('check_updates', updater_ui.startup_check)
 
     def create_launch_shortcut():
         # Avoid importing win32com on normal launches, but migrate shortcuts

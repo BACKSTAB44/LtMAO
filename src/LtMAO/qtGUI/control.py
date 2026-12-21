@@ -2741,12 +2741,41 @@ def build_setting(widget: QWidget):
     layout2.addStretch()
     layout.addLayout(layout2)
 
+    # updates
+    from . import updater_ui
+    layout2 = QHBoxLayout()
+    check_updates_checkbox = QCheckBox('Check for updates')
+    check_updates_checkbox.setChecked(updater_ui.check_enabled())
+    check_updates_checkbox.toggled.connect(updater_ui.set_check_enabled)
+    layout2.addWidget(check_updates_checkbox)
+    layout2.addWidget(
+        QLabel('Look for a new LtMAO version when it starts and offer to install it.')
+    )
+    layout2.addStretch()
+    layout.addLayout(layout2)
+
+    layout2 = QHBoxLayout()
+    auto_update_checkbox = QCheckBox('Update automatically')
+    auto_update_checkbox.setChecked(updater_ui.auto_enabled())
+    auto_update_checkbox.toggled.connect(updater_ui.set_auto_enabled)
+    layout2.addWidget(auto_update_checkbox)
+    layout2.addWidget(
+        QLabel('Download new versions in the background and install them when LtMAO closes.')
+    )
+    layout2.addStretch()
+    layout.addLayout(layout2)
+
     # restart + update + support
     layout2 = QHBoxLayout()
     button = QToolButton()
     button.setText('♻️ Restart LtMAO-nxt')
     def restart_cmd():
         import subprocess
+        from . import updater_ui
+        if updater_ui.update_pending():
+            # A downloaded update is waiting: its installer restarts LtMAO.
+            updater_ui.install_and_quit()
+            return
 
         root_dir = os.path.abspath(
             os.path.join(os.path.dirname(__file__), '..', '..', '..')
@@ -2778,55 +2807,11 @@ def build_setting(widget: QWidget):
     button.clicked.connect(restart_cmd)
     layout2.addWidget(button)
     button = QToolButton()
-    button.setText('🛠️ Redownload LtMAO-nxt')
-    def redownload_ltmao():
-        def redownload_thrd():
-            def to_human(size): 
-                return str(size >> ((max(size.bit_length()-1, 0)//10)*10)) + ["", " KB", " MB", " GB", " TB", " PB", " EB"][max(size.bit_length()-1, 0)//10]
-            
-            import requests
-            local_file = './LtMAO-nxt.zip'
-            remote_file = 'https://codeload.github.com/BACKSTAB44/LtMAO/zip/refs/heads/nxt'
-            # GET request
-            get = requests.get(remote_file, stream=True, timeout=(10, 60))
-            get.raise_for_status()
-            # download update
-            bytes_downloaded = 0
-            chunk_size = 1024**2
-            bytes_downloaded_log = 0
-            bytes_downloaded_log_limit = 1024**2
-            with open(local_file, 'wb') as f:
-                for chunk in get.iter_content(chunk_size):
-                    chunk_length = len(chunk)
-                    bytes_downloaded += chunk_length
-                    f.write(chunk)
-                    bytes_downloaded_log += chunk_length
-                    if bytes_downloaded_log > bytes_downloaded_log_limit:
-                        print(
-                            f'update_ltmao: Downloading: {remote_file}: {to_human(bytes_downloaded)}')
-                        bytes_downloaded_log = 0
-            print(f'update_ltmao: Finish: Download: {local_file}')
-            # extract update
-            import zipfile
-            with zipfile.ZipFile(local_file, 'r') as zip:
-                for zipinfo in zip.infolist():
-                    # Strip only the archive's leading folder, not any later match.
-                    if zipinfo.filename.startswith('LtMAO-nxt/'):
-                        zipinfo.filename = zipinfo.filename[len('LtMAO-nxt/'):]
-                    if not zipinfo.filename:
-                        continue
-                    try:
-                        zip.extract(zipinfo, '.')
-                    except Exception as e:
-                        filename = zipinfo.filename
-                        print(f'update_ltmao: Error but ignored: Extract: {filename}: {e}')
-            # remove update file
-            os.remove(local_file)
-            # restat ltmao
-            print(f'update_ltmao: Restart is require for updates to take effect.')
-
-        helper.SafeThread.start('update_ltmao', redownload_thrd)
-    button.clicked.connect(redownload_ltmao)
+    button.setText('🔄 Check for updates')
+    def check_for_updates():
+        from . import updater_ui
+        updater_ui.manual_check()
+    button.clicked.connect(check_for_updates)
     layout2.addWidget(button)
     button = QToolButton()
     button.setText('🤝 Support me')

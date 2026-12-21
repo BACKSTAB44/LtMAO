@@ -209,7 +209,7 @@ class _Scanner:
                 captured = value
             return value_end
 
-        def scan_field(position, end, collect, depth):
+        def scan_field(position, end, collect, depth, capture_mapping=False):
             nonlocal captured
             if depth > 200:
                 raise layout_error('BIN nesting is too deep.')
@@ -225,7 +225,8 @@ class _Scanner:
             width = fixed_by_raw_get(raw_kind)
             if width is not None:
                 if (
-                    mapping is not None and not mapping['seen']
+                    capture_mapping and mapping is not None
+                    and not mapping['seen']
                     and field_hash == mapping['field_hash']
                 ):
                     mapping['seen'] = True  # kind != STRING, so no capture
@@ -239,7 +240,7 @@ class _Scanner:
             kind = kind_of(raw_kind)
 
             capture = False
-            if mapping is not None and not mapping['seen'] and field_hash == mapping['field_hash']:
+            if capture_mapping and mapping is not None and not mapping['seen'] and field_hash == mapping['field_hash']:
                 mapping['seen'] = True
                 capture = kind == _STRING
 
@@ -497,7 +498,9 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
             reset_scanner(wide_hashes, entry_game_paths, mapping)
             field_position = body_start + 6
             for _ in range(field_count):
-                field_position = scan_field(field_position, body_end, True, 0)
+                field_position = scan_field(
+                    field_position, body_end, True, 0, capture_mapping=True
+                )
 
             if field_position != body_end:
                 raise _LayoutError('BIN object size does not match its fields.')

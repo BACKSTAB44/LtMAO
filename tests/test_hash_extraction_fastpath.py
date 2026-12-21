@@ -222,7 +222,7 @@ class BinHashFastPathTests(unittest.TestCase):
         body.extend(b"\xff\xff\xff\xff\xff")
 
         recovered = extract_bin_entry_mapping(
-            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+            body, entry_type=int(entry_type, 16), bin_hashes=BIN_HASHES,
         )
         self.assertEqual(recovered, ("12345678", "correct-material-name"))
 
@@ -237,7 +237,7 @@ class BinHashFastPathTests(unittest.TestCase):
         body = data[record_start + 4:record_start + 4 + object_size]
 
         recovered = extract_bin_entry_mapping(
-            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+            body, entry_type=int(entry_type, 16), bin_hashes=BIN_HASHES,
         )
         self.assertEqual(recovered, ("12345678", "Particles/CorrectParticle"))
 
@@ -264,7 +264,7 @@ class BinHashFastPathTests(unittest.TestCase):
             side_effect=resolve_with_late_ambiguity,
         ):
             recovered = extract_bin_entry_mapping(
-                body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+                body, entry_type=int(entry_type, 16), bin_hashes=BIN_HASHES,
             )
         self.assertEqual(recovered, ("12345678", "correct-material-name"))
 
@@ -281,50 +281,9 @@ class BinHashFastPathTests(unittest.TestCase):
         # Legacy BINs encode POINTER as raw kind 129 rather than current 130.
         body[6 + 4] = 129
         recovered = extract_bin_entry_mapping(
-            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+            body, entry_type=int(entry_type, 16), bin_hashes=BIN_HASHES,
         )
         self.assertEqual(recovered, ("12345678", "correct-material-name"))
-
-    def test_raw_recovery_diagnostic(self):
-        from LtMAO.pyRitoFile.bin_hash_extract import (
-            _EMPTY_HASH_OFFSETS, _Scanner, resolve_object_body_hash_widths,
-        )
-
-        entry_type = BIN_HASHES["StaticMaterialDef"]
-        data = make_named_entry_bin(
-            entry_type, BIN_HASHES["name"], BINType.EMBED,
-            "modelHeight", "correct-material-name",
-        )
-        record_start = 20
-        object_size = int.from_bytes(data[record_start:record_start + 4], "little")
-        body = data[record_start + 4:record_start + 4 + object_size]
-
-        for legacy in (False, True):
-            mapping = {
-                "field_hash": int(BIN_HASHES["name"], 16),
-                "seen": False, "found": False, "value": None,
-            }
-            scanner = _Scanner(body, legacy, (), 0, ())
-            scanner.reset(_EMPTY_HASH_OFFSETS, {}, mapping)
-            position = 6
-            count = int.from_bytes(body[4:6], "little")
-            try:
-                for index in range(count):
-                    position = scanner.scan_field(
-                        position, len(body), False, 0, capture_mapping=True,
-                    )
-                    print(
-                        "RAW_DIAG", legacy, index, position, mapping,
-                        "body_len", len(body),
-                    )
-                print("RAW_DIAG_END", legacy, position, len(body), mapping)
-            except Exception as error:
-                print("RAW_DIAG_ERROR", legacy, type(error).__name__, str(error), position, mapping)
-
-        try:
-            print("RAW_DIAG_RESOLVE_BODY", resolve_object_body_hash_widths(body))
-        except Exception as error:
-            print("RAW_DIAG_RESOLVE_ERROR", type(error).__name__, str(error))
 
     def test_raw_recovery_skips_mapping_when_nested_boundaries_are_invalid(self):
         entry_type = BIN_HASHES["StaticMaterialDef"]
@@ -344,7 +303,7 @@ class BinHashFastPathTests(unittest.TestCase):
             (len(body) * 10).to_bytes(4, "little")
         )
         recovered = extract_bin_entry_mapping(
-            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+            body, entry_type=int(entry_type, 16), bin_hashes=BIN_HASHES,
         )
         self.assertIsNone(recovered)
 

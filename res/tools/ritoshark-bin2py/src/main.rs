@@ -700,12 +700,6 @@ fn run(options: Options) -> Result<(), String> {
     Ok(())
 }
 
-
-
-
-
-
-
 fn main() {
     match parse_args().and_then(run) {
         Ok(()) => {}

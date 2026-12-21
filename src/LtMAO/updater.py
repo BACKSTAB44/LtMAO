@@ -526,7 +526,7 @@ def build_helper_script(root, directory, pid, version):
         'if errorlevel 1 goto fail',
         'rmdir /S /Q "%STAGE%" >nul 2>&1',
         'cd /d "%ROOT%"',
-        'start "" "%ROOT%\\start.bat"',
+        'start "" "%ROOT%\\cpy\\pythonw.exe" "%ROOT%\\src\\gui.py"',
         'goto end',
         ':fail',
         'echo.',
@@ -534,9 +534,9 @@ def build_helper_script(root, directory, pid, version):
         'echo the next time it starts. Close other programs that use LtMAO and start it again.',
         'pause',
         'cd /d "%ROOT%"',
-        'start "" "%ROOT%\\start.bat"',
+        'start "" "%ROOT%\\cpy\\pythonw.exe" "%ROOT%\\src\\gui.py"',
         ':end',
-        '(goto) 2>nul & del "%~f0"',
+        '(goto) 2>nul & del "%~f0" & exit',
     ]
     return '\r\n'.join(lines) + '\r\n'
 

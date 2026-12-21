@@ -634,6 +634,8 @@ def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
             # Full resolution validates all nested size/count boundaries.
             try:
                 resolved = resolve_object_body_hash_widths(body)
+            except AmbiguousHashWidthError:
+                return 'ambiguous', None
             except HashWidthResolutionError:
                 resolved = None
             else:
@@ -663,6 +665,8 @@ def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
         else:
             try:
                 prefix_wide = resolve_object_body_hash_widths(prefix)
+            except AmbiguousHashWidthError:
+                return 'ambiguous', None
             except HashWidthResolutionError:
                 return 'invalid', None
             verified = scan(
@@ -682,9 +686,10 @@ def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
     status, value = scan_mode(False)
     if status == 'mapped':
         return entry_hash, value
-    if status == 'complete':
+    if status in ('complete', 'ambiguous'):
         # A complete current-layout parse takes precedence over a speculative
-        # legacy interpretation, matching BIN.read's current-first behavior.
+        # legacy interpretation. Ambiguous current layouts are deliberately
+        # not reinterpreted as legacy, matching BIN.read's salvage behavior.
         return None
 
     status, value = scan_mode(True)

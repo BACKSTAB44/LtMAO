@@ -43,6 +43,18 @@ import os.path
 qtwidgets = helper.Keeper()
 
 
+def cleanup_bnk_tool():
+    """Stop BNK audio playback and remove its temporary cache on exit."""
+    # Stop the autoplay worker without changing the saved user preference.
+    setting.set('bnk_tool.auto_play', False)
+
+    inspector = getattr(qtwidgets, 'inspector', None)
+    qtwidgets.inspector = None
+
+    from .. import bnk_tool
+    bnk_tool.Inspector.cleanup(inspector)
+
+
 class ChangelogBridge(QObject):
     text_ready = Signal(str)
 
@@ -453,6 +465,7 @@ def build_app(on_shown=None):
     # Create the Qt application and schedule imports/layout work after the
     # event loop starts. No splash window or splash image is created.
     qtwidgets.app = app = QApplication([])
+    app.aboutToQuit.connect(cleanup_bnk_tool)
     qtwidgets.changelog_text = ''
     qtwidgets.changelog_bridge = ChangelogBridge()
     qtwidgets.version_bridge = VersionBridge()

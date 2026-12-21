@@ -32,6 +32,7 @@ import time
 from threading import Thread
 
 from . import helper
+from .. import launch_prewarm
 from .. import (
     setting,
     lepath,
@@ -101,10 +102,11 @@ def on_page_id_changed(event, page_id):
 # showed up as a short freeze. After the window is up we import those modules
 # on a worker thread and build the pages one at a time on idle ticks, so a first
 # click only has to show an already finished page.
-PREWARM_MODULES = (
-    'bnk_tool', 'wiwawe', 'hash_helper', 'pyRitoFile', 'mask_viewer',
-    'hapiBin', 'bumpath', 'wad_tool', 'sborf', 'sco2scb', 'texsmart',
-)
+PREWARM_MODULES = tuple(dict.fromkeys(
+    name
+    for page_id in (10, 11, 1, 2, 3, 5, 6, 7, 9, 12)
+    for name in launch_prewarm.modules_for(page_id)
+))
 # Pages that are never built ahead of time: they touch the registry, Maya or
 # FBX tooling, and are rarely opened.
 NO_PREBUILD_PAGE_IDS = (8, 13)

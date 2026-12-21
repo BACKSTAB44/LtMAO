@@ -390,15 +390,24 @@ def after_main_window():
     # The log page is created eagerly so logging works from the first frame.
     log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
 
-def after_window_shown():
-    # Build the selected tool page after the first main-window paint.
-    def build_initial_page():
+def build_initial_page():
+    """Build the saved tool page before the window is first painted, so the
+    window opens complete instead of the page popping in afterwards. Its
+    modules were imported in the background while Qt started."""
+    from .. import launch_prewarm
+    launch_prewarm.wait()
+    try:
         control.on_page_id_changed(
             True,
             setting.get('qtGUI.page_id', control.all[0].page_id)
         )
+    except Exception:
+        import traceback
+        print('qtGUI: Error: Could not build the first page:')
+        traceback.print_exc()
 
-    QTimer.singleShot(0, build_initial_page)
+def after_window_shown():
+    # The remaining pages are imported and built later, one per idle tick.
     control.start_background_prepare()
 
     # Run the standard startup checks once the main window is visible.
@@ -457,6 +466,7 @@ def build_app(on_shown=None):
             qtwidgets.main_window = window = QMainWindow()
             build_main_window(window)
             after_main_window()
+            build_initial_page()
 
             window.show()
             window.activateWindow()

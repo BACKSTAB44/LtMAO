@@ -96,6 +96,10 @@ if __name__ == '__main__':
         from LtMAO import setting
         setting.init()  # cheap (JSON); the theme and window geometry need it
 
+        # Import the first page's modules while Qt and the window are built.
+        from LtMAO import launch_prewarm
+        launch_prewarm.start(setting.get('qtGUI.page_id', 1))
+
         from LtMAO import qtGUI
         qtGUI.show(on_shown=start_hash_sync)
     except SystemExit:

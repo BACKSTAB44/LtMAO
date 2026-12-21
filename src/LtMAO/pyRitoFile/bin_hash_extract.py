@@ -584,11 +584,10 @@ def extract_bin_hashes(data, *, bin_hashes, start_game_path):
 def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
     """Safely recover one entry's name/path from its direct BIN fields.
 
-    Unlike the legacy byte-search fallback, this follows declared field
-    boundaries and never treats nested EMBED/POINTER fields as entry fields.
-    If the full object is malformed, a candidate found before the malformed
-    region is accepted only after its exact prefix can be structurally
-    validated (including any 8-byte Hash payloads).
+    This follows declared field boundaries and never treats nested
+    EMBED/POINTER fields as entry fields. If the full object is malformed, a
+    candidate found before the malformed region is accepted only after its
+    exact prefix can be structurally validated.
     """
     if not isinstance(body, bytes):
         body = bytes(body)
@@ -605,72 +604,91 @@ def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
         return None
 
     entry_hash = f'{_u32(body, 0, len(body)):08x}'
-    field_count = _u16(body, 4, len(body))
 
-    def scan(source, wide_hashes):
+    def scan(source, wide_hashes, legacy):
         mapping = {
             'field_hash': field_hash,
             'seen': False,
             'found': False,
             'value': None,
         }
-        scanner = _Scanner(source, False, (), 0, ())
+        scanner = _Scanner(source, legacy, (), 0, ())
         scanner.reset(wide_hashes, {}, mapping)
         position = 6
+        field_count = _u16(source, 4, len(source))
         try:
-            for index in range(_u16(source, 4, len(source))):
+            for index in range(field_count):
                 position = scanner.scan_field(
                     position, len(source), False, 0, capture_mapping=True
                 )
                 if mapping['found']:
                     return 'mapped', mapping['value'], position, index + 1
-        except ( _LayoutError, UnicodeError, IndexError, OverflowError ):
+        except (_LayoutError, UnicodeError, IndexError, OverflowError):
             return 'invalid', None, position, 0
         if position == len(source):
             return 'complete', None, position, field_count
         return 'invalid', None, position, 0
 
-    # Prefer a full-object width solution. The resolver validates every
-    # nested size/count boundary, not just the field we happen to find.
-    try:
-        resolved = resolve_object_body_hash_widths(body)
-    except HashWidthResolutionError:
-        resolved = None
-    else:
-        # resolve_object_body_hash_widths keeps offsets relative to the
-        # record including its four-byte size prefix; this scanner sees only
-        # the body, so remove that prefix adjustment.
-        status, value, _, _ = scan(body, {offset - 4 for offset in resolved})
-        if status == 'mapped':
-            return entry_hash, value
-        # A fully valid body with no direct target field is authoritative.
+    def scan_mode(legacy):
+        if not legacy:
+            # Full resolution validates all nested size/count boundaries.
+            try:
+                resolved = resolve_object_body_hash_widths(body)
+            except HashWidthResolutionError:
+                resolved = None
+            else:
+                status, value, _, _ = scan(
+                    body, {offset - 4 for offset in resolved}, False
+                )
+                if status == 'mapped':
+                    return status, value
+                if status == 'complete':
+                    return status, None
+                return 'invalid', None
+
+        # If the full object is malformed, only recover a candidate if its
+        # prefix up to the target field is independently valid.
+        status, value, end_position, parsed_count = scan(
+            body, _EMPTY_HASH_OFFSETS, legacy
+        )
+        if status != 'mapped':
+            return status, None
+
+        prefix = bytearray(body[:end_position])
+        prefix[4:6] = parsed_count.to_bytes(2, 'little')
+        if legacy:
+            # Legacy BIN Hash payloads are 32-bit; the legacy walker validates
+            # their field boundaries without the current-format width resolver.
+            verified = scan(bytes(prefix), _EMPTY_HASH_OFFSETS, True)
+        else:
+            try:
+                prefix_wide = resolve_object_body_hash_widths(prefix)
+            except HashWidthResolutionError:
+                return 'invalid', None
+            verified = scan(
+                bytes(prefix), {offset - 4 for offset in prefix_wide}, False
+            )
+
+        verified_status, verified_value, verified_end, verified_count = verified
+        if (
+            verified_status != 'mapped'
+            or verified_value != value
+            or verified_end != len(prefix)
+            or verified_count != parsed_count
+        ):
+            return 'invalid', None
+        return 'mapped', value
+
+    status, value = scan_mode(False)
+    if status == 'mapped':
+        return entry_hash, value
+    if status == 'complete':
+        # A complete current-layout parse takes precedence over a speculative
+        # legacy interpretation, matching BIN.read's current-first behavior.
         return None
 
-    # The record may have a malformed field after a valid name/path. Scan
-    # narrowly until the first direct target field, then validate precisely
-    # the prefix through that field. Never search arbitrary bytes for a hash.
-    status, value, end_position, parsed_count = scan(body, _EMPTY_HASH_OFFSETS)
-    if status != 'mapped':
-        return None
-
-    prefix = bytearray(body[:end_position])
-    prefix[4:6] = parsed_count.to_bytes(2, 'little')
-    try:
-        prefix_wide = resolve_object_body_hash_widths(prefix)
-    except HashWidthResolutionError:
-        return None
-
-    verified_status, verified_value, verified_end, verified_count = scan(
-        bytes(prefix), {offset - 4 for offset in prefix_wide}
-    )
-    if (
-        verified_status != 'mapped'
-        or verified_value != value
-        or verified_end != len(prefix)
-        or verified_count != parsed_count
-    ):
-        return None
-    return entry_hash, value
+    status, value = scan_mode(True)
+    return (entry_hash, value) if status == 'mapped' else None
 
 
 

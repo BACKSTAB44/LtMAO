@@ -241,6 +241,23 @@ class BinHashFastPathTests(unittest.TestCase):
         )
         self.assertEqual(recovered, ("12345678", "Particles/CorrectParticle"))
 
+    def test_raw_recovery_preserves_legacy_nested_field_layout(self):
+        entry_type = BIN_HASHES["StaticMaterialDef"]
+        data = make_named_entry_bin(
+            entry_type, BIN_HASHES["name"], BINType.POINTER,
+            "modelHeight", "correct-material-name",
+        )
+        record_start = 20
+        object_size = int.from_bytes(data[record_start:record_start + 4], "little")
+        body = bytearray(data[record_start + 4:record_start + 4 + object_size])
+
+        # Legacy BINs encode POINTER as raw kind 129 rather than current 130.
+        body[6 + 4] = 129
+        recovered = extract_bin_entry_mapping(
+            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+        )
+        self.assertEqual(recovered, ("12345678", "correct-material-name"))
+
     def test_raw_recovery_skips_mapping_when_nested_boundaries_are_invalid(self):
         entry_type = BIN_HASHES["StaticMaterialDef"]
         data = make_named_entry_bin(

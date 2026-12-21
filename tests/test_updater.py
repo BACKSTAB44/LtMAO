@@ -105,6 +105,10 @@ class UpdaterEndToEndTests(unittest.TestCase):
         self.git("init", "-q", "-b", updater.BRANCH)
         self.git("config", "user.email", "t@example.com")
         self.git("config", "user.name", "t")
+        # Windows runners set core.autocrlf=true, which makes `git archive`
+        # write CRLF files; the test install must hold the exact stored bytes.
+        self.git("config", "core.autocrlf", "false")
+        self.git("config", "core.safecrlf", "false")
 
         # release 1.0
         self.write("version", "1.0\n")

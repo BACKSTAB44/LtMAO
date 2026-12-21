@@ -249,7 +249,17 @@ class BinHashFastPathTests(unittest.TestCase):
         )
         record_start = 20
         object_size = int.from_bytes(data[record_start:record_start + 4], "little")
-        body = data[record_start + 4:record_start + 4 + object_size]
+        body = bytearray(data[record_start + 4:record_start + 4 + object_size])
+
+        # Add a valid direct field after the target. The complete body is
+        # therefore ambiguous, but the prefix ending at the target is not.
+        body[4:6] = (3).to_bytes(2, "little")
+        body.extend(
+            bytes.fromhex("a00000ee")
+            + bytes((BINType.U32.value,))
+            + (1).to_bytes(4, "little")
+        )
+        body = bytes(body)
 
         # Simulate ambiguity in a later field. The target is an earlier direct
         # field, and its prefix is unambiguous, so it remains safe to recover.

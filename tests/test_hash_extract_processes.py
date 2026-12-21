@@ -98,6 +98,27 @@ class ExtractionProcessTests(unittest.TestCase):
         self.assertTrue(sequential['hashes.game.txt'])
         self.assertEqual(sequential, parallel)
 
+    def test_fresh_scan_replaces_stale_extracted_entry_and_keeps_unseen_rows(self):
+        files = sorted(str(p) for p in (self.raw / 'data' / 'bins').glob('*.bin'))
+        base = os.path.join(self.tmp, 'fresh-scan')
+        for cls in (CDTBHashes, ExtractedHashes, CustomHashes):
+            saved = cls.local_dir
+            cls.local_dir = os.path.join(base, cls.__name__)
+            os.makedirs(cls.local_dir, exist_ok=True)
+            self.addCleanup(setattr, cls, 'local_dir', saved)
+
+        stale_file = ExtractedHashes.local_file('hashes.binentries.txt')
+        with open(stale_file, 'w', encoding='utf-8', newline='\\n') as output:
+            output.write('00000000 modelHeight\\n')
+            output.write('ffffffff retained-old-entry\\n')
+
+        with patch('builtins.print'):
+            ExtractedHashes.extract(files[0])
+
+        result = CustomHashes._read_table(stale_file, 'hashes.binentries.txt')
+        self.assertEqual(result['00000000'], 'Particles/Test0')
+        self.assertEqual(result['ffffffff'], 'retained-old-entry')
+
     def test_falls_back_when_pool_cannot_start(self):
         sequential = self.run_extract('fseq', [self.wad], False)
         with patch('concurrent.futures.ProcessPoolExecutor', side_effect=OSError('blocked')):

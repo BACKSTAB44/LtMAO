@@ -51,8 +51,14 @@ def cleanup_bnk_tool():
     inspector = getattr(qtwidgets, 'inspector', None)
     qtwidgets.inspector = None
 
-    from .. import bnk_tool
-    bnk_tool.Inspector.cleanup(inspector)
+    # Do not import the BNK audio dependencies just to clean an unused cache.
+    import sys
+    bnk_tool_module = sys.modules.get(f'{__package__.rsplit(".", 1)[0]}.bnk_tool')
+    if bnk_tool_module is not None:
+        bnk_tool_module.Inspector.cleanup(inspector)
+    else:
+        from shutil import rmtree
+        rmtree('./pref/bnk_tool', ignore_errors=True)
 
 
 class ChangelogBridge(QObject):

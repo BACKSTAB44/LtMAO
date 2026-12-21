@@ -210,6 +210,8 @@ class _Scanner:
             return value_end
 
         def scan_field(position, end, collect, depth, capture_mapping=False):
+            # Only immediate fields of the current BIN entry may set its
+            # particlePath/name mapping. Nested fields still collect asset paths.
             nonlocal captured
             if depth > 200:
                 raise layout_error('BIN nesting is too deep.')
@@ -335,6 +337,8 @@ class _Scanner:
                 child_depth = depth + 1
 
                 for _ in range(field_count):
+                    # Leave capture_mapping false: this is a nested object,
+                    # not a direct field of the BIN entry.
                     field_position = scan_field(
                         field_position, region_end, collect_nested, child_depth
                     )

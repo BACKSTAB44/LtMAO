@@ -7,9 +7,32 @@ League modding tools. LtMAO-hai but faster and more up-to-date.
 3. Run `start.bat`
 
 # Updates
-1. LtMAO-nxt always checks for latest version when you open the app. If there is a newer version, the app will display update message in title bar.
-2. To fully update: re-download the whole app from github and extract it to same location.
-3. To lazily update LtMAO-nxt: press "Redownload LtMAO-nxt" button from setting page. This is not recommended but if it works, it works.
+
+LtMAO-nxt checks for updates when it starts. If a newer release is available, the title bar shows the available version and an update prompt appears.
+
+### Update options
+
+- **Update now:** Downloads and verifies the files that have changed, then restarts LtMAO to install the update.
+- **Later:** Dismisses the prompt. You can update later from Settings.
+- **Don't ask me again:** Disables update prompts. You can turn them back on with **Check for updates** in Settings.
+
+### Settings
+
+- **Check for updates:** Checks for new releases automatically at startup. Enabled by default. Turning this off disables automatic checks; you can still use the manual check button.
+- **Update automatically:** Downloads available updates in the background without asking. The update is installed when you close LtMAO, and the updater then restarts it. Disabled by default.
+- **Check for updates:** Manually checks for a release even if automatic checks are disabled. If you are already up to date, you can choose to verify the installation and re-download missing or damaged files.
+
+### What the updater does
+
+- Downloads only files that are missing or different from the latest release, rather than downloading the entire application again.
+- Verifies downloaded files before installing them.
+- Stages the update first and applies it after LtMAO has closed, avoiding problems with files that are still in use.
+- Preserves your `pref/` data, including settings and extracted hashes.
+- Removes files that were included in an earlier release but have since been removed from the project. User-created files outside the release are left alone.
+
+The updater installs the latest **release**, identified by the commit that changes the `version` file. Commits made after that release commit are not included until a new version is released.
+
+**If you are using a Git checkout**, automatic updates are skipped. Update that copy with `git pull` instead.
 
 # Documentation
 ## Shortcut

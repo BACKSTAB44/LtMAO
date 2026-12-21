@@ -50,6 +50,47 @@ def make_bin(fields):
     return source.write(None, raw=True)
 
 
+
+def make_named_entry_bin(entry_type, property_hash, nested_kind, nested_value, correct_value):
+    nested_field = BINField(
+        hash=property_hash,
+        type=BINType.STRING,
+        data=nested_value,
+    )
+    nested_container = BINField(
+        hash="a00000ff",
+        type=nested_kind,
+        hash_type="b00000ff",
+        data=[nested_field],
+    )
+    direct_field = BINField(
+        hash=property_hash,
+        type=BINType.STRING,
+        data=correct_value,
+    )
+    source = BIN(
+        signature="PROP",
+        version=3,
+        is_patch=False,
+        links=[],
+        entries=[
+            BINEntry(
+                hash="12345678",
+                type=entry_type,
+                data=[nested_container, direct_field],
+            )
+        ],
+        patches=[],
+    )
+    return source.write(None, raw=True)
+
+
+def full_parser_entry_value(data, entry_type, property_hash):
+    parsed = BIN().read(data, True)
+    entry = next(entry for entry in parsed.entries if entry.type == entry_type)
+    return next(field.data for field in entry.data if field.hash == property_hash)
+
+
 class BinHashFastPathTests(unittest.TestCase):
     def test_common_narrow_objects_skip_hash_width_resolution(self):
         path = "assets/characters/rengar/test.bin"
@@ -115,6 +156,50 @@ class BinHashFastPathTests(unittest.TestCase):
             path,
         )
         resolver.assert_called_once()
+
+    def test_nested_embed_name_does_not_override_static_material_name(self):
+        entry_type = BIN_HASHES["StaticMaterialDef"]
+        property_hash = BIN_HASHES["name"]
+        data = make_named_entry_bin(
+            entry_type,
+            property_hash,
+            BINType.EMBED,
+            "modelHeight",
+            "correct-material-name",
+        )
+
+        expected = full_parser_entry_value(data, entry_type, property_hash)
+        result = extract_bin_hashes(
+            data,
+            bin_hashes=BIN_HASHES,
+            start_game_path=GAME_PATH_PREFIXES,
+        )
+
+        self.assertEqual(expected, "correct-material-name")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["hashes.binentries.txt"]["12345678"], expected)
+
+    def test_nested_pointer_particle_path_does_not_override_vfx_path(self):
+        entry_type = BIN_HASHES["VfxSystemDefinitionData"]
+        property_hash = BIN_HASHES["particlePath"]
+        data = make_named_entry_bin(
+            entry_type,
+            property_hash,
+            BINType.POINTER,
+            "modelHeight",
+            "Particles/CorrectParticle",
+        )
+
+        expected = full_parser_entry_value(data, entry_type, property_hash)
+        result = extract_bin_hashes(
+            data,
+            bin_hashes=BIN_HASHES,
+            start_game_path=GAME_PATH_PREFIXES,
+        )
+
+        self.assertEqual(expected, "Particles/CorrectParticle")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["hashes.binentries.txt"]["12345678"], expected)
 
 
 class OrderedBatchMergeTests(unittest.TestCase):

@@ -1110,7 +1110,10 @@ class ExtractedHashes:
         for filename, hashtable in hashtables.items():
             local_file = ExtractedHashes.local_file(filename)
             existing_extracted = CustomHashes._read_table(local_file, filename)
-            hashtable.update(existing_extracted)
+            # A fresh scan is authoritative for hashes it rediscovers. Keep
+            # older extracted mappings only when this scan did not find them.
+            existing_extracted.update(hashtable)
+            hashtable = existing_extracted
 
             # Only the keys that this scan found matter here, so avoid loading
             # the (very large) CDTB tables into dictionaries just to test them.

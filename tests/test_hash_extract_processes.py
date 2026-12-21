@@ -108,9 +108,9 @@ class ExtractionProcessTests(unittest.TestCase):
             self.addCleanup(setattr, cls, 'local_dir', saved)
 
         stale_file = ExtractedHashes.local_file('hashes.binentries.txt')
-        with open(stale_file, 'w', encoding='utf-8', newline='\\n') as output:
-            output.write('00000000 modelHeight\\n')
-            output.write('ffffffff retained-old-entry\\n')
+        with open(stale_file, 'w', encoding='utf-8', newline='\n') as output:
+            output.write('00000000 modelHeight\n')
+            output.write('ffffffff retained-old-entry\n')
 
         with patch('builtins.print'):
             ExtractedHashes.extract(files[0])

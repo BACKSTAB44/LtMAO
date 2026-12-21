@@ -57,6 +57,7 @@ USER_AGENT = 'LtMAO-updater'
 DOWNLOAD_WORKERS = 6
 MIN_FREE_SPACE = 600 * 1024 * 1024
 HISTORY_DEPTHS = (60, 400, 3000)
+EARLIER_RELEASES = 8   # how many previous releases are consulted for removals
 HASH_CACHE_FILE = os.path.join('pref', 'update_hashcache.json')
 
 _SHA_RE = re.compile(r'^[0-9a-f]{40}$')
@@ -71,6 +72,10 @@ class Release:
     def __init__(self, sha, version):
         self.sha = sha
         self.version = version
+        # {path: {blob_sha, ...}} for files shipped by the few releases before
+        # this one. Lets the updater remove files that were dropped even when
+        # the install has no record of having received them.
+        self.earlier_files = {}
 
     def __repr__(self):
         return f'Release(sha={self.sha[:8]}, version={self.version!r})'
@@ -229,6 +234,26 @@ def read_release_tree(objects, commit_sha):
     return files
 
 
+def _earlier_release_files(objects, release_sha, limit=EARLIER_RELEASES):
+    """{path: {blob_sha}} over the `limit` releases before `release_sha`.
+    Stops quietly when the fetched history runs out."""
+    found = {}
+    current = release_sha
+    try:
+        for _ in range(limit):
+            parents = gitfetch.parse_commit(objects[current][1])[1]
+            if not parents:
+                break
+            current = _release_in_history(objects, parents[0])
+            if not current:
+                break
+            for path, blob in read_release_tree(objects, current).items():
+                found.setdefault(path, set()).add(blob)
+    except (KeyError, UpdateError, gitfetch.GitProtocolError):
+        pass
+    return found
+
+
 def find_release(session=None):
     """Return (Release, {path: blob_sha}) for the newest release on the branch.
 
@@ -258,7 +283,9 @@ def find_release(session=None):
     # The version file we will install must be the one that was advertised.
     if bytes_blob_sha1(response.content) != tree.get(VERSION_FILE):
         raise UpdateError('The release version file failed verification.')
-    return Release(sha, version), tree
+    release = Release(sha, version)
+    release.earlier_files = _earlier_release_files(objects, sha)
+    return release, tree
 
 
 # ------------------------------------------------------------------ planning
@@ -353,6 +380,25 @@ def plan_update(root, release, tree, progress=None):
         and is_batch_safe(path)
         and os.path.isfile(local_path(root, path))
     ]
+
+    # Files that earlier releases shipped and this one dropped are removed too,
+    # even when the install has no record of them (no manifest yet, or it
+    # skipped the release that had them). Only if the file on disk is still
+    # exactly what was shipped, so user-made or edited files are left alone.
+    known = set(deletes)
+    candidates = [
+        path for path in sorted(getattr(release, 'earlier_files', {}))
+        if path not in tree and path not in known
+        and not is_ignored(path)
+        and is_valid_repo_path(path)
+        and is_batch_safe(path)
+        and os.path.isfile(local_path(root, path))
+    ]
+    if candidates:
+        on_disk = local_blob_hashes(root, candidates)
+        for path in candidates:
+            if on_disk.get(path) in release.earlier_files[path]:
+                deletes.append(path)
     return UpdatePlan(release, downloads, sorted(deletes), paths, unchanged)
 
 

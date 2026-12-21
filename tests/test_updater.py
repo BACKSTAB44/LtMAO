@@ -206,6 +206,31 @@ class UpdaterEndToEndTests(unittest.TestCase):
         self.remote.get = stale_get
         self.assertEqual(updater.remote_branch_version(self.remote), "1.1")
 
+    def _drop_manifest(self):
+        os.remove(os.path.join(self.install, "pref", "update_manifest.json"))
+
+    def test_dropped_file_is_deleted_even_without_a_manifest(self):
+        # Regression: a removed file stayed forever when the install had no
+        # record of ever receiving it.
+        self._drop_manifest()
+        release, directory = updater.prepare_update(self.install, session=self.remote)
+        deletes = Path(directory, "delete.txt").read_text().split()
+        self.assertEqual(deletes, ["src\\old_feature.py"])
+
+    def test_edited_dropped_file_is_kept_without_a_manifest(self):
+        self._drop_manifest()
+        self.write_install("src/old_feature.py", "my own changes\n")
+        _release, directory = updater.prepare_update(self.install, session=self.remote)
+        self.assertFalse(Path(directory, "delete.txt").exists()
+                         and Path(directory, "delete.txt").read_text().strip())
+
+    def test_user_files_are_never_deleted(self):
+        self._drop_manifest()
+        _release, directory = updater.prepare_update(self.install, session=self.remote)
+        deletes = Path(directory, "delete.txt").read_text()
+        self.assertNotIn("my_notes", deletes)
+        self.assertNotIn("pref", deletes)
+
     def test_never_uses_the_rest_api(self):
         updater.prepare_update(self.install, session=self.remote)
         self.assertTrue(self.remote.requests)

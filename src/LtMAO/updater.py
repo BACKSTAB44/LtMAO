@@ -161,14 +161,15 @@ def _session():
 # ----------------------------------------------------- finding the release
 
 def remote_branch_version(session=None):
-    """Cheap check: the version written on the branch (one small raw file)."""
-    session = session or _session()
-    response = session.get(
-        f'{RAW_URL}/{REPO}/{BRANCH}/{VERSION_FILE}', timeout=(5, 15),
-        headers={'Cache-Control': 'no-cache'},
-    )
-    response.raise_for_status()
-    return response.text.strip()
+    """Version of the newest release on the branch.
+
+    Deliberately NOT read from raw.githubusercontent.com/<branch>/version: GitHub
+    caches that URL for several minutes, so right after a push it reports the
+    previous version. The git protocol is never cached and is the same source
+    the installer uses, so "is there an update" and "what gets installed" can
+    never disagree.
+    """
+    return find_release(session)[0].version
 
 
 def _tree_lookup(objects, tree_sha, name):

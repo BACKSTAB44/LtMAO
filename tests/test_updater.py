@@ -192,6 +192,20 @@ class UpdaterEndToEndTests(unittest.TestCase):
             self.git("rev-parse", f"{self.release_two}:src/app.py").decode().strip(),
         )
 
+    def test_version_check_ignores_stale_cached_branch_url(self):
+        # raw.githubusercontent.com caches <branch>/version for minutes after a
+        # push. The check must not depend on it (regression: users were told
+        # they were up to date, then offered the previous version).
+        real_get = self.remote.get
+
+        def stale_get(url, **kwargs):
+            if url == f"{updater.RAW_URL}/{updater.REPO}/{updater.BRANCH}/version":
+                return FakeResponse(b"0.9-stale\n")
+            return real_get(url, **kwargs)
+
+        self.remote.get = stale_get
+        self.assertEqual(updater.remote_branch_version(self.remote), "1.1")
+
     def test_never_uses_the_rest_api(self):
         updater.prepare_update(self.install, session=self.remote)
         self.assertTrue(self.remote.requests)

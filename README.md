@@ -1,6 +1,7 @@
 # LtMAO-nxt
 League modding tools. LtMAO-hai but faster and more up-to-date.
 ![](https://i.postimg.cc/Dzj7mNgf/screenshot-00.png)
+
 # Installation
 1. Download: [LtMAO-nxt.zip](https://github.com/BACKSTAB44/LtMAO/archive/refs/heads/nxt.zip)
 2. Extract: `LtMAO-nxt.zip`

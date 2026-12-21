@@ -632,10 +632,14 @@ def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
     def scan_mode(legacy):
         if not legacy:
             # Full resolution validates all nested size/count boundaries.
+            full_layout_ambiguous = False
             try:
                 resolved = resolve_object_body_hash_widths(body)
             except AmbiguousHashWidthError:
-                return 'ambiguous', None
+                # The ambiguity may be in a later field. Still attempt a
+                # bounded prefix scan so an earlier direct mapping survives.
+                full_layout_ambiguous = True
+                resolved = None
             except HashWidthResolutionError:
                 resolved = None
             else:
@@ -654,6 +658,8 @@ def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
             body, _EMPTY_HASH_OFFSETS, legacy
         )
         if status != 'mapped':
+            if not legacy and full_layout_ambiguous:
+                return 'ambiguous', None
             return status, None
 
         prefix = bytearray(body[:end_position])

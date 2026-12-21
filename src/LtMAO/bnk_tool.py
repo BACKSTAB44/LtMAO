@@ -342,6 +342,25 @@ class Inspector:
         # clearing the cache never leaves an empty pref/bnk_tool behind.
         rmtree(Inspector.cache_dir, ignore_errors=True)
 
+    @staticmethod
+    def cleanup(inspector=None):
+        """Stop BNK playback and remove its temporary cache."""
+        try:
+            if inspector is not None:
+                try:
+                    inspector.stop()
+                except Exception as error:
+                    print(f'bnk_tool: Warning: Could not stop playback: {error}')
+
+                port = getattr(inspector, 'port', None)
+                if port is not None:
+                    try:
+                        port.terminate()
+                    except Exception as error:
+                        print(f'bnk_tool: Warning: Could not terminate audio: {error}')
+        finally:
+            Inspector.reset_cache()
+
     def __init__(self, audio_path, events_path='', bin_path='', volume=0.5):
         self.volume = volume
         self.port = pyaudio.PyAudio()

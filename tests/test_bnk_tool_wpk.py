@@ -110,6 +110,39 @@ class WPKFolderRoundTripTests(unittest.TestCase):
 
 
 @unittest.skipIf(bnk_tool is None, f"bnk_tool dependencies unavailable: {BNK_TOOL_IMPORT_ERROR}")
+class BNKCacheCleanupTests(unittest.TestCase):
+    def test_cleanup_stops_audio_and_removes_cache(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_dir = Path(temp_dir) / "bnk_tool"
+            cache_dir.mkdir()
+            (cache_dir / "12345.wem").write_bytes(b"cached WEM")
+            stop = mock.Mock()
+            terminate = mock.Mock()
+            inspector = SimpleNamespace(
+                stop=stop,
+                port=SimpleNamespace(terminate=terminate),
+            )
+
+            with mock.patch.object(bnk_tool.Inspector, "cache_dir", str(cache_dir)):
+                bnk_tool.Inspector.cleanup(inspector)
+
+            stop.assert_called_once_with()
+            terminate.assert_called_once_with()
+            self.assertFalse(cache_dir.exists())
+
+    def test_cleanup_removes_stale_cache_without_loaded_inspector(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_dir = Path(temp_dir) / "bnk_tool"
+            cache_dir.mkdir()
+            (cache_dir / "orphan.wem").write_bytes(b"stale WEM")
+
+            with mock.patch.object(bnk_tool.Inspector, "cache_dir", str(cache_dir)):
+                bnk_tool.Inspector.cleanup()
+
+            self.assertFalse(cache_dir.exists())
+
+
+@unittest.skipIf(bnk_tool is None, f"bnk_tool dependencies unavailable: {BNK_TOOL_IMPORT_ERROR}")
 class BNKFolderRoundTripTests(unittest.TestCase):
     def test_dir2bnk_restores_original_bkhd_chunk(self):
         unknown_bkhd_data = b"\\x10\\x20\\x30\\x40"

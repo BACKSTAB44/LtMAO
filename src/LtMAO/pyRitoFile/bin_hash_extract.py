@@ -617,12 +617,15 @@ def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
         scanner = _Scanner(source, False, (), 0, ())
         scanner.reset(wide_hashes, {}, mapping)
         position = 6
-        for index in range(_u16(source, 4, len(source))):
-            position = scanner.scan_field(
-                position, len(source), False, 0, capture_mapping=True
-            )
-            if mapping['found']:
-                return 'mapped', mapping['value'], position, index + 1
+        try:
+            for index in range(_u16(source, 4, len(source))):
+                position = scanner.scan_field(
+                    position, len(source), False, 0, capture_mapping=True
+                )
+                if mapping['found']:
+                    return 'mapped', mapping['value'], position, index + 1
+        except ( _LayoutError, UnicodeError, IndexError, OverflowError ):
+            return 'invalid', None, position, 0
         if position == len(source):
             return 'complete', None, position, field_count
         return 'invalid', None, position, 0

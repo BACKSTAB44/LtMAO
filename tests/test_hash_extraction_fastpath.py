@@ -219,7 +219,7 @@ class BinHashFastPathTests(unittest.TestCase):
         # nested "name" string or rejecting the already-proven direct field.
         field_count = int.from_bytes(body[4:6], "little")
         body[4:6] = (field_count + 1).to_bytes(2, "little")
-        body.extend(b"\\xff\\xff\\xff\\xff\\xff")
+        body.extend(b"\xff\xff\xff\xff\xff")
 
         recovered = extract_bin_entry_mapping(
             body, entry_type=entry_type, bin_hashes=BIN_HASHES,
@@ -240,6 +240,28 @@ class BinHashFastPathTests(unittest.TestCase):
             body, entry_type=entry_type, bin_hashes=BIN_HASHES,
         )
         self.assertEqual(recovered, ("12345678", "Particles/CorrectParticle"))
+
+    def test_raw_recovery_skips_mapping_when_nested_boundaries_are_invalid(self):
+        entry_type = BIN_HASHES["StaticMaterialDef"]
+        data = make_named_entry_bin(
+            entry_type, BIN_HASHES["name"], BINType.EMBED,
+            "modelHeight", "correct-material-name",
+        )
+        record_start = 20
+        object_size = int.from_bytes(data[record_start:record_start + 4], "little")
+        body = bytearray(data[record_start + 4:record_start + 4 + object_size])
+
+        # Corrupt the nested EMBED's declared payload size. Its apparent
+        # "name" bytes must not be accepted, and the later direct field must
+        # not be guessed across an unparseable boundary.
+        nested_size_offset = 6 + 5 + 4
+        body[nested_size_offset:nested_size_offset + 4] = (
+            (len(body) * 10).to_bytes(4, "little")
+        )
+        recovered = extract_bin_entry_mapping(
+            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+        )
+        self.assertIsNone(recovered)
 
 
 class OrderedBatchMergeTests(unittest.TestCase):

@@ -580,9 +580,12 @@ class ExtractedHashes:
         # Hash extraction has a low-allocation BIN walker. Unsupported or
         # ambiguous layouts automatically fall back to the full BIN reader.
         try:
-            from .pyRitoFile.bin_hash_extract import extract_bin_hashes
+            from .pyRitoFile.bin_hash_extract import (
+                extract_bin_hashes, extract_bin_entry_mapping,
+            )
         except Exception:
             extract_bin_hashes = None
+            extract_bin_entry_mapping = None
 
         # Resolve BIN type/field hashes once, before worker threads start.
         # Bin_Hashes lazily caches missing names, so preloading also avoids
@@ -751,9 +754,6 @@ class ExtractedHashes:
 
                     vfx_type = int(bin_hashes['VfxSystemDefinitionData'], 16)
                     static_material_type = int(bin_hashes['StaticMaterialDef'], 16)
-                    particle_path_hash = int(bin_hashes['particlePath'], 16).to_bytes(4, 'little')
-                    name_hash = int(bin_hashes['name'], 16).to_bytes(4, 'little')
-
                     for entry_type in entry_types:
                         object_size = read_u32(offset)
                         offset += 4
@@ -764,43 +764,26 @@ class ExtractedHashes:
                         if body_end > len(data) or object_size < 6:
                             break
 
-                        if entry_type in (vfx_type, static_material_type):
-                            entry_hash = f'{read_u32(body_start):08x}'
-                            field_hash = (
-                                particle_path_hash if entry_type == vfx_type
-                                else name_hash
+                        if (
+                            entry_type in (vfx_type, static_material_type)
+                            and extract_bin_entry_mapping is not None
+                        ):
+                            recovered = extract_bin_entry_mapping(
+                                data[body_start:body_end],
+                                entry_type=entry_type,
+                                bin_hashes=bin_hashes,
                             )
-                            field_offset = data.find(
-                                field_hash, body_start + 6, body_end - 6
-                            )
-                            while field_offset >= 0:
-                                if data[field_offset + 4] == pyRitoFile.bin.BINType.STRING.value:
-                                    value_length = read_u16(field_offset + 5)
-                                    value_start = field_offset + 7
-                                    if (
-                                        value_length is not None
-                                        and value_start + value_length <= body_end
-                                    ):
-                                        try:
-                                            value = data[
-                                                value_start:value_start + value_length
-                                            ].decode('utf-8')
-                                        except UnicodeDecodeError:
-                                            value = ''
-                                        if value:
-                                            if entry_type == vfx_type:
-                                                binentries[entry_hash] = value
-                                            else:
-                                                is_wide_hash = (
-                                                    pyRitoFile.bin.BINHasher.is_hash(value)
-                                                    and len(value) == 16
-                                                )
-                                                if not is_wide_hash:
-                                                    binentries[entry_hash] = value
-                                            break
-                                field_offset = data.find(
-                                    field_hash, field_offset + 1, body_end - 6
-                                )
+                            if recovered is not None:
+                                entry_hash, value = recovered
+                                if entry_type == vfx_type:
+                                    binentries[entry_hash] = value
+                                else:
+                                    is_wide_hash = (
+                                        pyRitoFile.bin.BINHasher.is_hash(value)
+                                        and len(value) == 16
+                                    )
+                                    if not is_wide_hash:
+                                        binentries[entry_hash] = value
 
                         offset = body_end
                 except Exception:

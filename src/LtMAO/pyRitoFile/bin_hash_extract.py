@@ -581,6 +581,95 @@ def extract_bin_hashes(data, *, bin_hashes, start_game_path):
         return None
 
 
+def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
+    """Safely recover one entry's name/path from its direct BIN fields.
+
+    Unlike the legacy byte-search fallback, this follows declared field
+    boundaries and never treats nested EMBED/POINTER fields as entry fields.
+    If the full object is malformed, a candidate found before the malformed
+    region is accepted only after its exact prefix can be structurally
+    validated (including any 8-byte Hash payloads).
+    """
+    if not isinstance(body, bytes):
+        body = bytes(body)
+    if len(body) < 6:
+        return None
+
+    vfx_type = int(bin_hashes['VfxSystemDefinitionData'], 16)
+    static_material_type = int(bin_hashes['StaticMaterialDef'], 16)
+    if entry_type == vfx_type:
+        field_hash = int(bin_hashes['particlePath'], 16)
+    elif entry_type == static_material_type:
+        field_hash = int(bin_hashes['name'], 16)
+    else:
+        return None
+
+    entry_hash = f'{_u32(body, 0, len(body)):08x}'
+    field_count = _u16(body, 4, len(body))
+
+    def scan(source, wide_hashes):
+        mapping = {
+            'field_hash': field_hash,
+            'seen': False,
+            'found': False,
+            'value': None,
+        }
+        scanner = _Scanner(source, False, (), 0, ())
+        scanner.reset(wide_hashes, {}, mapping)
+        position = 6
+        for index in range(_u16(source, 4, len(source))):
+            position = scanner.scan_field(
+                position, len(source), False, 0, capture_mapping=True
+            )
+            if mapping['found']:
+                return 'mapped', mapping['value'], position, index + 1
+        if position == len(source):
+            return 'complete', None, position, field_count
+        return 'invalid', None, position, 0
+
+    # Prefer a full-object width solution. The resolver validates every
+    # nested size/count boundary, not just the field we happen to find.
+    try:
+        resolved = resolve_object_body_hash_widths(body)
+    except HashWidthResolutionError:
+        resolved = None
+    else:
+        # resolve_object_body_hash_widths keeps offsets relative to the
+        # record including its four-byte size prefix; this scanner sees only
+        # the body, so remove that prefix adjustment.
+        status, value, _, _ = scan(body, {offset - 4 for offset in resolved})
+        if status == 'mapped':
+            return entry_hash, value
+        # A fully valid body with no direct target field is authoritative.
+        return None
+
+    # The record may have a malformed field after a valid name/path. Scan
+    # narrowly until the first direct target field, then validate precisely
+    # the prefix through that field. Never search arbitrary bytes for a hash.
+    status, value, end_position, parsed_count = scan(body, _EMPTY_HASH_OFFSETS)
+    if status != 'mapped':
+        return None
+
+    prefix = bytearray(body[:end_position])
+    prefix[4:6] = parsed_count.to_bytes(2, 'little')
+    try:
+        prefix_wide = resolve_object_body_hash_widths(prefix)
+    except HashWidthResolutionError:
+        return None
+
+    verified_status, verified_value, verified_end, verified_count = scan(
+        bytes(prefix), {offset - 4 for offset in prefix_wide}
+    )
+    if (
+        verified_status != 'mapped'
+        or verified_value != value
+        or verified_end != len(prefix)
+        or verified_count != parsed_count
+    ):
+        return None
+    return entry_hash, value
+
+
 
 # ---------------------------------------------------------------------------
 # Process-pool workers

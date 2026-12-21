@@ -11,7 +11,10 @@ from LtMAO.hash_helper import (
     _unique_wad_payloads,
 )
 from LtMAO.pyRitoFile.bin import BIN, BINEntry, BINField, BINType
-from LtMAO.pyRitoFile.bin_hash_extract import extract_bin_hashes
+from LtMAO.pyRitoFile.bin_hash_extract import (
+    extract_bin_entry_mapping,
+    extract_bin_hashes,
+)
 from LtMAO.pyRitoFile.wad import WADHasher
 
 
@@ -200,6 +203,43 @@ class BinHashFastPathTests(unittest.TestCase):
         self.assertEqual(expected, "Particles/CorrectParticle")
         self.assertIsNotNone(result)
         self.assertEqual(result["hashes.binentries.txt"]["12345678"], expected)
+
+    def test_raw_recovery_uses_direct_fields_and_ignores_nested_embed_collision(self):
+        entry_type = BIN_HASHES["StaticMaterialDef"]
+        data = make_named_entry_bin(
+            entry_type, BIN_HASHES["name"], BINType.EMBED,
+            "modelHeight", "correct-material-name",
+        )
+        record_start = 20  # PROP header, version, empty links, entry count/type
+        object_size = int.from_bytes(data[record_start:record_start + 4], "little")
+        body = bytearray(data[record_start + 4:record_start + 4 + object_size])
+
+        # Add an unsupported direct field after the valid name. The fallback
+        # must validate and recover the preceding prefix without scanning the
+        # nested "name" string or rejecting the already-proven direct field.
+        field_count = int.from_bytes(body[4:6], "little")
+        body[4:6] = (field_count + 1).to_bytes(2, "little")
+        body.extend(b"\\xff\\xff\\xff\\xff\\xff")
+
+        recovered = extract_bin_entry_mapping(
+            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+        )
+        self.assertEqual(recovered, ("12345678", "correct-material-name"))
+
+    def test_raw_recovery_uses_direct_fields_for_vfx_pointer_collision(self):
+        entry_type = BIN_HASHES["VfxSystemDefinitionData"]
+        data = make_named_entry_bin(
+            entry_type, BIN_HASHES["particlePath"], BINType.POINTER,
+            "modelHeight", "Particles/CorrectParticle",
+        )
+        record_start = 20
+        object_size = int.from_bytes(data[record_start:record_start + 4], "little")
+        body = data[record_start + 4:record_start + 4 + object_size]
+
+        recovered = extract_bin_entry_mapping(
+            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+        )
+        self.assertEqual(recovered, ("12345678", "Particles/CorrectParticle"))
 
 
 class OrderedBatchMergeTests(unittest.TestCase):

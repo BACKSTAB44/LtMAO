@@ -2208,12 +2208,11 @@ def build_bnk_tool(widget: QWidget):
         if reply != QMessageBox.Yes:
             return
             
-        # clear cache
+        # clear cache and release any previously loaded inspector
         model.clear()
-        if qtwidgets.inspector != None:
-            qtwidgets.inspector.stop()
-            qtwidgets.inspector.port.terminate()
-        bnk_tool.Inspector.reset_cache()
+        previous_inspector = qtwidgets.inspector
+        qtwidgets.inspector = None
+        bnk_tool.Inspector.cleanup(previous_inspector)
         reset_autoplay_values()
         # inspect
         qtwidgets.inspector = inspector = bnk_tool.Inspector(
@@ -2271,11 +2270,9 @@ def build_bnk_tool(widget: QWidget):
             return
     
         model.clear()
-        if qtwidgets.inspector != None:
-            qtwidgets.inspector.stop()
-            qtwidgets.inspector.port.terminate()
-        bnk_tool.Inspector.reset_cache()
+        previous_inspector = qtwidgets.inspector
         qtwidgets.inspector = None
+        bnk_tool.Inspector.cleanup(previous_inspector)
         reset_autoplay_values()
     button.clicked.connect(clear_bnk)
     layout3.addWidget(button)

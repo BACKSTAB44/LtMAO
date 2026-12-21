@@ -28,7 +28,7 @@ LtMAO-nxt checks for updates when it starts. If a newer release is available, th
 - Verifies downloaded files before installing them.
 - Stages the update first and applies it after LtMAO has closed, avoiding problems with files that are still in use.
 - Preserves your `pref/` data, including settings and extracted hashes.
-- Removes files that were included in an earlier release but have since been removed from the project. User-created files outside the release are left alone.
+- Removes files that the updater previously installed when a later release drops them. Files that were never part of an installed release are left alone; edits to release-managed application files may be overwritten or removed by an update.
 
 The updater installs the latest **release**, identified by the commit that changes the `version` file. Commits made after that release commit are not included until a new version is released.
 

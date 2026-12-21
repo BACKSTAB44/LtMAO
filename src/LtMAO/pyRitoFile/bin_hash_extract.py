@@ -209,7 +209,9 @@ class _Scanner:
                 captured = value
             return value_end
 
-        def scan_field(position, end, collect, depth):
+        def scan_field(position, end, collect, depth, capture_mapping=False):
+            # Only immediate fields of the current BIN entry may set its
+            # particlePath/name mapping. Nested fields still collect asset paths.
             nonlocal captured
             if depth > 200:
                 raise layout_error('BIN nesting is too deep.')
@@ -225,7 +227,8 @@ class _Scanner:
             width = fixed_by_raw_get(raw_kind)
             if width is not None:
                 if (
-                    mapping is not None and not mapping['seen']
+                    capture_mapping and mapping is not None
+                    and not mapping['seen']
                     and field_hash == mapping['field_hash']
                 ):
                     mapping['seen'] = True  # kind != STRING, so no capture
@@ -239,7 +242,7 @@ class _Scanner:
             kind = kind_of(raw_kind)
 
             capture = False
-            if mapping is not None and not mapping['seen'] and field_hash == mapping['field_hash']:
+            if capture_mapping and mapping is not None and not mapping['seen'] and field_hash == mapping['field_hash']:
                 mapping['seen'] = True
                 capture = kind == _STRING
 
@@ -334,6 +337,8 @@ class _Scanner:
                 child_depth = depth + 1
 
                 for _ in range(field_count):
+                    # Leave capture_mapping false: this is a nested object,
+                    # not a direct field of the BIN entry.
                     field_position = scan_field(
                         field_position, region_end, collect_nested, child_depth
                     )
@@ -497,7 +502,9 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
             reset_scanner(wide_hashes, entry_game_paths, mapping)
             field_position = body_start + 6
             for _ in range(field_count):
-                field_position = scan_field(field_position, body_end, True, 0)
+                field_position = scan_field(
+                    field_position, body_end, True, 0, capture_mapping=True
+                )
 
             if field_position != body_end:
                 raise _LayoutError('BIN object size does not match its fields.')
@@ -572,6 +579,127 @@ def extract_bin_hashes(data, *, bin_hashes, start_game_path):
             return None
     except Exception:
         return None
+
+
+def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
+    """Safely recover one entry's name/path from its direct BIN fields.
+
+    This follows declared field boundaries and never treats nested
+    EMBED/POINTER fields as entry fields. If the full object is malformed, a
+    candidate found before the malformed region is accepted only after its
+    exact prefix can be structurally validated.
+    """
+    if not isinstance(body, bytes):
+        body = bytes(body)
+    if len(body) < 6:
+        return None
+
+    vfx_type = int(bin_hashes['VfxSystemDefinitionData'], 16)
+    static_material_type = int(bin_hashes['StaticMaterialDef'], 16)
+    if entry_type == vfx_type:
+        field_hash = int(bin_hashes['particlePath'], 16)
+    elif entry_type == static_material_type:
+        field_hash = int(bin_hashes['name'], 16)
+    else:
+        return None
+
+    entry_hash = f'{_u32(body, 0, len(body)):08x}'
+
+    def scan(source, wide_hashes, legacy):
+        mapping = {
+            'field_hash': field_hash,
+            'seen': False,
+            'found': False,
+            'value': None,
+        }
+        scanner = _Scanner(source, legacy, (), 0, ())
+        scanner.reset(wide_hashes, {}, mapping)
+        position = 6
+        field_count = _u16(source, 4, len(source))
+        try:
+            for index in range(field_count):
+                position = scanner.scan_field(
+                    position, len(source), False, 0, capture_mapping=True
+                )
+                if mapping['found']:
+                    return 'mapped', mapping['value'], position, index + 1
+        except (_LayoutError, UnicodeError, IndexError, OverflowError):
+            return 'invalid', None, position, 0
+        if position == len(source):
+            return 'complete', None, position, field_count
+        return 'invalid', None, position, 0
+
+    def scan_mode(legacy):
+        if not legacy:
+            # Full resolution validates all nested size/count boundaries.
+            full_layout_ambiguous = False
+            try:
+                resolved = resolve_object_body_hash_widths(body)
+            except AmbiguousHashWidthError:
+                # The ambiguity may be in a later field. Still attempt a
+                # bounded prefix scan so an earlier direct mapping survives.
+                full_layout_ambiguous = True
+                resolved = None
+            except HashWidthResolutionError:
+                resolved = None
+            else:
+                status, value, _, _ = scan(
+                    body, {offset - 4 for offset in resolved}, False
+                )
+                if status == 'mapped':
+                    return status, value
+                if status == 'complete':
+                    return status, None
+                return 'invalid', None
+
+        # If the full object is malformed, only recover a candidate if its
+        # prefix up to the target field is independently valid.
+        status, value, end_position, parsed_count = scan(
+            body, _EMPTY_HASH_OFFSETS, legacy
+        )
+        if status != 'mapped':
+            if not legacy and full_layout_ambiguous:
+                return 'ambiguous', None
+            return status, None
+
+        prefix = bytearray(body[:end_position])
+        prefix[4:6] = parsed_count.to_bytes(2, 'little')
+        if legacy:
+            # Legacy BIN Hash payloads are 32-bit; the legacy walker validates
+            # their field boundaries without the current-format width resolver.
+            verified = scan(bytes(prefix), _EMPTY_HASH_OFFSETS, True)
+        else:
+            try:
+                prefix_wide = resolve_object_body_hash_widths(prefix)
+            except AmbiguousHashWidthError:
+                return 'ambiguous', None
+            except HashWidthResolutionError:
+                return 'invalid', None
+            verified = scan(
+                bytes(prefix), {offset - 4 for offset in prefix_wide}, False
+            )
+
+        verified_status, verified_value, verified_end, verified_count = verified
+        if (
+            verified_status != 'mapped'
+            or verified_value != value
+            or verified_end != len(prefix)
+            or verified_count != parsed_count
+        ):
+            return 'invalid', None
+        return 'mapped', value
+
+    status, value = scan_mode(False)
+    if status == 'mapped':
+        return entry_hash, value
+    if status in ('complete', 'ambiguous'):
+        # A complete current-layout parse takes precedence over a speculative
+        # legacy interpretation. Ambiguous current layouts are deliberately
+        # not reinterpreted as legacy, matching BIN.read's salvage behavior.
+        return None
+
+    status, value = scan_mode(True)
+    return (entry_hash, value) if status == 'mapped' else None
 
 
 

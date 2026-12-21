@@ -11,7 +11,10 @@ from LtMAO.hash_helper import (
     _unique_wad_payloads,
 )
 from LtMAO.pyRitoFile.bin import BIN, BINEntry, BINField, BINType
-from LtMAO.pyRitoFile.bin_hash_extract import extract_bin_hashes
+from LtMAO.pyRitoFile.bin_hash_extract import (
+    extract_bin_entry_mapping,
+    extract_bin_hashes,
+)
 from LtMAO.pyRitoFile.wad import WADHasher
 
 
@@ -48,6 +51,47 @@ def make_bin(fields):
         patches=[],
     )
     return source.write(None, raw=True)
+
+
+
+def make_named_entry_bin(entry_type, property_hash, nested_kind, nested_value, correct_value):
+    nested_field = BINField(
+        hash=property_hash,
+        type=BINType.STRING,
+        data=nested_value,
+    )
+    nested_container = BINField(
+        hash="a00000ff",
+        type=nested_kind,
+        hash_type="b00000ff",
+        data=[nested_field],
+    )
+    direct_field = BINField(
+        hash=property_hash,
+        type=BINType.STRING,
+        data=correct_value,
+    )
+    source = BIN(
+        signature="PROP",
+        version=3,
+        is_patch=False,
+        links=[],
+        entries=[
+            BINEntry(
+                hash="12345678",
+                type=entry_type,
+                data=[nested_container, direct_field],
+            )
+        ],
+        patches=[],
+    )
+    return source.write(None, raw=True)
+
+
+def full_parser_entry_value(data, entry_type, property_hash):
+    parsed = BIN().read(data, True)
+    entry = next(entry for entry in parsed.entries if entry.type == entry_type)
+    return next(field.data for field in entry.data if field.hash == property_hash)
 
 
 class BinHashFastPathTests(unittest.TestCase):
@@ -115,6 +159,153 @@ class BinHashFastPathTests(unittest.TestCase):
             path,
         )
         resolver.assert_called_once()
+
+    def test_nested_embed_name_does_not_override_static_material_name(self):
+        entry_type = BIN_HASHES["StaticMaterialDef"]
+        property_hash = BIN_HASHES["name"]
+        data = make_named_entry_bin(
+            entry_type,
+            property_hash,
+            BINType.EMBED,
+            "modelHeight",
+            "correct-material-name",
+        )
+
+        expected = full_parser_entry_value(data, entry_type, property_hash)
+        result = extract_bin_hashes(
+            data,
+            bin_hashes=BIN_HASHES,
+            start_game_path=GAME_PATH_PREFIXES,
+        )
+
+        self.assertEqual(expected, "correct-material-name")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["hashes.binentries.txt"]["12345678"], expected)
+
+    def test_nested_pointer_particle_path_does_not_override_vfx_path(self):
+        entry_type = BIN_HASHES["VfxSystemDefinitionData"]
+        property_hash = BIN_HASHES["particlePath"]
+        data = make_named_entry_bin(
+            entry_type,
+            property_hash,
+            BINType.POINTER,
+            "modelHeight",
+            "Particles/CorrectParticle",
+        )
+
+        expected = full_parser_entry_value(data, entry_type, property_hash)
+        result = extract_bin_hashes(
+            data,
+            bin_hashes=BIN_HASHES,
+            start_game_path=GAME_PATH_PREFIXES,
+        )
+
+        self.assertEqual(expected, "Particles/CorrectParticle")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["hashes.binentries.txt"]["12345678"], expected)
+
+    def test_raw_recovery_uses_direct_fields_and_ignores_nested_embed_collision(self):
+        entry_type = BIN_HASHES["StaticMaterialDef"]
+        data = make_named_entry_bin(
+            entry_type, BIN_HASHES["name"], BINType.EMBED,
+            "modelHeight", "correct-material-name",
+        )
+        record_start = 20  # PROP header, version, empty links, entry count/type
+        object_size = int.from_bytes(data[record_start:record_start + 4], "little")
+        body = bytearray(data[record_start + 4:record_start + 4 + object_size])
+
+        # Add an unsupported direct field after the valid name. The fallback
+        # must validate and recover the preceding prefix without scanning the
+        # nested "name" string or rejecting the already-proven direct field.
+        field_count = int.from_bytes(body[4:6], "little")
+        body[4:6] = (field_count + 1).to_bytes(2, "little")
+        body.extend(b"\xff\xff\xff\xff\xff")
+
+        recovered = extract_bin_entry_mapping(
+            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+        )
+        self.assertEqual(recovered, ("12345678", "correct-material-name"))
+
+    def test_raw_recovery_uses_direct_fields_for_vfx_pointer_collision(self):
+        entry_type = BIN_HASHES["VfxSystemDefinitionData"]
+        data = make_named_entry_bin(
+            entry_type, BIN_HASHES["particlePath"], BINType.POINTER,
+            "modelHeight", "Particles/CorrectParticle",
+        )
+        record_start = 20
+        object_size = int.from_bytes(data[record_start:record_start + 4], "little")
+        body = data[record_start + 4:record_start + 4 + object_size]
+
+        recovered = extract_bin_entry_mapping(
+            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+        )
+        self.assertEqual(recovered, ("12345678", "Particles/CorrectParticle"))
+
+    def test_raw_recovery_keeps_valid_mapping_before_later_ambiguous_field(self):
+        entry_type = BIN_HASHES["StaticMaterialDef"]
+        data = make_named_entry_bin(
+            entry_type, BIN_HASHES["name"], BINType.EMBED,
+            "modelHeight", "correct-material-name",
+        )
+        record_start = 20
+        object_size = int.from_bytes(data[record_start:record_start + 4], "little")
+        body = data[record_start + 4:record_start + 4 + object_size]
+
+        # Simulate ambiguity in a later field. The target is an earlier direct
+        # field, and its prefix is unambiguous, so it remains safe to recover.
+        def resolve_with_late_ambiguity(candidate):
+            if candidate == body:
+                from LtMAO.pyRitoFile.bin_hash_extract import AmbiguousHashWidthError
+                raise AmbiguousHashWidthError("later field is ambiguous")
+            return set()
+
+        with patch(
+            "LtMAO.pyRitoFile.bin_hash_extract.resolve_object_body_hash_widths",
+            side_effect=resolve_with_late_ambiguity,
+        ):
+            recovered = extract_bin_entry_mapping(
+                body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+            )
+        self.assertEqual(recovered, ("12345678", "correct-material-name"))
+
+    def test_raw_recovery_preserves_legacy_nested_field_layout(self):
+        entry_type = BIN_HASHES["StaticMaterialDef"]
+        data = make_named_entry_bin(
+            entry_type, BIN_HASHES["name"], BINType.POINTER,
+            "modelHeight", "correct-material-name",
+        )
+        record_start = 20
+        object_size = int.from_bytes(data[record_start:record_start + 4], "little")
+        body = bytearray(data[record_start + 4:record_start + 4 + object_size])
+
+        # Legacy BINs encode POINTER as raw kind 129 rather than current 130.
+        body[6 + 4] = 129
+        recovered = extract_bin_entry_mapping(
+            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+        )
+        self.assertEqual(recovered, ("12345678", "correct-material-name"))
+
+    def test_raw_recovery_skips_mapping_when_nested_boundaries_are_invalid(self):
+        entry_type = BIN_HASHES["StaticMaterialDef"]
+        data = make_named_entry_bin(
+            entry_type, BIN_HASHES["name"], BINType.EMBED,
+            "modelHeight", "correct-material-name",
+        )
+        record_start = 20
+        object_size = int.from_bytes(data[record_start:record_start + 4], "little")
+        body = bytearray(data[record_start + 4:record_start + 4 + object_size])
+
+        # Corrupt the nested EMBED's declared payload size. Its apparent
+        # "name" bytes must not be accepted, and the later direct field must
+        # not be guessed across an unparseable boundary.
+        nested_size_offset = 6 + 5 + 4
+        body[nested_size_offset:nested_size_offset + 4] = (
+            (len(body) * 10).to_bytes(4, "little")
+        )
+        recovered = extract_bin_entry_mapping(
+            body, entry_type=entry_type, bin_hashes=BIN_HASHES,
+        )
+        self.assertIsNone(recovered)
 
 
 class OrderedBatchMergeTests(unittest.TestCase):

@@ -1978,7 +1978,12 @@ def build_troygrade(widget: QWidget):
         for i in range(file_list.count()):
             item = file_list.item(i)
             if item.data(Qt.ItemDataRole.UserRole) == path:
-                del file_list.takeItem(i)
+                row = file_list.itemWidget(item)
+                if row is not None:
+                    file_list.removeItemWidget(item)
+                    row.deleteLater()
+                removed_item = file_list.takeItem(i)
+                del removed_item
                 break
         records.pop(path, None)
         pending[:] = [p for p in pending if p != path]

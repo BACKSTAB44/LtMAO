@@ -279,6 +279,54 @@ def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None,
     return paths
 
 
+def _collect_link_hashes(value, value_type, output, depth=0):
+    """Collect entry hashes referenced by typed LINK values."""
+    if depth >= MAX_VALUE_DEPTH:
+        return
+    raw = value.data if _value_field(value) else value
+    if value_type == BINType.LINK:
+        if isinstance(raw, str) and raw:
+            output.add(
+                raw.lower() if _hash_text(raw)
+                else BINHasher.raw_to_hex(raw).lower()
+            )
+        return
+    if not _value_field(value):
+        return
+
+    next_depth = depth + 1
+    if value_type in (BINType.LIST, BINType.LIST2):
+        for item in value.data or ():
+            _collect_link_hashes(item, value.value_type, output, next_depth)
+    elif value_type in (BINType.POINTER, BINType.EMBED):
+        for nested_field in value.data or ():
+            _collect_link_hashes(
+                nested_field, nested_field.type, output, next_depth
+            )
+    elif value_type == BINType.MAP:
+        for key, item in (value.data or {}).items():
+            _collect_link_hashes(key, value.key_type, output, next_depth)
+            _collect_link_hashes(item, value.value_type, output, next_depth)
+    elif value_type == BINType.OPTION and value.data is not None:
+        _collect_link_hashes(
+            value.data, value.value_type, output, next_depth
+        )
+
+
+def _collect_bin_link_hashes(bin_file=None, entries=None, include_patches=False):
+    """Collect LINK targets from selected entries and optionally BIN patches."""
+    result = set()
+    if entries is None:
+        entries = (bin_file.entries or ()) if bin_file is not None else ()
+    for entry in entries:
+        for field in entry.data or ():
+            _collect_link_hashes(field, field.type, result)
+    if include_patches and bin_file is not None:
+        for patch in bin_file.patches or ():
+            _collect_link_hashes(patch.data, patch.type, result)
+    return result
+
+
 def flat_list_linked_bins(source_unify_file, linked_bins):
     """Flatten a linked-BIN graph once, with cycle protection."""
     result = []
@@ -970,9 +1018,52 @@ class Bum:
         stem = os.path.splitext(os.path.basename(rel_path))[0].lower()
         return re.fullmatch(r"skin[0-9]+", stem) is not None
 
-    def _split_vfx_bin(self, bin_path, output_dir, bin_file=None):
+    def _reachable_bin_keys(self, selected, bins, split_bins_by_seed=None):
+        """Return source BINs reachable from selected roots after link edits."""
+        split_bins_by_seed = split_bins_by_seed or {}
+        queue = deque(selected)
+        visited = set()
+        while queue:
+            key = queue.popleft()
+            if key in visited or key not in bins:
+                continue
+            visited.add(key)
+            bin_file = bins[key]
+            links = list(bin_file.links or ())
+            split_bin = split_bins_by_seed.get(key)
+            if split_bin is not None:
+                links.extend(split_bin.links or ())
+            for link in links:
+                if is_character_bin(link):
+                    continue
+                linked_key = self._source_key(link)
+                if linked_key in bins and linked_key not in visited:
+                    queue.append(linked_key)
+        return visited
+
+    def _repath_bin_contents(self, bin_file, hashtables, file_hash_paths,
+                             skip_audio_files=False):
+        """Repath asset references without changing BIN dependency link paths."""
+        for entry in bin_file.entries or ():
+            prefix = self._prefix_for_entry(entry.hash)
+            for field in entry.data or ():
+                self._repath_field(
+                    field, prefix, hashtables, file_hash_paths, 0,
+                    skip_audio_files=skip_audio_files
+                )
+        for patch in bin_file.patches or ():
+            patch.data = self._repath_typed_value(
+                patch.data, patch.type, self._prefix_for_entry("__patches__"),
+                hashtables, file_hash_paths, 0,
+                skip_audio_files=skip_audio_files
+            )
+
+    def _split_vfx_bin(self, bin_path, output_dir, bin_file=None,
+                       linked_bin_files=None, write=True,
+                       output_bin_objects=None):
         if (
-            bin_file is not None
+            write
+            and bin_file is not None
             and not os.path.isfile(_long_path(bin_path))
         ):
             print(
@@ -1029,19 +1120,52 @@ class Bum:
             data_root = os.path.dirname(os.path.abspath(bin_path))
         data_dir = os.path.join(data_root, "data")
         new_bin_path = os.path.join(data_dir, file_name)
+        linked_bin_files = linked_bin_files or {}
+        remaining_link_hashes = _collect_bin_link_hashes(
+            bin_file, entries=remaining, include_patches=True
+        )
+        vfx_link_hashes = _collect_bin_link_hashes(entries=vfx_entries)
+        kept_links = []
+        vfx_links = []
+        for link in bin_file.links or ():
+            if is_character_bin(link):
+                kept_links.append(link)
+                continue
+            linked_key = self._source_key(link)
+            linked_bin = linked_bin_files.get(linked_key)
+            if linked_bin is None:
+                # The target is not available to inspect. Keep it on the
+                # original BIN rather than risk breaking an external dependency.
+                kept_links.append(link)
+                continue
+            entry_hashes = {
+                str(entry.hash).lower()
+                for entry in (linked_bin.entries or ())
+            }
+            if entry_hashes.intersection(remaining_link_hashes):
+                kept_links.append(link)
+            if entry_hashes.intersection(vfx_link_hashes):
+                vfx_links.append(link)
+
         new_bin = pyRitoFile.bin.BIN(
             signature="PROP", version=3, is_patch=False,
-            links=[], entries=vfx_entries, patches=[]
+            links=vfx_links, entries=vfx_entries, patches=[]
         )
-        _write_bin(new_bin, new_bin_path)
-
         bin_file.entries = remaining
-        bin_file.links = list(bin_file.links or ())
+        bin_file.links = kept_links
         link_string = "DATA/" + link_name
         if not any(link.lower() == link_string.lower() for link in bin_file.links):
             bin_file.links.append(link_string)
-        _write_bin(bin_file, bin_path)
-        print(f"bumpath: Finish: Split {len(vfx_entries)} VFX entries to {new_bin_path}.")
+
+        if output_bin_objects is not None:
+            output_bin_objects[new_bin_path] = new_bin
+        if write:
+            _write_bin(new_bin, new_bin_path)
+            _write_bin(bin_file, bin_path)
+            print(
+                f"bumpath: Finish: Split {len(vfx_entries)} VFX entries "
+                f"to {new_bin_path}."
+            )
         return new_bin_path
 
     def bum(self, output_dir, ignore_missing=False, combine_linked=False,
@@ -1157,29 +1281,12 @@ class Bum:
                 for key, bin_file in bins.items():
                     source = self.source_files[key]
                     relative_path = source[1]
-                    # Linked paths are repathed just like string references, but
-                    # champion-root links remain untouched.
-                    for index, link in enumerate(bin_file.links or ()):
-                        if (
-                            not is_character_bin(link)
-                            and _is_repathable_path(link)
-                            and not self._skip_audio_reference(link, skip_audio_files)
-                        ):
-                            bin_file.links[index] = bum_path(link, self.default_prefix)
-                    for entry in bin_file.entries or ():
-                        prefix = self._prefix_for_entry(entry.hash)
-                        for field in entry.data or ():
-                            self._repath_field(
-                                field, prefix, hash_helper.Storage.hashtables,
-                                file_hash_paths, 0,
-                                skip_audio_files=skip_audio_files
-                            )
-                    for patch in bin_file.patches or ():
-                        patch.data = self._repath_typed_value(
-                            patch.data, patch.type, self._prefix_for_entry("__patches__"),
-                            hash_helper.Storage.hashtables, file_hash_paths, 0,
-                            skip_audio_files=skip_audio_files
-                        )
+                    # BIN.links are dependency paths, not asset paths. Keep
+                    # them verbatim; only values inside the BIN are repathed.
+                    self._repath_bin_contents(
+                        bin_file, hash_helper.Storage.hashtables,
+                        file_hash_paths, skip_audio_files=skip_audio_files
+                    )
 
                     output_path = _safe_join(output_dir, _relative_path(relative_path))
                     _write_bin(bin_file, output_path)

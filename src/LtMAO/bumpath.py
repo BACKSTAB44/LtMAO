@@ -7,6 +7,7 @@ and preserving shared asset paths across linked BINs.
 """
 from LtMAO import lepath, pyRitoFile, hash_helper
 
+import copy
 import json
 import os
 from collections import deque
@@ -912,11 +913,16 @@ class Bum:
 
 
 
-    def _combine_linked(self, seed, linked_bins, bin_outputs, parsed_bins=None):
+    def _combine_linked(self, seed, linked_bins, bin_outputs, parsed_bins=None,
+                        protected_bins=None, delete_linked_files=True):
         main_path = bin_outputs.get(seed)
         if not main_path or not os.path.isfile(_long_path(main_path)):
             return 0
-        linked_keys = flat_list_linked_bins(seed, linked_bins)
+        protected_bins = set(protected_bins or ())
+        linked_keys = [
+            key for key in flat_list_linked_bins(seed, linked_bins)
+            if key not in protected_bins
+        ]
         if not linked_keys:
             return 0
         main = (
@@ -948,10 +954,11 @@ class Bum:
             source = self.source_files.get(linked_key)
             if source:
                 merged_relpaths.add(_relative_path(source[1]))
-            try:
-                os.remove(_long_path(linked_path))
-            except OSError:
-                pass
+            if delete_linked_files:
+                try:
+                    os.remove(_long_path(linked_path))
+                except OSError:
+                    pass
             merged_count += 1
 
         main.links = [
@@ -1289,33 +1296,21 @@ class Bum:
                 split_bin_objects = {}
                 split_bins_by_seed = {}
                 split_linked_bin_files = dict(bins)
+                shared_linked_bin_owners = {}
                 shared_linked_bin_keys = set()
                 if pre_split_vfx and len(selected) > 1:
-                    link_owners = {}
                     for seed in selected:
-                        owner_queue = deque([seed])
-                        owner_seen = set()
-                        while owner_queue:
-                            owner_key = owner_queue.popleft()
-                            if owner_key in owner_seen:
-                                continue
-                            owner_seen.add(owner_key)
-                            owner_bin = bins.get(owner_key)
-                            if owner_bin is None:
-                                continue
-                            for owner_link in owner_bin.links or ():
-                                if is_character_bin(owner_link):
-                                    continue
-                                child_key = self._source_key(owner_link)
-                                if child_key is None or child_key not in bins:
-                                    continue
-                                link_owners.setdefault(child_key, set()).add(seed)
-                                if child_key not in owner_seen:
-                                    owner_queue.append(child_key)
+                        owner_keys = self._reachable_bin_keys([seed], bins)
+                        owner_keys.discard(seed)
+                        for linked_key in owner_keys:
+                            shared_linked_bin_owners.setdefault(
+                                linked_key, set()
+                            ).add(seed)
                     shared_linked_bin_keys = {
-                        key for key, owners in link_owners.items()
+                        key for key, owners in shared_linked_bin_owners.items()
                         if len(owners) > 1
                     }
+
                 if split_vfx:
                     # Character-root BINs remain outside the selected/exported
                     # dependency graph, but their entry hashes can satisfy LINK
@@ -1340,11 +1335,35 @@ class Bum:
                             except Exception:
                                 # Keep unknown link targets conservative below.
                                 pass
+
                 if pre_split_vfx:
+                    # Shared linked BINs are copied per selected skin root.
+                    # This prevents one skin's VFX extraction from emptying a
+                    # companion BIN before another selected skin can consume it.
+                    split_link_templates = dict(split_linked_bin_files)
+                    shared_linked_bin_states = {}
+                    protected_root_keys = set(selected)
+
                     for seed in selected:
                         source = self.source_files.get(seed)
                         if not source or not self._is_skin_bin(source[1]):
                             continue
+
+                        seed_reachable = self._reachable_bin_keys(
+                            [seed], split_link_templates
+                        )
+                        seed_reachable.discard(seed)
+                        seed_shared_keys = (
+                            seed_reachable & shared_linked_bin_keys
+                        )
+                        seed_linked_files = dict(split_link_templates)
+                        for linked_key in seed_shared_keys:
+                            linked_bin = split_link_templates.get(linked_key)
+                            if linked_bin is not None:
+                                seed_linked_files[linked_key] = copy.deepcopy(
+                                    linked_bin
+                                )
+
                         main_path = _safe_join(
                             output_dir, _relative_path(source[1])
                         )
@@ -1352,18 +1371,72 @@ class Bum:
                             main_path,
                             output_dir,
                             bin_file=bins.get(seed),
-                            linked_bin_files=split_linked_bin_files,
+                            linked_bin_files=seed_linked_files,
                             write=False,
                             output_bin_objects=split_bin_objects,
-                            protected_linked_bin_keys=shared_linked_bin_keys,
+                            protected_linked_bin_keys=protected_root_keys,
                         )
-                        if split_path:
-                            split_bins_by_seed[seed] = split_bin_objects[split_path]
+                        if not split_path:
+                            continue
+
+                        split_bins_by_seed[seed] = split_bin_objects[split_path]
+                        for linked_key in seed_shared_keys:
+                            linked_copy = seed_linked_files.get(linked_key)
+                            if linked_copy is None:
+                                continue
+                            shared_linked_bin_states.setdefault(
+                                linked_key, []
+                            ).append({
+                                "links": list(linked_copy.links or ()),
+                                "emptied": (
+                                    not (linked_copy.entries or ())
+                                    and not (linked_copy.patches or ())
+                                ),
+                            })
+
+                    # Commit shared dependency link changes only after every
+                    # selected owner has had an independent chance to extract
+                    # its VFX. A shared BIN is emptied globally only when all
+                    # selected roots that depend on it successfully consumed it.
+                    for linked_key, owners in shared_linked_bin_owners.items():
+                        states = shared_linked_bin_states.get(linked_key, ())
+                        if len(states) != len(owners):
+                            continue
+                        linked_bin = bins.get(linked_key)
+                        if linked_bin is None:
+                            continue
+                        merged_links = []
+                        seen_links = set()
+                        for state in states:
+                            for link in state["links"]:
+                                normalized = _relative_path(link)
+                                if normalized not in seen_links:
+                                    seen_links.add(normalized)
+                                    merged_links.append(link)
+                        linked_bin.links = merged_links
+                        if all(state["emptied"] for state in states):
+                            linked_bin.entries = []
 
                     if split_bins_by_seed:
+                        original_bin_keys = set(bins)
                         reachable = self._reachable_bin_keys(
                             selected, bins, split_bins_by_seed
                         )
+                        # Remove pruned BINs from an existing output directory
+                        # too; otherwise a previous export can leave orphan
+                        # companion BINs behind even though this run no longer
+                        # writes them.
+                        for stale_key in original_bin_keys - reachable:
+                            stale_source = self.source_files.get(stale_key)
+                            if stale_source is None:
+                                continue
+                            stale_output = _safe_join(
+                                output_dir, _relative_path(stale_source[1])
+                            )
+                            try:
+                                os.remove(_long_path(stale_output))
+                            except OSError:
+                                pass
                         bins = {
                             key: bin_file for key, bin_file in bins.items()
                             if key in reachable
@@ -1489,10 +1562,32 @@ class Bum:
                         )
 
                 if combine_linked:
+                    selected_roots = set(selected)
+                    combined_linked_keys = set()
                     for seed in selected:
-                        result["combined"] += self._combine_linked(
-                            seed, links_of, bin_outputs, parsed_bins=bins
+                        combined_linked_keys.update(
+                            key for key in flat_list_linked_bins(seed, links_of)
+                            if key not in selected_roots
                         )
+                        result["combined"] += self._combine_linked(
+                            seed,
+                            links_of,
+                            bin_outputs,
+                            parsed_bins=bins,
+                            protected_bins=selected_roots,
+                            delete_linked_files=False,
+                        )
+                    # Shared linked BINs must remain on disk until every
+                    # selected root has merged their entries. Delete once all
+                    # roots have consumed the shared parsed objects.
+                    for linked_key in combined_linked_keys:
+                        linked_path = bin_outputs.get(linked_key)
+                        if not linked_path:
+                            continue
+                        try:
+                            os.remove(_long_path(linked_path))
+                        except OSError:
+                            pass
 
                 split_outputs = {}
                 if split_vfx and not pre_split_vfx:

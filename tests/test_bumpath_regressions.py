@@ -11,6 +11,33 @@ class BumpathRegressionTests(unittest.TestCase):
     def setUp(self):
         self.engine = bumpath.Bum()
 
+    def test_missing_only_tree_filter_hides_objects_without_missing_references(self):
+        tree = {
+            "present-only": {
+                "present": (True, "assets/characters/rengar/body.skn"),
+            },
+            "missing-only": {
+                "missing": (False, "assets/characters/rengar/missing.skn"),
+            },
+            "mixed": {
+                "present": (True, "assets/characters/rengar/texture.tex"),
+                "missing": (False, "assets/characters/rengar/missing.anm"),
+            },
+            "legacy-missing": (
+                (False, "assets/characters/rengar/legacy-missing.skl"),
+            ),
+            "empty": {},
+        }
+
+        self.assertEqual(
+            bumpath.visible_tree_entry_hashes(tree, missing_only=False),
+            ["present-only", "missing-only", "mixed", "legacy-missing"],
+        )
+        self.assertEqual(
+            bumpath.visible_tree_entry_hashes(tree, missing_only=True),
+            ["missing-only", "mixed", "legacy-missing"],
+        )
+
     def test_skip_audio_preserves_bnk_and_wpk_string_references(self):
         for extension in (".bnk", ".wpk"):
             with self.subTest(extension=extension):

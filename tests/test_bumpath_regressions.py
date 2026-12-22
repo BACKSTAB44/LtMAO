@@ -580,6 +580,7 @@ class BumpathRegressionTests(unittest.TestCase):
         }
 
     def _run_linked_vfx_export(self, combine_linked, split_vfx):
+        module = bumpath.pyRitoFile.bin
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
             paths, expected = self._build_linked_vfx_fixture(source)
             engine = bumpath.Bum()

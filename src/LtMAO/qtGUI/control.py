@@ -2455,7 +2455,7 @@ def build_texsmart(widget: QWidget):
 
         layout2 = QHBoxLayout()
         file_button = QToolButton()
-        file_button.setText(f'{converter["icon"]} Select {converter['input_type']}')
+        file_button.setText(f"{converter['icon']} Select {converter['input_type']}")
         file_button.clicked.connect(lambda event, converter=converter: convert(True, converter['title'], converter['input_type'], converter['func']))
         layout2.addWidget(file_button)
         dir_button = QToolButton()

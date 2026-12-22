@@ -43,6 +43,16 @@ import os.path
 qtwidgets = helper.Keeper()
 
 
+class LtMAOMainWindow(QMainWindow):
+    """Main window with a reliable Qt window-state event hook."""
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        handler = getattr(self, 'window_state_change_handler', None)
+        if handler is not None:
+            handler(event)
+
+
 def restore_window_display_state(window, state):
     """Restore the non-minimized display state remembered before minimization."""
     if state & Qt.WindowState.WindowFullScreen:
@@ -522,7 +532,7 @@ def build_app(on_shown=None):
         try:
             before_main_window()
 
-            qtwidgets.main_window = window = QMainWindow()
+            qtwidgets.main_window = window = LtMAOMainWindow()
             build_main_window(window)
             after_main_window()
             build_initial_page()
@@ -679,7 +689,7 @@ def build_main_window(window: QMainWindow):
                 'Restore' if is_expanded else 'Maximize'
             )
         event.accept()
-    window.changeEvent = changeEvent
+    window.window_state_change_handler = changeEvent
     
     # f12
     def take_screenshot():

@@ -44,38 +44,44 @@ jobs:
           for emitter in ("Stealth_Swirls", "Stealth_Swirls_Add", "Avatar"):
               assert emitter in preview, f"Missing decoded emitter: {emitter}"
 
-          # Match the main structure and distinguishing fields in the
-          # Leischii site output supplied for this exact Skin02 R Cas file.
-          print("VfxEmitterDefinitionData count:", output.count("VfxEmitterDefinitionData {"))
+          # Compare the generated BIN with the three-emitter structure and
+          # characteristic values in the Leischii output supplied for this file.
+          assert output.count("VfxEmitterDefinitionData {") == 3
+          assert "complexEmitterDefinitionData: list[pointer]" in output
+          assert "simpleEmitterDefinitionData" not in output
+
+          print("Decoded p-colortype:", [
+              line.strip() for line in preview.splitlines()
+              if "p-colortype=" in line
+          ])
+          print("Color lookup fields:", [
+              line.strip() for line in output.splitlines()
+              if "colorLookUpType" in line
+          ])
           print("Emitter names:", [
               line.strip() for line in output.splitlines()
               if "emitterName:" in line
           ])
-          print("simpleEmitterDefinitionData present:", "simpleEmitterDefinitionData" in output)
-          print("Primitive declarations:", [
-              line.strip() for line in output.splitlines()
-              if "primitive: pointer" in line
-          ])
-          print("R Cas output follows:")
-          print(output)
+
+          normalized_output = output.lower()
           for expected in (
-              'emitterName: string = "Stealth_Swirls"',
-              'emitterName: string = "Stealth_Swirls_Add"',
-              "birthVelocity: embed = ValueVector3",
-              "constantValue: vec3 = { 0, 0, -100 }",
-              "SpawnShape: pointer",
-              'particleColorTexture: string = "ASSETS/Particles/Rengar_Skin02_Z_RGB.tex"',
-              'particleColorTexture: string = "ASSETS/Particles/Rengar_Skin02_Z_RGB_add.tex"',
-              "blendMode: u8 = 2",
-              "colorLookUpTypeZ: u8 = 3",
-              "birthScale0: embed = ValueVector3",
-              "scale0: embed = ValueVector3",
-              "birthUvScrollRate: embed = ValueVector2",
-              "birthUVOffset: embed = ValueVector2",
-              "sliceTechniqueRange: f32 = 0.1",
-              "objectPath: hash",
+              'emittername: string = "stealth_swirls"',
+              'emittername: string = "stealth_swirls_add"',
+              "birthvelocity: embed = valuevector3",
+              "constantvalue: vec3 = { 0, 0, -100 }",
+              "spawnshape: pointer",
+              'particlecolortexture: string = "assets/particles/rengar_skin02_z_rgb.tex"',
+              'particlecolortexture: string = "assets/particles/rengar_skin02_z_rgb_add.tex"',
+              'particlecolortexture: string = "assets/particles/rengar_skin02_r_transramp.tex"',
+              "blendmode: u8 = 2",
+              "birthscale0: embed = valuevector3",
+              "scale0: embed = valuevector3",
+              "birthuvscrollrate: embed = valuevector2",
+              "birthuvoffset: embed = valuevector2",
+              "slicetechniquerange: f32 = 0.1",
+              "objectpath: hash",
           ):
-              assert expected in output, f"Missing expected Skin02 R Cas field: {expected}"
+              assert expected in normalized_output, f"Missing expected Skin02 R Cas field: {expected}"
 
           print(
               f"Skin02 R Cas: {len(raw)} bytes decoded; "

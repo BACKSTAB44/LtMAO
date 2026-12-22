@@ -23,13 +23,14 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QListView,
+    QStyledItemDelegate,
     QSplitter,
     QAbstractItemView,
     QMessageBox,
     QSizePolicy,
 )
 from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence
-from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QSortFilterProxyModel
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QSortFilterProxyModel, QEvent
 
 
 import os, os.path
@@ -276,7 +277,10 @@ class _BumpathSourceBinModel(QAbstractListModel):
         ):
             return False
         key, path, old_checked = self._items[index.row()]
-        checked = value == Qt.CheckState.Checked
+        try:
+            checked = int(value) == int(Qt.CheckState.Checked)
+        except (TypeError, ValueError):
+            checked = value == Qt.CheckState.Checked
         if checked == old_checked:
             return True
         self._items[index.row()] = (key, path, checked)
@@ -285,6 +289,39 @@ class _BumpathSourceBinModel(QAbstractListModel):
         )
         self.checkedChanged.emit(key, checked)
         return True
+
+
+class _BumpathCheckDelegate(QStyledItemDelegate):
+    """Make Source BIN checkbox clicks explicit across Qt styles/proxies."""
+
+    def editorEvent(self, event, model, option, index):
+        event_type = event.type()
+        is_mouse_toggle = (
+            event_type == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.MouseButton.LeftButton
+        )
+        is_keyboard_toggle = (
+            event_type == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Select)
+        )
+        if not (is_mouse_toggle or is_keyboard_toggle):
+            return False
+
+        current = model.data(index, Qt.ItemDataRole.CheckStateRole)
+        try:
+            is_checked = int(current) == int(Qt.CheckState.Checked)
+        except (TypeError, ValueError):
+            is_checked = current == Qt.CheckState.Checked
+
+        next_state = (
+            Qt.CheckState.Unchecked
+            if is_checked else Qt.CheckState.Checked
+        )
+        # This is the proxy model; setData forwards to the compact source
+        # model, which emits checkedChanged and schedules the debounced scan.
+        return bool(
+            model.setData(index, next_state, Qt.ItemDataRole.CheckStateRole)
+        )
 
 
 class _BumpathTreeModel(QAbstractItemModel):
@@ -1238,6 +1275,10 @@ def build_bumpath(widget: QWidget):
     )
     bin_proxy_model.setDynamicSortFilter(True)
     bin_list_view.setModel(bin_proxy_model)
+    bin_list_view.setItemDelegate(_BumpathCheckDelegate(bin_list_view))
+    bin_list_view.setEditTriggers(
+        QAbstractItemView.EditTrigger.NoEditTriggers
+    )
     layout5.addWidget(bin_list_view, stretch=1)
 
     # right layout

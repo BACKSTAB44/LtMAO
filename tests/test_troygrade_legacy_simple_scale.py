@@ -6,7 +6,7 @@ from LtMAO.troygrade import convert_troy_text
 class TroygradeModernRegressionTests(unittest.TestCase):
     def test_s6_rengar_bloodless_q_converts_with_main_pipeline(self):
         # Decoded source text from Rengar_Base_Q_Tar_Bloodless.troybin.
-        # This exercises the legacy scalar birthScale mapping alongside the
+        # This exercises the simple-emitter scalar birthScale mapping alongside the
         # original Vec3 p-scale values and their three animation-table rows.
         troy_text = """[blood_01]
 e-life=0.15000000596046448

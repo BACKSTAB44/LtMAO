@@ -516,7 +516,7 @@ PREWARM_MODULES = tuple(dict.fromkeys(
 ))
 # Pages that are never built ahead of time: they touch the registry, Maya or
 # FBX tooling, and are rarely opened.
-NO_PREBUILD_PAGE_IDS = (8, 13)
+NO_PREBUILD_PAGE_IDS = (8, 13, 5)
 # Opened first, since they were the ones that stuttered.
 PREBUILD_FIRST_PAGE_IDS = (10, 11)
 PREBUILD_START_DELAY_MS = 900

@@ -415,22 +415,19 @@ class Bum:
         return len(copied)
 
     def _write_files_manifest(self, output_dir):
-        """Write every path present under the mod's assets/ and data/ roots."""
+        """Write every relative file path present in the completed mod folder."""
         paths = set()
-        for directory_name in ("assets", "data"):
-            directory = os.path.join(output_dir, directory_name)
-            if not os.path.isdir(_long_path(directory)):
-                continue
-            output_root = _long_path(output_dir)
-            for root, dirs, files in os.walk(_long_path(directory)):
-                dirs.sort()
-                files.sort()
-                for filename in files:
-                    full_path = os.path.join(root, filename)
-                    relative_path = os.path.relpath(full_path, output_root)
-                    relative_path = _relative_path(relative_path)
-                    if relative_path:
-                        paths.add(relative_path)
+        output_root = _long_path(output_dir)
+        for root, dirs, files in os.walk(output_root):
+            dirs.sort()
+            files.sort()
+            for filename in files:
+                full_path = os.path.join(root, filename)
+                relative_path = _relative_path(
+                    os.path.relpath(full_path, output_root)
+                )
+                if relative_path and relative_path != "files.txt":
+                    paths.add(relative_path)
 
         files_txt = os.path.join(output_dir, "files.txt")
         with open(_long_path(files_txt), "w", encoding="utf-8", newline="\n") as handle:

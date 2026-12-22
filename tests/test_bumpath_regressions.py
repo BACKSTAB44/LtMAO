@@ -153,8 +153,9 @@ class BumpathRegressionTests(unittest.TestCase):
                 "assets/bum/loadscreen/rengar.dds",
                 "assets/bum/characters/rengar/audio/rengar.bnk",
                 "data/characters/rengar/skins/skin2.bin",
+                "other/readme.txt",
             }
-            for relative_path in expected_paths | {"other/readme.txt"}:
+            for relative_path in expected_paths:
                 full_path = os.path.join(output, *relative_path.split("/"))
                 os.makedirs(os.path.dirname(full_path), exist_ok=True)
                 with open(full_path, "wb") as handle:

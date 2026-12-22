@@ -43,14 +43,30 @@ import os.path
 qtwidgets = helper.Keeper()
 
 
+def restore_window_display_state(window, state):
+    """Restore the non-minimized display state remembered before minimization."""
+    if state & Qt.WindowState.WindowFullScreen:
+        window.showFullScreen()
+    elif state & Qt.WindowState.WindowMaximized:
+        window.showMaximized()
+    else:
+        window.showNormal()
+
+
 def save_window_geometry():
     """Persist geometry only from a visible, normal-state window."""
     window = getattr(qtwidgets, 'main_window', None)
-    if (
-        window is None
-        or window.isMaximized()
-        or window.isMinimized()
-        or window.isFullScreen()
+    if window is None:
+        return
+
+    state = window.windowState()
+    if state != Qt.WindowState.WindowNoState:
+        return
+
+    pending_restore = getattr(qtwidgets, 'restore_state_after_minimize', None)
+    if pending_restore is not None and (
+        pending_restore & Qt.WindowState.WindowMaximized
+        or pending_restore & Qt.WindowState.WindowFullScreen
     ):
         return
 
@@ -590,27 +606,77 @@ def build_main_window(window: QMainWindow):
     # Create grips after the central widget so their hitboxes stay on top.
     build_grips(window)
 
+    # Track the last non-minimized state explicitly. Qt/Windows may report
+    # WindowMinimized without retaining the previous maximized bit.
+    qtwidgets.last_non_minimized_window_state = Qt.WindowState.WindowNoState
+    qtwidgets.restore_state_after_minimize = None
+
     # events
     def changeEvent(event):
         if event.type() == QEvent.Type.WindowStateChange:
-            if (
-                window.isMinimized()
-                and setting.get('qtGUI.minimize_to_tray', False)
-                and QSystemTrayIcon.isSystemTrayAvailable()
-            ):
-                old_state = event.oldState()
-                qtwidgets.restore_maximized_after_tray = bool(
-                    old_state & Qt.WindowState.WindowMaximized
-                )
-                tray_icon = getattr(qtwidgets, 'tray_icon', None)
-                if tray_icon is not None:
-                    tray_icon.show()
-                    QTimer.singleShot(0, window.hide)
+            old_state = event.oldState()
+            new_state = window.windowState()
+            was_minimized = bool(old_state & Qt.WindowState.WindowMinimized)
+            is_minimized = bool(new_state & Qt.WindowState.WindowMinimized)
 
-            is_maximized = window.isMaximized()
-            qtwidgets.maximize_button.setText('❐' if is_maximized else '□')
+            if is_minimized and not was_minimized:
+                # Prefer the event's old state when it contains the previous
+                # display mode; otherwise use our last non-minimized snapshot.
+                previous_state = qtwidgets.last_non_minimized_window_state
+                if old_state & Qt.WindowState.WindowFullScreen:
+                    previous_state = Qt.WindowState.WindowFullScreen
+                elif old_state & Qt.WindowState.WindowMaximized:
+                    previous_state = Qt.WindowState.WindowMaximized
+                qtwidgets.restore_state_after_minimize = previous_state
+
+                if (
+                    setting.get('qtGUI.minimize_to_tray', False)
+                    and QSystemTrayIcon.isSystemTrayAvailable()
+                ):
+                    tray_icon = getattr(qtwidgets, 'tray_icon', None)
+                    if tray_icon is not None:
+                        tray_icon.show()
+                        QTimer.singleShot(0, window.hide)
+
+            elif was_minimized and not is_minimized:
+                previous_state = qtwidgets.restore_state_after_minimize
+                qtwidgets.restore_state_after_minimize = None
+                if previous_state is not None:
+                    QTimer.singleShot(
+                        0,
+                        lambda state=previous_state: restore_window_display_state(
+                            window, state
+                        ),
+                    )
+
+            if not is_minimized:
+                if new_state & Qt.WindowState.WindowFullScreen:
+                    qtwidgets.last_non_minimized_window_state = (
+                        Qt.WindowState.WindowFullScreen
+                    )
+                elif new_state & Qt.WindowState.WindowMaximized:
+                    qtwidgets.last_non_minimized_window_state = (
+                        Qt.WindowState.WindowMaximized
+                    )
+                else:
+                    qtwidgets.last_non_minimized_window_state = (
+                        Qt.WindowState.WindowNoState
+                    )
+
+            # Keep the control showing Restore while a maximized/fullscreen
+            # window is minimized or waiting for Windows to restore it.
+            display_state = (
+                qtwidgets.restore_state_after_minimize
+                if is_minimized
+                else new_state
+            )
+            is_expanded = bool(
+                display_state & Qt.WindowState.WindowMaximized
+                or display_state & Qt.WindowState.WindowFullScreen
+            )
+            qtwidgets.maximize_button.setText('❐' if is_expanded else '□')
             qtwidgets.maximize_button.setToolTip(
-                'Restore' if is_maximized else 'Maximize'
+                'Restore' if is_expanded else 'Maximize'
             )
         event.accept()
     window.changeEvent = changeEvent
@@ -854,14 +920,11 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     def show_tray_cmd(reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             tray_icon.hide()
-            restore_maximized = getattr(
-                qtwidgets, 'restore_maximized_after_tray', False
-            )
-            qtwidgets.restore_maximized_after_tray = False
-            if restore_maximized:
-                qtwidgets.main_window.showMaximized()
-            else:
-                qtwidgets.main_window.showNormal()
+            restore_state = qtwidgets.restore_state_after_minimize
+            qtwidgets.restore_state_after_minimize = None
+            if restore_state is None:
+                restore_state = Qt.WindowState.WindowNoState
+            restore_window_display_state(qtwidgets.main_window, restore_state)
             qtwidgets.main_window.activateWindow()
 
     tray_icon.activated.connect(show_tray_cmd)
@@ -886,7 +949,12 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     max_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def toggle_maximize(event=False):
-        if qtwidgets.main_window.isMaximized():
+        state = qtwidgets.main_window.windowState()
+        is_expanded = bool(
+            state & Qt.WindowState.WindowMaximized
+            or state & Qt.WindowState.WindowFullScreen
+        )
+        if is_expanded:
             qtwidgets.main_window.showNormal()
         else:
             qtwidgets.main_window.showMaximized()

@@ -324,7 +324,6 @@ class Bum:
             self.entry_prefix = {}
             self.entry_name = {}
             self.linked_bins = {}
-            self.default_prefix = DEFAULT_PREFIX
             self._asset_prefixes = {}
             self._relative_files = {}
             self._custom_file_paths = {}
@@ -611,7 +610,7 @@ class Bum:
             # A custom assignment wins over the default if the same asset is
             # referenced from multiple BIN entries.
             return (
-                value.casefold() == DEFAULT_PREFIX.casefold(),
+                value.casefold() != self.default_prefix.casefold(),
                 value.casefold(),
                 value,
             )

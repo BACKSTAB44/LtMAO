@@ -79,6 +79,72 @@ def _load_values():
     return _VALUES
 
 
+# Current Leischii Troygrade mappings are stored as a compact group graph.
+# Keep this separate from the RitoShark legacy table so the fallback remains
+# reproducible and does not inherit current-schema changes.
+_MODERN_VALUES = None
+
+
+def _load_modern_values():
+    global _MODERN_VALUES
+    if _MODERN_VALUES is not None:
+        return _MODERN_VALUES
+
+    base = getattr(__import__('sys'), "_MEIPASS", None)
+    if base is None:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(base, "values_modern.json")
+    with open(path, encoding="utf-8") as source:
+        raw = json.load(source)
+
+    group_source = raw.get("groups", {})
+    group_cache = {}
+
+    def resolve_group(group_id):
+        if not group_id or group_id not in group_source:
+            return {}
+        if group_id in group_cache:
+            return group_cache[group_id]
+
+        source_group = group_source[group_id]
+        group = {
+            key: copy.deepcopy(value)
+            for key, value in source_group.items()
+            if key != "parent"
+        }
+        group_cache[group_id] = group
+
+        parent = source_group.get("parent")
+        if isinstance(parent, list):
+            group["parent"] = [resolve_group(parent_id) for parent_id in parent]
+        elif parent:
+            group["parent"] = resolve_group(parent)
+        return group
+
+    def expand_entry(entry):
+        expanded = {
+            key: copy.deepcopy(value)
+            for key, value in entry.items()
+            if key not in ("bg", "sv")
+        }
+        expanded["binGroup"] = resolve_group(entry.get("bg"))
+        if "sv" in entry and entry["sv"]:
+            simple_value = []
+            for item in entry["sv"]:
+                if isinstance(item, dict) and set(item) == {"group"}:
+                    simple_value.append(resolve_group(item["group"]))
+                else:
+                    simple_value.append(copy.deepcopy(item))
+            expanded["simpleValue"] = simple_value
+        return expanded
+
+    _MODERN_VALUES = {
+        category: [expand_entry(entry) for entry in raw.get(category, [])]
+        for category in ("eValues", "pValues", "fValues", "systemValues", "others")
+    }
+    return _MODERN_VALUES
+
+
 def _natsort_key(s):
     parts = re.split(r'(\d+)', s)
     return [int(p) if p.isdigit() else p.lower() for p in parts]
@@ -86,8 +152,11 @@ def _natsort_key(s):
 
 # ── ReadTroybin ──────────────────────────────────────────────────────────────
 
-def read_troybin(default_assets_path, names_only, original_troybin, output_filename, update_file_types):
-    values = _load_values()
+def read_troybin(
+    default_assets_path, names_only, original_troybin, output_filename,
+    update_file_types, *, values_override=None, texture_extension=".dds"
+):
+    values = values_override if values_override is not None else _load_values()
 
     troybin_array = format_input(original_troybin)
     struct_data = get_structure_data(troybin_array)
@@ -297,16 +366,22 @@ def read_troybin(default_assets_path, names_only, original_troybin, output_filen
             if assigned_property.get("troybinName") or needs_changes:
                 if assigned_property.get("troybinName"):
                     formatted_value = copy.deepcopy(
-                        format_value(property_value_part, assigned_property.get("troybinType", ""),
-                                     default_assets_path, update_file_types))
+                        format_value(
+                        property_value_part, assigned_property.get("troybinType", ""),
+                        default_assets_path, update_file_types,
+                        texture_extension=texture_extension
+                    ))
 
                     if formatted_value == INVALID and assigned_property.get("simpleValue"):
                         sv = assigned_property["simpleValue"]
                         sv_type = sv[0] if isinstance(sv, list) and sv else ""
                         if sv_type:
                             formatted_value = copy.deepcopy(
-                                format_value(property_value_part, sv_type,
-                                             default_assets_path, update_file_types))
+                                format_value(
+                                    property_value_part, sv_type,
+                                    default_assets_path, update_file_types,
+                                    texture_extension=texture_extension
+                                ))
 
                     # Additional fallback: try common format types if still invalid
                     if formatted_value == INVALID:
@@ -314,8 +389,11 @@ def read_troybin(default_assets_path, names_only, original_troybin, output_filen
                             if fallback_type == assigned_property.get("troybinType"):
                                 continue
                             formatted_value = copy.deepcopy(
-                                format_value(property_value_part, fallback_type,
-                                             default_assets_path, update_file_types))
+                                format_value(
+                                property_value_part, fallback_type,
+                                default_assets_path, update_file_types,
+                                texture_extension=texture_extension
+                            ))
                             if formatted_value != INVALID:
                                 break
 
@@ -331,6 +409,8 @@ def read_troybin(default_assets_path, names_only, original_troybin, output_filen
                     "upgradeType": assigned_property.get("upgradeType"),
                     "value": formatted_value,
                     "definitionId": assigned_property.get("definitionId"),
+                    "upgradeType": assigned_property.get("upgradeType"),
+                    "simpleEmitter": assigned_property.get("simpleEmitter", False),
                 })
 
                 if formatted_value is not None and formatted_value != INVALID:

@@ -41,7 +41,10 @@ class BumpathRegressionTests(unittest.TestCase):
                 )
                 raw_hash = "0123456789abcdef"
                 file_hash_paths = {}
-                with patch.object(self.engine, "_resolve_path", return_value=path):
+                with (
+                    patch.object(self.engine, "_resolve_path", return_value=path),
+                    patch.object(self.engine, "_source_key", return_value="present"),
+                ):
                     result = self.engine._repath_typed_value(
                         raw_hash,
                         bumpath.BINType.FILE,

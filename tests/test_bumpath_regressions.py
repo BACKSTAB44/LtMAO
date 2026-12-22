@@ -684,6 +684,51 @@ class BumpathRegressionTests(unittest.TestCase):
         )
         self.assertEqual(result["result"]["combined"], 3)
 
+    def test_bumpath_combine_and_split_vfx_preserves_working_combined_workflow(self):
+        result = self._run_linked_vfx_export(
+            combine_linked=True,
+            split_vfx=True,
+        )
+        self.assertEqual(
+            result["root_links"],
+            [
+                "data/characters/rengar/rengar.bin",
+                "DATA/Rengar_vfx_skin0.bin",
+            ],
+        )
+        self.assertEqual(
+            result["child_files"],
+            {"animation": False, "old_base": False, "old_allskins": False},
+        )
+        self.assertTrue(result["vfx_output_exists"])
+        self.assertEqual(result["vfx_entry_count"], result["expected_vfx_count"])
+        self.assertEqual(result["root_entry_count"], 4)
+        self.assertEqual(result["result"]["combined"], 3)
+        self.assertEqual(result["result"]["vfx_split"], 1)
+
+    def test_bumpath_without_combine_or_vfx_split_preserves_linked_bins(self):
+        result = self._run_linked_vfx_export(
+            combine_linked=False,
+            split_vfx=False,
+        )
+        self.assertEqual(
+            result["root_links"],
+            [
+                "data/characters/rengar/rengar.bin",
+                "data/characters/rengar/animations/skin0.bin",
+                "data/characters/rengar/old_base_ssw.bin",
+                "data/characters/rengar/old_allskins.bin",
+            ],
+        )
+        self.assertEqual(
+            result["child_files"],
+            {"animation": True, "old_base": True, "old_allskins": True},
+        )
+        self.assertFalse(result["vfx_output_exists"])
+        self.assertEqual(result["root_entry_count"], 2)
+        self.assertEqual(result["result"]["combined"], 0)
+        self.assertEqual(result["result"]["vfx_split"], 0)
+
     def test_split_vfx_does_not_split_in_memory_bin_after_output_was_removed(self):
         with tempfile.TemporaryDirectory() as output:
             bin_path = os.path.join(

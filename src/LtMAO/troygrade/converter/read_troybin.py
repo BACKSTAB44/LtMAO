@@ -7,6 +7,7 @@ import copy
 import json
 import os
 import re
+from functools import lru_cache
 
 from ..format_value import format_input, format_value, get_structure_data, INVALID
 
@@ -145,9 +146,20 @@ def _load_modern_values():
     return _MODERN_VALUES
 
 
+@lru_cache(maxsize=8192)
 def _natsort_key(s):
     parts = re.split(r'(\d+)', s)
-    return [int(p) if p.isdigit() else p.lower() for p in parts]
+    return tuple(int(p) if p.isdigit() else p.lower() for p in parts)
+
+
+def _index_values(items):
+    """Index mapping rows by name, preserving the original first-match rule."""
+    result = {}
+    for item in items:
+        name = item.get("troybinName", "")
+        if name and name not in result:
+            result[name] = item
+    return result
 
 
 # ── ReadTroybin ──────────────────────────────────────────────────────────────
@@ -157,6 +169,19 @@ def read_troybin(
     update_file_types, *, values_override=None, texture_extension=".dds"
 ):
     values = values_override if values_override is not None else _load_values()
+    system_index = _index_values(values["systemValues"])
+    e_index = _index_values(values["eValues"])
+    p_index = _index_values(values["pValues"])
+    f_index = _index_values(values["fValues"])
+    other_index = _index_values(values["others"])
+    system_special = [
+        item for item in values["systemValues"]
+        if item.get("troybinName") in ("GroupPart", "GroupPartImportance", "GroupPartType")
+    ]
+    field_markers = (
+        "field-accel-", "field-attract-", "field-drag-",
+        "field-noise-", "field-orbit-",
+    )
 
     troybin_array = format_input(original_troybin)
     struct_data = get_structure_data(troybin_array)
@@ -206,6 +231,8 @@ def read_troybin(
         "system": [],
         "unknown": [],
     }
+    emitter_index_by_name = {}
+    emitter_index_by_order = {}
 
     # Process each entry
     for entry in troybin_entries:
@@ -235,12 +262,11 @@ def read_troybin(
             property_value_part = parts[1]
 
             # Check for disabled field markers
-            field_markers = ["field-accel-", "field-attract-", "field-drag-", "field-noise-", "field-orbit-"]
-            is_disabled_field = any(m in property_name for m in field_markers)
+            is_disabled_field = any(marker in property_name for marker in field_markers)
 
             if not is_unknown_section and (not property_name or property_name[0] != "'" or is_disabled_field):
                 if is_system:
-                    for sv in values["systemValues"]:
+                    for sv in system_special:
                         tn = sv.get("troybinName", "")
                         if tn == "GroupPart":
                             if ("GroupPart" in property_name and
@@ -253,14 +279,14 @@ def read_troybin(
                                 assigned_property = copy.deepcopy(sv)
                                 entry_found = True
                                 clean_val = property_value_part.replace('"', '')
-                                emitter_name_index = next(
-                                    (i for i, em in enumerate(troybin_data["emitters"]) if em["name"] == clean_val), -1)
+                                emitter_name_index = emitter_index_by_name.get(clean_val, -1)
                                 if emitter_name_index != -1:
                                     em = troybin_data["emitters"][emitter_name_index]
                                     if em["order"] != 0:
                                         em["isMultiUseEntry"].append(emitter_order_value)
                                     else:
                                         em["order"] = emitter_order_value
+                                        emitter_index_by_order.setdefault(emitter_order_value, emitter_name_index)
 
                         elif tn == "GroupPartImportance":
                             if "GroupPart" in property_name and "Importance" in property_name:
@@ -270,8 +296,7 @@ def read_troybin(
                                     continue
                                 assigned_property = copy.deepcopy(sv)
                                 entry_found = True
-                                emitter_name_index = next(
-                                    (i for i, em in enumerate(troybin_data["emitters"]) if em["order"] == emitter_value), -1)
+                                emitter_name_index = emitter_index_by_order.get(emitter_value, -1)
 
                         elif tn == "GroupPartType":
                             if "GroupPart" in property_name and "Type" in property_name:
@@ -281,70 +306,73 @@ def read_troybin(
                                         emitter_value = int(property_name.replace("GroupPart", "").replace("Type", ""))
                                     except ValueError:
                                         continue
-                                    emitter_name_index = next(
-                                        (i for i, em in enumerate(troybin_data["emitters"]) if em["order"] == emitter_value), -1)
+                                    emitter_name_index = emitter_index_by_order.get(emitter_value, -1)
                                     # Set isSimple directly here instead of relying on needs_changes
                                     if emitter_name_index != -1:
                                         troybin_data["emitters"][emitter_name_index]["needsChanges"] = True
                                         troybin_data["emitters"][emitter_name_index]["isSimple"] = True
 
-                        elif tn == property_name:
-                            assigned_property = copy.deepcopy(sv)
+                    if not entry_found:
+                        system_value = system_index.get(property_name)
+                        if system_value is not None:
+                            assigned_property = dict(system_value)
                             entry_found = True
 
                 elif property_name and property_name[0] == "e":
-                    for ev in values["eValues"]:
-                        if ev.get("troybinName") == property_name:
-                            assigned_property = copy.deepcopy(ev)
-                            entry_found = True
-                            if property_name == "e-life" and property_value_part == "-1":
-                                needs_changes = True
-                            break
+                    ev = e_index.get(property_name)
+                    if ev is not None:
+                        assigned_property = dict(ev)
+                        entry_found = True
+                        if property_name == "e-life" and property_value_part == "-1":
+                            needs_changes = True
 
                 elif property_name and (property_name[0] == "f" or
                     (len(property_name) > 1 and property_name[0] == "'" and property_name[1] == "f")):
-                    for fv in values["fValues"]:
-                        check_name = property_name[1:] if property_name[0] == "'" else property_name
-                        if fv.get("troybinName") in (property_name, check_name):
-                            assigned_property = copy.deepcopy(fv)
-                            entry_found = True
-                            if any(m in property_name for m in field_markers):
-                                needs_changes = True
-                            if property_name[0] == "'":
-                                assigned_property["definitionId"] = True
-                            break
-                    # Fallback: flag-* properties may be in pValues
+                    check_name = property_name[1:] if property_name[0] == "'" else property_name
+                    fv = f_index.get(property_name) or f_index.get(check_name)
+                    if fv is not None:
+                        assigned_property = dict(fv)
+                        entry_found = True
+                        if any(marker in property_name for marker in field_markers):
+                            needs_changes = True
+                        if property_name[0] == "'":
+                            assigned_property["definitionId"] = True
                     if not entry_found and property_name.startswith("flag-"):
-                        for pv in values["pValues"]:
-                            if pv.get("troybinName") == property_name:
-                                assigned_property = copy.deepcopy(pv)
-                                entry_found = True
-                                break
+                        pv = p_index.get(property_name)
+                        if pv is not None:
+                            assigned_property = dict(pv)
+                            entry_found = True
 
                 elif property_name and property_name[0] in ("p", "P"):
-                    for pv in values["pValues"]:
-                        if pv.get("troybinName") == property_name:
-                            assigned_property = copy.deepcopy(pv)
-                            entry_found = True
-                            break
+                    pv = p_index.get(property_name)
+                    if pv is not None:
+                        assigned_property = dict(pv)
+                        entry_found = True
 
                 else:
-                    for ov in values["others"]:
-                        if ov.get("troybinName") == property_name:
-                            assigned_property = copy.deepcopy(ov)
-                            entry_found = True
-                            break
-
-                        if ((ov.get("troybinName") == "MaterialOverrideTexture" and
-                             "MaterialOverride" in property_name and "Texture" in property_name) or
-                            (ov.get("troybinName") == "MaterialOverridePriority" and
-                             "MaterialOverride" in property_name and "Priority" in property_name)):
-                            def_id = property_name.replace("MaterialOverride", "").replace("Texture", "").replace("Priority", "")
-                            assigned_property = copy.deepcopy(ov)
+                    ov = other_index.get(property_name)
+                    if ov is not None:
+                        assigned_property = dict(ov)
+                        entry_found = True
+                    elif "MaterialOverride" in property_name and (
+                        "Texture" in property_name or "Priority" in property_name
+                    ):
+                        template_name = (
+                            "MaterialOverrideTexture"
+                            if "Texture" in property_name
+                            else "MaterialOverridePriority"
+                        )
+                        ov = other_index.get(template_name)
+                        if ov is not None:
+                            def_id = (
+                                property_name.replace("MaterialOverride", "")
+                                .replace("Texture", "")
+                                .replace("Priority", "")
+                            )
+                            assigned_property = dict(ov)
                             assigned_property["definitionId"] = def_id
                             entry_found = True
                             needs_changes = True
-                            break
 
             # Check for complex GroupPartType (case insensitive)
             is_complex = ("GroupPart" in property_name and "Type" in property_name and
@@ -439,6 +467,10 @@ def read_troybin(
                         troybin_data["unknown"].append(text)
 
         if not is_system:
+            emitter_index = len(troybin_data["emitters"])
             troybin_data["emitters"].append(emitter)
+            emitter_index_by_name.setdefault(emitter["name"], emitter_index)
+            if emitter.get("order"):
+                emitter_index_by_order.setdefault(emitter["order"], emitter_index)
 
     return troybin_data

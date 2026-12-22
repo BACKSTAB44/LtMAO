@@ -1276,7 +1276,7 @@ class Bum:
                 split_bin_objects = {}
                 split_bins_by_seed = {}
                 split_linked_bin_files = dict(bins)
-                if pre_split_vfx:
+                if split_vfx:
                     # Character-root BINs remain outside the selected/exported
                     # dependency graph, but their entry hashes can satisfy LINK
                     # references shared by skin BINs.
@@ -1468,7 +1468,7 @@ class Bum:
                             main_path,
                             output_dir,
                             bin_file=bins.get(seed),
-                            linked_bin_files=bins,
+                            linked_bin_files=split_linked_bin_files,
                             output_bin_objects=late_split_bins,
                         )
                         if split_path:

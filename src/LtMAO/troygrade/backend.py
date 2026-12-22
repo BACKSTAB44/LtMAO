@@ -56,6 +56,7 @@ def convert_troy_text(
         name + ".txt",
         update_file_types,
         values_override=values_override,
+        texture_extension=".tex" if upgrade_simple_emitters else ".dds",
     )
     data["emitters"] = update_emitters(
         data["emitters"],

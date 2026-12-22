@@ -316,6 +316,142 @@ class BumpathRegressionTests(unittest.TestCase):
             self.assertEqual(len(captured), 2)
             self.assertEqual(captured[0][0].entries, [vfx_entry])
 
+    def test_repath_bin_contents_preserves_dependency_link_paths(self):
+        module = bumpath.pyRitoFile.bin
+        link_paths = [
+            "data/characters/rengar/animations/skin0.bin",
+            "DATA/Rengar_vfx_skin0.bin",
+        ]
+        bin_file = SimpleNamespace(
+            links=list(link_paths),
+            entries=[
+                SimpleNamespace(
+                    hash="11111111",
+                    data=[
+                        module.BINField(
+                            hash="22222222",
+                            type=module.BINType.STRING,
+                            data="assets/characters/rengar/skins/body.skn",
+                        )
+                    ],
+                )
+            ],
+            patches=[],
+        )
+
+        self.engine._repath_bin_contents(bin_file, {}, {})
+
+        self.assertEqual(bin_file.links, link_paths)
+        self.assertEqual(
+            bin_file.entries[0].data[0].data,
+            "assets/bum/characters/rengar/skins/body.skn",
+        )
+
+    def test_vfx_split_prunes_unreferenced_linked_bins_and_keeps_used_animation_bin(self):
+        module = bumpath.pyRitoFile.bin
+        with tempfile.TemporaryDirectory() as output:
+            bin_path = os.path.join(
+                output, "data", "characters", "rengar", "skins", "skin0.bin"
+            )
+            vfx_entry = SimpleNamespace(
+                type="vfx-class",
+                data=[
+                    module.BINField(
+                        hash="22222222",
+                        type=module.BINType.STRING,
+                        data="assets/characters/rengar/vfx/particle.skn",
+                    )
+                ],
+            )
+            regular_entry = SimpleNamespace(
+                type="regular-class",
+                data=[
+                    module.BINField(
+                        hash="33333333",
+                        type=module.BINType.LINK,
+                        data="11111111",
+                    )
+                ],
+            )
+            parsed = SimpleNamespace(
+                entries=[vfx_entry, regular_entry],
+                links=[
+                    "data/characters/rengar/rengar.bin",
+                    "data/characters/rengar/animations/skin0.bin",
+                    "data/characters/rengar/old_base_ssw.bin",
+                    "data/characters/rengar/old_allskins.bin",
+                ],
+                patches=[],
+            )
+            linked_bins = {
+                "animation": SimpleNamespace(
+                    entries=[SimpleNamespace(hash="11111111")],
+                    links=[],
+                    patches=[],
+                ),
+                "old-base": SimpleNamespace(
+                    entries=[SimpleNamespace(hash="22222222")],
+                    links=[],
+                    patches=[],
+                ),
+                "old-allskins": SimpleNamespace(
+                    entries=[SimpleNamespace(hash="44444444")],
+                    links=[],
+                    patches=[],
+                ),
+            }
+            source_keys = {
+                "data/characters/rengar/animations/skin0.bin": "animation",
+                "data/characters/rengar/old_base_ssw.bin": "old-base",
+                "data/characters/rengar/old_allskins.bin": "old-allskins",
+            }
+            output_bins = {}
+
+            with (
+                patch.object(
+                    bumpath.BINHasher,
+                    "raw_to_hex",
+                    return_value="vfx-class",
+                ),
+                patch.object(
+                    self.engine,
+                    "_source_key",
+                    side_effect=lambda path: source_keys.get(
+                        bumpath._relative_path(path)
+                    ),
+                ),
+            ):
+                split_path = self.engine._split_vfx_bin(
+                    bin_path,
+                    output,
+                    bin_file=parsed,
+                    linked_bin_files=linked_bins,
+                    write=False,
+                    output_bin_objects=output_bins,
+                )
+
+                reachable = self.engine._reachable_bin_keys(
+                    ["root"],
+                    {"root": parsed, **linked_bins},
+                    {"root": output_bins[split_path]},
+                )
+
+            self.assertEqual(
+                parsed.links,
+                [
+                    "data/characters/rengar/rengar.bin",
+                    "data/characters/rengar/animations/skin0.bin",
+                    "DATA/Rengar_vfx_skin0.bin",
+                ],
+            )
+            self.assertEqual(output_bins[split_path].links, [])
+            self.assertEqual(reachable, {"root", "animation"})
+            self.assertEqual(
+                [entry for entry in parsed.entries],
+                [regular_entry],
+            )
+            self.assertEqual(output_bins[split_path].entries, [vfx_entry])
+
     def test_split_vfx_does_not_split_in_memory_bin_after_output_was_removed(self):
         with tempfile.TemporaryDirectory() as output:
             bin_path = os.path.join(

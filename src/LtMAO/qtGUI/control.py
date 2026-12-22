@@ -397,7 +397,15 @@ class _BumpathTreeModel(QAbstractItemModel):
     def _references(self, entry_hash):
         items = self._reference_items.get(entry_hash)
         if items is None:
-            items = tuple(self._tree.get(entry_hash, {}).items())
+            source = self._tree.get(entry_hash, ())
+            if isinstance(source, dict):
+                # Backward compatibility with cached pre-compaction trees.
+                items = tuple(
+                    (existed, path)
+                    for _key, (existed, path) in source.items()
+                )
+            else:
+                items = tuple(source)
             self._reference_items[entry_hash] = items
         return items
 
@@ -408,7 +416,7 @@ class _BumpathTreeModel(QAbstractItemModel):
         if visible is None:
             items = self._references(entry_hash)
             visible = tuple(
-                index for index, (_key, (existed, _path)) in enumerate(items)
+                index for index, (existed, _path) in enumerate(items)
                 if not existed
             )
             self._visible_reference_indices[entry_hash] = visible
@@ -492,7 +500,7 @@ class _BumpathTreeModel(QAbstractItemModel):
         refs = self._references(entry_hash)
         if not 0 <= original_index < len(refs):
             return None
-        _key, (existed, path) = refs[original_index]
+        existed, path = refs[original_index]
         return f'{"🟢" if existed else "🔴"} {path}'
 
     def flags(self, index):

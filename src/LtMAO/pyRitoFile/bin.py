@@ -556,20 +556,29 @@ class BIN:
             entry_types = bs.read_u32(entry_count)
             entry_offset = bs.tell()
 
-            def parse_object(entry, record_start, record_end, wide_offsets):
-                bs.wide_hash_offsets = {
-                    record_start + offset for offset in wide_offsets
-                }
-                bs.seek(record_start + 4)
-                entry.hash = BINHasher.hash_to_hex(bs.read_u32()[0])
-                field_count, = bs.read_u16()
-                entry.data = [
-                    BINReader.read_field(bs) for _ in range(field_count)
-                ]
-                if bs.tell() != record_end:
-                    raise ValueError(
-                        'BIN object parser did not consume its declared size.'
+            def parse_object(entry, object_body, wide_offsets, legacy):
+                # The object body has already been read from the source stream.
+                # Parse that in-memory view directly instead of seeking back into
+                # the file and reading the same bytes a second time.
+                with BytesStream.reader(object_body, raw=True) as object_bs:
+                    object_bs.legacy_read = legacy
+                    object_bs.wide_hash_offsets = {
+                        offset - 4 for offset in wide_offsets
+                    }
+                    object_bs.hash_value_seen = False
+                    entry.hash = BINHasher.hash_to_hex(
+                        object_bs.read_u32()[0]
                     )
+                    field_count, = object_bs.read_u16()
+                    entry.data = [
+                        BINReader.read_field(object_bs)
+                        for _ in range(field_count)
+                    ]
+                    if object_bs.tell() != len(object_body):
+                        raise ValueError(
+                            'BIN object parser did not consume its declared size.'
+                        )
+                    return object_bs.hash_value_seen
 
             def read_entries(legacy, recover_errors=False):
                 bs.seek(entry_offset)
@@ -600,38 +609,37 @@ class BIN:
                             raise ValueError('BIN object is smaller than its header.')
 
                         if legacy:
-                            parse_object(entry, record_start, record_end, ())
+                            parse_object(entry, object_body, (), True)
                         elif fast_hash_width:
                             # Most objects have no variable-width HASH values.
-                            # Parse the usual 32-bit layout first; invoke width
-                            # inference only when HASH fields or a parse failure
-                            # make it necessary.
-                            bs.hash_value_seen = False
+                            # Parse narrow first, then infer widths only when a
+                            # HASH value is present or the narrow parse fails.
                             try:
-                                parse_object(entry, record_start, record_end, ())
+                                hash_value_seen = parse_object(
+                                    entry, object_body, (), False
+                                )
                             except Exception:
                                 wide_offsets = resolve_object_body_hash_widths(
                                     object_body
                                 )
                                 parse_object(
-                                    entry, record_start, record_end, wide_offsets
+                                    entry, object_body, wide_offsets, False
                                 )
                             else:
-                                if bs.hash_value_seen:
+                                if hash_value_seen:
                                     wide_offsets = resolve_object_body_hash_widths(
                                         object_body
                                     )
                                     if wide_offsets:
                                         parse_object(
-                                            entry, record_start, record_end,
-                                            wide_offsets
+                                            entry, object_body, wide_offsets, False
                                         )
                         else:
                             wide_offsets = resolve_object_body_hash_widths(
                                 object_body
                             )
                             parse_object(
-                                entry, record_start, record_end, wide_offsets
+                                entry, object_body, wide_offsets, False
                             )
                     except AmbiguousHashWidthError:
                         if not skip_ambiguous_entries:
@@ -705,7 +713,261 @@ class BIN:
                     self.patches = []
 
             return self
-        
+
+    def read_scan_metadata(self, path, raw=False, skip_ambiguous_entries=True):
+        """Read only the information required by Bumpath's skin-selection scan.
+
+        Unlike read(), this avoids allocating BINEntry/BINField objects and
+        nested Python containers for values that Bumpath never displays. The
+        regular reader remains the fallback for unusual or malformed records.
+        """
+        if not raw:
+            # One sequential read is substantially cheaper than issuing a
+            # separate filesystem read for every object in a large BIN.
+            with open(path, 'rb') as source:
+                return self.read_scan_metadata(
+                    source.read(),
+                    raw=True,
+                    skip_ambiguous_entries=skip_ambiguous_entries,
+                )
+        def candidate_path(value):
+            if not isinstance(value, str):
+                return False
+            normalized = value.replace('\\', '/').lower()
+            return 'assets/' in normalized or 'data/' in normalized
+
+        fixed_widths = {
+            BINType.NONE: 0,
+            BINType.BOOL: 1,
+            BINType.I8: 1,
+            BINType.U8: 1,
+            BINType.I16: 2,
+            BINType.U16: 2,
+            BINType.I32: 4,
+            BINType.U32: 4,
+            BINType.I64: 8,
+            BINType.U64: 8,
+            BINType.F32: 4,
+            BINType.VEC2: 8,
+            BINType.VEC3: 12,
+            BINType.VEC4: 16,
+            BINType.MTX44: 64,
+            BINType.RGBA: 4,
+            BINType.FLAG: 1,
+        }
+
+        def scan_value(stream, value_type, output, depth=0):
+            if depth >= 64:
+                raise ValueError('Bumpath metadata scan exceeded maximum BIN nesting depth.')
+
+            if value_type == BINType.STRING:
+                value, = stream.read_s_sized16(encoding='utf-8')
+                if candidate_path(value):
+                    output.append((value, value_type))
+                return
+
+            if value_type == BINType.HASH:
+                output.append((BINReader.read_hash_value(stream), value_type))
+                return
+
+            if value_type == BINType.FILE:
+                output.append((
+                    WADHasher.hash_to_hex(stream.read_u64()[0]),
+                    value_type,
+                ))
+                return
+
+            if value_type == BINType.LINK:
+                output.append((
+                    BINHasher.hash_to_hex(stream.read_u32()[0]),
+                    value_type,
+                ))
+                return
+
+            if value_type in (BINType.LIST, BINType.LIST2):
+                item_type = BINType.fix(stream, stream.read_u8()[0])
+                stream.pad(4)
+                count, = stream.read_u32()
+                for _ in range(count):
+                    scan_value(stream, item_type, output, depth + 1)
+                return
+
+            if value_type in (BINType.POINTER, BINType.EMBED):
+                class_hash = BINHasher.hash_to_hex(stream.read_u32()[0])
+                if class_hash != '00000000':
+                    stream.pad(4)
+                    count, = stream.read_u16()
+                    for _ in range(count):
+                        scan_field(stream, output, depth + 1)
+                return
+
+            if value_type == BINType.OPTION:
+                item_type = BINType.fix(stream, stream.read_u8()[0])
+                present, = stream.read_u8()
+                if present:
+                    scan_value(stream, item_type, output, depth + 1)
+                return
+
+            if value_type == BINType.MAP:
+                key_type = BINType.fix(stream, stream.read_u8()[0])
+                value_type = BINType.fix(stream, stream.read_u8()[0])
+                stream.pad(4)
+                count, = stream.read_u32()
+                for _ in range(count):
+                    scan_value(stream, key_type, output, depth + 1)
+                    scan_value(stream, value_type, output, depth + 1)
+                return
+
+            width = fixed_widths.get(value_type)
+            if width is None:
+                raise ValueError(f'Unsupported BIN value type in metadata scan: {value_type}')
+            if width:
+                stream.pad(width)
+
+        def scan_field(stream, output, depth=0):
+            stream.read_u32()  # field hash; not needed for Bumpath display
+            field_type = BINType.fix(stream, stream.read_u8()[0])
+            scan_value(stream, field_type, output, depth)
+
+        with BytesStream.reader(path, raw) as stream:
+            signature, = stream.read_s(4, encoding='utf-8')
+            if signature not in ('PROP', 'PTCH'):
+                raise ValueError(f'Wrong BIN signature: {signature}')
+            if signature == 'PTCH':
+                stream.pad(8)
+                magic, = stream.read_s(4, encoding='utf-8')
+                if magic != 'PROP':
+                    raise ValueError('Missing PROP after PTCH signature.')
+
+            version, = stream.read_u32()
+            if version not in (1, 2, 3):
+                raise ValueError(f'Unsupported BIN version: {version}')
+
+            links = []
+            if version >= 2:
+                link_count, = stream.read_u32()
+                links = [
+                    stream.read_s_sized16(encoding='utf-8')[0]
+                    for _ in range(link_count)
+                ]
+
+            entry_count, = stream.read_u32()
+            # Entry type hashes are irrelevant to the reference tree; skip
+            # their contiguous table instead of allocating a large tuple.
+            stream.pad(entry_count * 4)
+            entries = []
+
+            def parse_body(body, legacy, wide_offsets=()):
+                with BytesStream.reader(body, raw=True) as object_stream:
+                    object_stream.legacy_read = legacy
+                    object_stream.wide_hash_offsets = {
+                        offset - 4 for offset in wide_offsets
+                    }
+                    object_stream.hash_value_seen = False
+                    entry_hash = BINHasher.hash_to_hex(
+                        object_stream.read_u32()[0]
+                    )
+                    field_count, = object_stream.read_u16()
+                    values = []
+                    for _ in range(field_count):
+                        scan_field(object_stream, values)
+                    if object_stream.tell() != len(body):
+                        raise ValueError(
+                            'BIN object parser did not consume its declared size.'
+                        )
+                    return entry_hash, values, object_stream.hash_value_seen
+
+            for entry_id in range(entry_count):
+                object_size, = stream.read_u32()
+                body = stream.read_view(object_size)
+                if len(body) != object_size:
+                    raise ValueError('Truncated BIN object record.')
+
+                parsed = None
+                try:
+                    parsed = parse_body(body, False)
+                except Exception:
+                    try:
+                        wide_offsets = resolve_object_body_hash_widths(body)
+                        parsed = parse_body(body, False, wide_offsets)
+                    except AmbiguousHashWidthError:
+                        if not skip_ambiguous_entries:
+                            raise
+                    except Exception:
+                        try:
+                            parsed = parse_body(body, True)
+                        except Exception:
+                            if not skip_ambiguous_entries:
+                                raise
+                else:
+                    if parsed[2]:
+                        try:
+                            wide_offsets = resolve_object_body_hash_widths(body)
+                            if wide_offsets:
+                                parsed = parse_body(body, False, wide_offsets)
+                        except AmbiguousHashWidthError:
+                            if not skip_ambiguous_entries:
+                                raise
+                            parsed = None
+
+                if parsed is None:
+                    entry_hash = (
+                        BINHasher.hash_to_hex(
+                            int.from_bytes(body[:4], 'little')
+                        ) if len(body) >= 4 else None
+                    )
+                    entries.append({
+                        'hash': entry_hash,
+                        'values': [],
+                    })
+                else:
+                    entries.append({
+                        'hash': parsed[0],
+                        'values': parsed[1],
+                    })
+
+            patch_values = []
+            if signature == 'PTCH' and version >= 3:
+                try:
+                    patch_count, = stream.read_u32()
+                    for _ in range(patch_count):
+                        stream.read_u32()  # patch hash
+                        patch_size, = stream.read_u32()
+                        patch_body = stream.read_view(patch_size)
+                        if len(patch_body) != patch_size:
+                            raise ValueError('Truncated PTCH record.')
+
+                        with BytesStream.reader(patch_body, raw=True) as patch_stream:
+                            patch_stream.legacy_read = False
+                            patch_type = BINType.fix(
+                                patch_stream, patch_stream.read_u8()[0]
+                            )
+                            patch_stream.read_s_sized16(encoding='utf-8')
+                            value_body = patch_stream.read_view(
+                                len(patch_body) - patch_stream.tell()
+                            )
+                            wide_offsets = resolve_value_hash_widths(
+                                value_body, patch_type.value
+                            )
+                            with BytesStream.reader(value_body, raw=True) as value_stream:
+                                value_stream.legacy_read = False
+                                value_stream.wide_hash_offsets = set(wide_offsets)
+                                scan_value(value_stream, patch_type, patch_values)
+                                if value_stream.tell() != len(value_body):
+                                    raise ValueError(
+                                        'PTCH value parser did not consume its declared size.'
+                                    )
+                except Exception:
+                    if not skip_ambiguous_entries:
+                        raise
+                    patch_values = []
+
+            return {
+                'links': links,
+                'entries': entries,
+                'patch_values': patch_values,
+            }
+
     def write(self, path, raw=False):
         with BytesStream.writer(path, raw) as bs:
             # header

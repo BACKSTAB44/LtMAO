@@ -586,5 +586,168 @@ class BumpathRegressionTests(unittest.TestCase):
         )
 
 
+    def test_scan_metadata_reader_extracts_only_nested_path_values(self):
+        module = bumpath.pyRitoFile.bin
+        raw = self._make_test_bin([
+            module.BINField(
+                hash="11111111",
+                type=module.BINType.STRING,
+                data="assets/characters/rengar/skins/body.skn",
+            ),
+            module.BINField(
+                hash="22222222",
+                type=module.BINType.MAP,
+                key_type=module.BINType.STRING,
+                value_type=module.BINType.HASH,
+                data={"asset": "0123456789abcdef"},
+            ),
+            module.BINField(
+                hash="33333333",
+                type=module.BINType.BOOL,
+                data=True,
+            ),
+        ])
+
+        metadata = module.BIN().read_scan_metadata(raw, raw=True)
+        values = metadata["entries"][0]["values"]
+
+        self.assertIn(
+            ("assets/characters/rengar/skins/body.skn", module.BINType.STRING),
+            values,
+        )
+        self.assertIn(("0123456789abcdef", module.BINType.HASH), values)
+        self.assertEqual(len(values), 2)
+
+    def test_scan_metadata_reader_preserves_linked_bin_paths(self):
+        module = bumpath.pyRitoFile.bin
+        raw = module.BIN(
+            version=3,
+            links=["data/characters/rengar/skins/skin1.bin"],
+            entries=[
+                module.BINEntry(
+                    hash="87654321",
+                    type="12345678",
+                    data=[
+                        module.BINField(
+                            hash="11111111",
+                            type=module.BINType.STRING,
+                            data="data/shared/shared.bin",
+                        )
+                    ],
+                )
+            ],
+            patches=[],
+        ).write(None, raw=True)
+
+        with tempfile.TemporaryDirectory() as folder:
+            bin_path = os.path.join(folder, "linked.bin")
+            with open(bin_path, "wb") as handle:
+                handle.write(raw)
+            metadata = module.BIN().read_scan_metadata(bin_path)
+
+        self.assertEqual(
+            metadata["links"],
+            ["data/characters/rengar/skins/skin1.bin"],
+        )
+        self.assertEqual(
+            metadata["entries"][0]["values"],
+            [("data/shared/shared.bin", module.BINType.STRING)],
+        )
+
+    def test_scan_metadata_reader_extracts_patch_references(self):
+        module = bumpath.pyRitoFile.bin
+        raw = module.BIN(
+            signature="PTCH",
+            version=3,
+            is_patch=True,
+            links=[],
+            entries=[],
+            patches=[
+                module.BINPatch(
+                    hash="12345678",
+                    path="patch/path",
+                    type=module.BINType.STRING,
+                    data="assets/characters/rengar/skins/patch.skn",
+                )
+            ],
+        ).write(None, raw=True)
+
+        metadata = module.BIN().read_scan_metadata(raw, raw=True)
+        self.assertEqual(
+            metadata["patch_values"],
+            [(
+                "assets/characters/rengar/skins/patch.skn",
+                module.BINType.STRING,
+            )],
+        )
+
+    def test_scan_returns_compact_reference_lists(self):
+        self.engine.source_bins = {"root": True}
+        self.engine.source_files = {
+            "root": ("root.bin", "data/characters/rengar/skins/skin0.bin"),
+            "asset-a": ("a.skn", "assets/characters/rengar/a.skn"),
+            "asset-b": ("b.skn", "assets/characters/rengar/b.skn"),
+        }
+        self.engine._scan_requires_hashes = lambda selected: False
+        self.engine._cached_scan_metadata = lambda key, lazy_wad_hashes=False: {
+            "relative_path": self.engine.source_files[key][1],
+            "links": [],
+            "entries": [{
+                "hash": "87654321",
+                "name": "ExampleEntry",
+                "references": [
+                    "assets/characters/rengar/a.skn",
+                    "assets/characters/rengar/b.skn",
+                    "assets/characters/rengar/a.skn",
+                ],
+            }],
+        }
+        self.engine._source_key = lambda path: {
+            "assets/characters/rengar/a.skn": "asset-a",
+            "assets/characters/rengar/b.skn": "asset-b",
+        }.get(path)
+
+        tree = self.engine.scan(selected_bins=["root"])
+
+        self.assertEqual(
+            tree["87654321"],
+            [
+                (True, "assets/characters/rengar/a.skn"),
+                (True, "assets/characters/rengar/b.skn"),
+            ],
+        )
+        self.assertEqual(
+            tree["All_BINs"],
+            [(True, "data/characters/rengar/skins/skin0.bin")],
+        )
+
+    def test_lazy_wad_hash_loading_occurs_only_once_per_scan_cache(self):
+        cache = {}
+        raw_hash = "0123456789abcdef"
+        with patch.object(
+            bumpath.hash_helper.Storage,
+            "read_wad_hashes",
+        ) as read_wad:
+            first = bumpath._resolve_hashed_path(
+                raw_hash,
+                bumpath.BINType.FILE,
+                {},
+                {},
+                cache,
+                lazy_wad_hashes=True,
+            )
+            second = bumpath._resolve_hashed_path(
+                raw_hash,
+                bumpath.BINType.FILE,
+                {},
+                {},
+                cache,
+                lazy_wad_hashes=True,
+            )
+
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        read_wad.assert_called_once()
+
 if __name__ == "__main__":
     unittest.main()

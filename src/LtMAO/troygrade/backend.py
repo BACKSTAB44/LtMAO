@@ -66,6 +66,24 @@ def convert_troy_text(
     return write_bin(structure, file_path)
 
 
+def convert_legacy_text(
+    troy_text: str,
+    filename: str,
+    *,
+    assets_path: str = "Assets/Particles",
+    file_path: str = "",
+) -> str:
+    """Run the legacy conversion pipeline from an already-decoded .TROY string."""
+    return convert_troy_text(
+        troy_text,
+        filename,
+        assets_path=assets_path,
+        file_path=file_path,
+        update_file_types=True,
+        upgrade_simple_emitters=False,
+    )
+
+
 def convert_legacy(
     data: BytesLike,
     filename: str,
@@ -73,15 +91,12 @@ def convert_legacy(
     assets_path: str = "Assets/Particles",
     file_path: str = "",
 ) -> str:
-    """Run the RitoShark legacy route directly from the original binary."""
-    preview = decode_troybin(data)
-    return convert_troy_text(
-        preview,
+    """Run the legacy conversion pipeline directly from a .troybin byte buffer."""
+    return convert_legacy_text(
+        decode_troybin(data),
         filename,
         assets_path=assets_path,
         file_path=file_path,
-        update_file_types=True,
-        upgrade_simple_emitters=False,
     )
 
 

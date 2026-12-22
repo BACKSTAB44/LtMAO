@@ -173,8 +173,10 @@ class BumpathRegressionTests(unittest.TestCase):
                 count = self.engine._write_files_manifest(output)
 
             self.assertEqual(walk.call_count, 1)
-            self.assertFalse(
-                os.path.exists(os.path.join(output, "assets", "empty"))
+            # The manifest writer does not own directory cleanup; Bumpath
+            # performs that as a separate bottom-up pass after writing it.
+            self.assertTrue(
+                os.path.isdir(os.path.join(output, "assets", "empty", "nested"))
             )
             manifest_path = os.path.join(output, "files.txt")
             with open(manifest_path, "r", encoding="utf-8") as handle:
@@ -1288,10 +1290,10 @@ class BumpathRegressionTests(unittest.TestCase):
         with (
             patch.object(engine, "_cached_scan_metadata", side_effect=fake_metadata),
             patch.object(
-                bumpath_worker.hash_helper.Storage, "read_bin_hashes"
+                bumpath.hash_helper.Storage, "read_bin_hashes"
             ) as read_bin_hashes,
             patch.object(
-                bumpath_worker.hash_helper.Storage, "read_wad_hashes"
+                bumpath.hash_helper.Storage, "read_wad_hashes"
             ) as read_wad_hashes,
             patch("builtins.print") as printed,
         ):
@@ -1316,10 +1318,10 @@ class BumpathRegressionTests(unittest.TestCase):
         }
         with (
             patch.object(
-                bumpath_worker.hash_helper.Storage, "read_bin_hashes"
+                bumpath.hash_helper.Storage, "read_bin_hashes"
             ) as read_bin_hashes,
             patch.object(
-                bumpath_worker.hash_helper.Storage, "read_wad_hashes"
+                bumpath.hash_helper.Storage, "read_wad_hashes"
             ) as read_wad_hashes,
         ):
             count = bumpath_worker._preindex_all_bins(

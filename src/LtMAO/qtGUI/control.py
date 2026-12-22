@@ -230,8 +230,16 @@ class _BumpathSourceBinModel(QAbstractListModel):
 
     def set_entries(self, entries):
         self.beginResetModel()
-        self._items = list(entries)
+        # The worker already sends a list. Retain that allocation instead of
+        # copying thousands of (key, path, checked) tuples on the GUI thread.
+        self._items = entries if isinstance(entries, list) else list(entries)
         self.endResetModel()
+
+    def checked_keys(self):
+        """Return checked BIN keys in source-list order."""
+        return [
+            key for key, _path, checked in self._items if checked
+        ]
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self._items)
@@ -1253,8 +1261,6 @@ def build_bumpath(widget: QWidget):
     # in the dedicated worker process.
     bum = SimpleNamespace(
         source_dirs=[],
-        source_bins={},
-        source_bin_paths={},
         scanned_tree={},
         entry_prefix={},
         entry_name={},
@@ -1422,24 +1428,13 @@ def build_bumpath(widget: QWidget):
         for source_dir in bum.source_dirs:
             build_source_dir_widget(source_dir)
 
-    def update_bin_layout():
-        bin_model.set_entries([
-            (key, relative_path, bum.source_bins.get(key, False))
-            for key, relative_path in bum.source_bin_paths.items()
-        ])
-        bin_proxy_model.setFilterFixedString(search_line.text())
-
     def apply_source_snapshot(data):
         bum.source_dirs = list(data.get('source_dirs') or ())
-        source_bins = data.get('source_bins') or ()
-        bum.source_bins = {
-            key: bool(checked) for key, _path, checked in source_bins
-        }
-        bum.source_bin_paths = {
-            key: path for key, path, _checked in source_bins
-        }
+        # Keep the worker's compact BIN snapshot directly in the list model.
+        # Avoid constructing two extra GUI-side dictionaries for large mods.
+        bin_model.set_entries(data.get('source_bins') or [])
+        bin_proxy_model.setFilterFixedString(search_line.text())
         update_dir_layout()
-        update_bin_layout()
 
     def request_scan():
         if scan_state['importing'] or scan_state['exporting']:
@@ -1540,10 +1535,9 @@ def build_bumpath(widget: QWidget):
         dir_layout.widgets.append(source_dir_widget)
         dir_control_buttons.extend((up_button, down_button))
 
-    def source_bin_selection_changed(key, checked):
+    def source_bin_selection_changed(_key, _checked):
         if scan_state['importing'] or scan_state['exporting']:
             return
-        bum.source_bins[key] = bool(checked)
         request_scan()
 
     bin_model.checkedChanged.connect(source_bin_selection_changed)
@@ -1562,9 +1556,7 @@ def build_bumpath(widget: QWidget):
             return
 
         scan_state['pending'] = False
-        selected = tuple(
-            key for key, checked in bum.source_bins.items() if checked
-        )
+        selected = bin_model.checked_keys()
         if not selected:
             bum.scanned_tree = {'All_BINs': {}}
             tree_model.set_tree({})
@@ -1633,8 +1625,6 @@ def build_bumpath(widget: QWidget):
         scan_state['generation'] += 1
         scan_state['pending'] = False
         bum.source_dirs = []
-        bum.source_bins = {}
-        bum.source_bin_paths = {}
         bum.scanned_tree = {}
         bum.entry_prefix = {}
         bum.entry_name = {}
@@ -1721,9 +1711,7 @@ def build_bumpath(widget: QWidget):
         ):
             return
 
-        selected = [
-            key for key, checked in bum.source_bins.items() if checked
-        ]
+        selected = bin_model.checked_keys()
         if not selected:
             print(
                 'bumpath: Error: No source BIN selected. '

@@ -1030,10 +1030,11 @@ class Bum:
         except Exception as error:
             print(f"bumpath: Warning: Could not split VFX from {bin_path}: {error}")
             return None
-        if not bin_file.entries:
-            return None
         vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata")
-        if all(str(entry.type).lower() == vfx_class.lower() for entry in bin_file.entries):
+        if bin_file.entries and all(
+            str(entry.type).lower() == vfx_class.lower()
+            for entry in bin_file.entries
+        ):
             return None
 
         vfx_entries = []
@@ -1114,6 +1115,9 @@ class Bum:
             ):
                 linked_vfx_keys.add(linked_key)
 
+        if not vfx_entries and not linked_vfx_keys:
+            return None
+
         main_hashes = {
             str(getattr(entry, "hash", "")).lower()
             for entry in remaining
@@ -1134,7 +1138,7 @@ class Bum:
             for entry in linked_bin.entries or ():
                 entry_hash = str(getattr(entry, "hash", "")).lower()
                 if str(entry.type).lower() == vfx_class.lower():
-                    if entry_hash not in vfx_hashes:
+                    if entry_hash not in main_hashes and entry_hash not in vfx_hashes:
                         vfx_entries.append(entry)
                         vfx_hashes.add(entry_hash)
                 elif entry_hash not in main_hashes and entry_hash not in vfx_hashes:

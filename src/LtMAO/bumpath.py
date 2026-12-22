@@ -19,7 +19,7 @@ BINType = pyRitoFile.bin.BINType
 BINHasher = pyRitoFile.bin.BINHasher
 WADHasher = pyRitoFile.wad.WADHasher
 MAX_VALUE_DEPTH = 64
-CONSOLIDATABLE_EXTS = (".tex", ".dds", ".png", ".jpg", ".scb", ".sco")
+DEFAULT_PREFIX = "bum"
 AUDIO_FILE_EXTENSIONS = (".bnk", ".wpk", ".wem", ".ogg", ".wav", ".mp3")
 OPTIONAL_AUDIO_EXTENSIONS = (".bnk", ".wpk")
 
@@ -123,16 +123,6 @@ def _is_optional_audio_file(value):
     return (
         isinstance(value, str)
         and _normalize(value).endswith(OPTIONAL_AUDIO_EXTENSIONS)
-    )
-
-
-def _is_consolidatable_asset(value):
-    if not isinstance(value, str):
-        return False
-    lower = _normalize(value)
-    return (
-        ("assets/" in lower)
-        and lower.endswith(CONSOLIDATABLE_EXTS)
     )
 
 
@@ -317,6 +307,8 @@ class Bum:
         self.entry_prefix = {}
         self.entry_name = {}
         self.linked_bins = {}
+        self.default_prefix = DEFAULT_PREFIX
+        self._asset_prefixes = {}
 
         self._relative_files = {}
         self._custom_file_paths = {}
@@ -332,6 +324,8 @@ class Bum:
             self.entry_prefix = {}
             self.entry_name = {}
             self.linked_bins = {}
+            self.default_prefix = DEFAULT_PREFIX
+            self._asset_prefixes = {}
             self._relative_files = {}
             self._custom_file_paths = {}
             self._scan_cache = {}
@@ -574,7 +568,7 @@ class Bum:
                         self.entry_name.setdefault(entry_hash, item["name"])
                         self.entry_prefix.setdefault(
                             entry_hash,
-                            "Uneditable" if entry_hash == "__patches__" else "bum"
+                            self.default_prefix
                         )
                         entry_refs = self.scanned_tree.setdefault(entry_hash, {})
                         for path in item["references"]:
@@ -596,10 +590,42 @@ class Bum:
             value, value_type, hashtables, self._custom_file_paths
         )
 
+    def _prefix_for_entry(self, entry_hash):
+        """Resolve an entry prefix using the same string key stored by scan()."""
+        prefix = self.entry_prefix.get(str(entry_hash), self.default_prefix)
+        if not prefix or prefix == "Uneditable":
+            return self.default_prefix
+        return str(prefix)
+
+    def _build_asset_prefix_map(self, references):
+        """Choose one deterministic output prefix for each shared source asset."""
+        candidates = {}
+        for path, prefix in references:
+            key = _relative_path(path)
+            value = str(prefix or self.default_prefix).strip().strip("/")
+            if not value or value == "Uneditable":
+                value = self.default_prefix
+            candidates.setdefault(key, set()).add(value)
+
+        def priority(value):
+            # A custom assignment wins over the default if the same asset is
+            # referenced from multiple BIN entries.
+            return (
+                value.casefold() == DEFAULT_PREFIX.casefold(),
+                value.casefold(),
+                value,
+            )
+
+        return {
+            path: sorted(prefixes, key=priority)[0]
+            for path, prefixes in candidates.items()
+        }
+
     def _skip_audio_reference(self, path, skip_audio_files=False):
         if not _is_audio_file(path):
             return False
-        # Explicit opt-out always preserves the original reference. Missing
+        # When enabled, preserve audio references in their original typed form:
+        # do not repath or copy the payload, and do not add it to files.txt.
         # BNK/WPK payloads are also left alone so the base-game asset can still
         # resolve instead of pointing at a copied file that does not exist.
         if skip_audio_files:
@@ -610,7 +636,7 @@ class Bum:
                                     skip_audio_files=False):
         references = set()
         for entry in bin_file.entries or ():
-            prefix = self.entry_prefix.get(entry.hash, "bum")
+            prefix = self._prefix_for_entry(entry.hash)
             for field in entry.data or ():
                 found = []
                 _walk_field_paths(
@@ -631,7 +657,7 @@ class Bum:
                 if self._skip_audio_reference(path, skip_audio_files):
                     continue
                 if _is_copyable_asset(path):
-                    references.add((path, "bum"))
+                    references.add((path, self._prefix_for_entry("__patches__")))
         return references
 
 
@@ -651,7 +677,8 @@ class Bum:
                     _is_asset_string(raw)
                     and not self._skip_audio_reference(raw, skip_audio_files)
                 ):
-                    updated = bum_path(raw, prefix)
+                    path_prefix = self._asset_prefixes.get(_relative_path(raw), prefix)
+                    updated = bum_path(raw, path_prefix)
             else:
                 path = self._resolve_path(raw, value_type, hashtables)
                 if (
@@ -659,7 +686,8 @@ class Bum:
                     and _is_repathable_path(path)
                     and not self._skip_audio_reference(path, skip_audio_files)
                 ):
-                    bumped = bum_path(path, prefix)
+                    path_prefix = self._asset_prefixes.get(_relative_path(path), prefix)
+                    bumped = bum_path(path, path_prefix)
                     if value_type == BINType.FILE or (
                         value_type == BINType.HASH and len(str(raw)) == 16
                     ):
@@ -834,259 +862,9 @@ class Bum:
         print(f"bumpath: Finish: Split {len(vfx_entries)} VFX entries to {new_bin_path}.")
         return new_bin_path
 
-    def _walk_string_paths(self, value, value_type, output, depth=0):
-        if depth >= MAX_VALUE_DEPTH:
-            return
-        if value_type == BINType.STRING:
-            raw = value.data if _value_field(value) else value
-            if _is_consolidatable_asset(raw):
-                output.append(raw)
-            return
-        if not _value_field(value):
-            return
-        next_depth = depth + 1
-        if value_type in (BINType.LIST, BINType.LIST2):
-            for item in value.data or ():
-                self._walk_string_paths(
-                    item, value.value_type, output, next_depth
-                )
-        elif value_type in (BINType.POINTER, BINType.EMBED):
-            for nested_field in value.data or ():
-                self._walk_string_paths(
-                    nested_field, nested_field.type, output, next_depth
-                )
-        elif value_type == BINType.MAP:
-            for key, item in (value.data or {}).items():
-                self._walk_string_paths(
-                    key, value.key_type, output, next_depth
-                )
-                self._walk_string_paths(
-                    item, value.value_type, output, next_depth
-                )
-        elif value_type == BINType.OPTION and value.data is not None:
-            self._walk_string_paths(
-                value.data, value.value_type, output, next_depth
-            )
-
-    def _walk_file_paths(self, value, value_type, hashtables, output, depth=0,
-                         file_hash_paths=None):
-        if depth >= MAX_VALUE_DEPTH:
-            return
-        if value_type == BINType.FILE:
-            raw = value.data if _value_field(value) else value
-            path = self._resolve_path(raw, BINType.FILE, hashtables)
-            if path and _is_consolidatable_asset(path):
-                output.append(path)
-            elif file_hash_paths and isinstance(raw, str):
-                path = file_hash_paths.get(raw.lower())
-                if path and _is_consolidatable_asset(path):
-                    output.append(path)
-            return
-        if not _value_field(value):
-            return
-        next_depth = depth + 1
-        if value_type in (BINType.LIST, BINType.LIST2):
-            for item in value.data or ():
-                self._walk_file_paths(
-                    item, value.value_type, hashtables, output,
-                    next_depth, file_hash_paths
-                )
-        elif value_type in (BINType.POINTER, BINType.EMBED):
-            for nested_field in value.data or ():
-                self._walk_file_paths(
-                    nested_field, nested_field.type, hashtables, output,
-                    next_depth, file_hash_paths
-                )
-        elif value_type == BINType.MAP:
-            for key, item in (value.data or {}).items():
-                self._walk_file_paths(
-                    key, value.key_type, hashtables, output,
-                    next_depth, file_hash_paths
-                )
-                self._walk_file_paths(
-                    item, value.value_type, hashtables, output,
-                    next_depth, file_hash_paths
-                )
-        elif value_type == BINType.OPTION and value.data is not None:
-            self._walk_file_paths(
-                value.data, value.value_type, hashtables, output,
-                next_depth, file_hash_paths
-            )
-
-    def _rewrite_string_paths(self, value, value_type, path_map, depth=0,
-                              changed=None):
-        """Rewrite String leaves while preserving typed nested BINField objects."""
-        if changed is None:
-            changed = [False]
-        if depth >= MAX_VALUE_DEPTH:
-            return value
-        if value_type == BINType.STRING:
-            is_field = _value_field(value)
-            raw = value.data if is_field else value
-            replacement = path_map.get(str(raw).lower())
-            if replacement is not None and replacement != raw:
-                changed[0] = True
-                if is_field:
-                    value.data = replacement
-                    return value
-                return replacement
-            return value
-        if not _value_field(value):
-            return value
-
-        next_depth = depth + 1
-        if value_type in (BINType.LIST, BINType.LIST2):
-            value.data = [
-                self._rewrite_string_paths(
-                    item, value.value_type, path_map, next_depth, changed
-                )
-                for item in (value.data or ())
-            ]
-        elif value_type in (BINType.POINTER, BINType.EMBED):
-            for nested_field in value.data or ():
-                nested_field.data = self._rewrite_string_paths(
-                    nested_field, nested_field.type, path_map,
-                    next_depth, changed
-                ).data
-        elif value_type == BINType.MAP:
-            value.data = {
-                self._rewrite_string_paths(
-                    key, value.key_type, path_map, next_depth, changed
-                ): self._rewrite_string_paths(
-                    item, value.value_type, path_map, next_depth, changed
-                )
-                for key, item in (value.data or {}).items()
-            }
-        elif value_type == BINType.OPTION and value.data is not None:
-            value.data = self._rewrite_string_paths(
-                value.data, value.value_type, path_map, next_depth, changed
-            )
-        return value
-
-    def _consolidate_vfx_bin(self, bin_path, output_dir, prefix, champ,
-                             skin_num, shared_assets, protected_global,
-                             hashtables, file_hash_paths):
-        try:
-            bin_file = _read_bin(bin_path)
-        except Exception as error:
-            print(f"bumpath: Warning: Could not consolidate {bin_path}: {error}")
-            return 0
-        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata")
-        vfx_references = []
-        protected_local = set()
-
-        for entry in bin_file.entries or ():
-            is_vfx = str(entry.type).lower() == vfx_class.lower()
-            for field in entry.data or ():
-                strings = []
-                self._walk_string_paths(field, field.type, strings)
-                if is_vfx:
-                    vfx_references.extend(strings)
-                else:
-                    protected_local.update(path.lower() for path in strings)
-                file_refs = []
-                self._walk_file_paths(
-                    field, field.type, hashtables, file_refs, 0,
-                    file_hash_paths
-                )
-                protected_local.update(path.lower() for path in file_refs)
-
-        unique_refs = []
-        seen = set()
-        skipped_shared = 0
-        for original in vfx_references:
-            lower = original.lower()
-            if lower in seen:
-                continue
-            seen.add(lower)
-            if lower in protected_local or lower in protected_global:
-                skipped_shared += 1
-                continue
-            unique_refs.append(original)
-        if not unique_refs:
-            return 0
-
-        folder = f"skin{skin_num}_{champ.lower()}_particles"
-        folder_segments = f"{prefix}/{folder}" if prefix else folder
-        used_names = set()
-        path_map = {}
-        for original in unique_refs:
-            lower = original.lower()
-            if lower in shared_assets:
-                path_map[lower] = shared_assets[lower]
-                continue
-            normalized = original.replace("\\", "/")
-            basename = normalized.rsplit("/", 1)[-1]
-            candidate = basename
-            stem, extension = os.path.splitext(basename)
-            counter = 2
-            while candidate.lower() in used_names:
-                candidate = f"{stem}_{counter}{extension}"
-                counter += 1
-            used_names.add(candidate.lower())
-            segments = [part for part in normalized.split("/") if part]
-            asset_index = next(
-                (i for i, part in enumerate(segments)
-                 if part.lower() == "assets"),
-                None
-            )
-            if asset_index is None:
-                continue
-            assets_literal = segments[asset_index]
-            new_path = f"{assets_literal}/{folder_segments}/{candidate}"
-            path_map[lower] = new_path
-
-        rewrite_map = {}
-        moved = 0
-        for old_lower, new_path in path_map.items():
-            try:
-                source = _safe_join(output_dir, old_lower)
-                destination = _safe_join(output_dir, new_path.lower())
-            except ValueError:
-                continue
-            if os.path.abspath(source) == os.path.abspath(destination):
-                continue
-            if not os.path.exists(_long_path(source)):
-                if os.path.exists(_long_path(destination)):
-                    rewrite_map[old_lower] = new_path
-                continue
-            if os.path.exists(_long_path(destination)):
-                try:
-                    os.remove(_long_path(source))
-                except OSError:
-                    pass
-                success = True
-            else:
-                try:
-                    _move_file(source, destination)
-                    success = True
-                except OSError as error:
-                    print(f"bumpath: Warning: Could not move {source}: {error}")
-                    success = False
-            if success:
-                rewrite_map[old_lower] = new_path
-                shared_assets[old_lower] = new_path
-                moved += 1
-
-        touched = [False]
-        for entry in bin_file.entries or ():
-            if str(entry.type).lower() != vfx_class.lower():
-                continue
-            for field in entry.data or ():
-                self._rewrite_string_paths(
-                    field, field.type, rewrite_map, changed=touched
-                )
-        if touched[0]:
-            _write_bin(bin_file, bin_path)
-        if skipped_shared:
-            print(
-                f"bumpath: Kept {skipped_shared} shared VFX asset references in place."
-            )
-        return moved
-
     def bum(self, output_dir, ignore_missing=False, combine_linked=False,
             split_vfx=True, consolidate_assets=True, skip_audio_files=False):
-        """Write a repathed copy of the selected source BINs and their assets."""
+        """Write repathed BINs/assets while preserving each asset's relative hierarchy."""
         with self._scan_lock:
             selected = [
                 key for key, checked in self.source_bins.items()
@@ -1151,6 +929,13 @@ class Bum:
                         )
                     )
 
+                asset_prefixes = self._build_asset_prefix_map(references)
+                self._asset_prefixes = asset_prefixes
+                references = {
+                    (path, asset_prefixes.get(_relative_path(path), self.default_prefix))
+                    for path, _prefix in references
+                }
+
                 missing = []
                 for path, entry_prefix in references:
                     if (
@@ -1192,9 +977,9 @@ class Bum:
                             and _is_repathable_path(link)
                             and not self._skip_audio_reference(link, skip_audio_files)
                         ):
-                            bin_file.links[index] = bum_path(link, "bum")
+                            bin_file.links[index] = bum_path(link, self.default_prefix)
                     for entry in bin_file.entries or ():
-                        prefix = self.entry_prefix.get(entry.hash, "bum")
+                        prefix = self._prefix_for_entry(entry.hash)
                         for field in entry.data or ():
                             self._repath_field(
                                 field, prefix, hash_helper.Storage.hashtables,
@@ -1203,7 +988,7 @@ class Bum:
                             )
                     for patch in bin_file.patches or ():
                         patch.data = self._repath_typed_value(
-                            patch.data, patch.type, "bum",
+                            patch.data, patch.type, self._prefix_for_entry("__patches__"),
                             hash_helper.Storage.hashtables, file_hash_paths, 0,
                             skip_audio_files=skip_audio_files
                         )
@@ -1251,67 +1036,6 @@ class Bum:
                             split_outputs[seed] = split_path
                             result["vfx_split"] += 1
 
-                if consolidate_assets:
-                    protected_global = set()
-                    all_output_bins = [
-                        path for path in list(bin_outputs.values()) + list(split_outputs.values())
-                        if os.path.isfile(_long_path(path))
-                    ]
-                    for path in all_output_bins:
-                        try:
-                            output_bin = _read_bin(path)
-                        except Exception:
-                            continue
-                        for entry in output_bin.entries or ():
-                            is_vfx = (
-                                str(entry.type).lower()
-                                == BINHasher.raw_to_hex("vfxsystemdefinitiondata").lower()
-                            )
-                            for field in entry.data or ():
-                                strings = []
-                                self._walk_string_paths(
-                                    field, field.type, strings
-                                )
-                                if not is_vfx:
-                                    protected_global.update(
-                                        item.lower() for item in strings
-                                    )
-                                file_refs = []
-                                self._walk_file_paths(
-                                    field, field.type,
-                                    hash_helper.Storage.hashtables, file_refs, 0,
-                                    file_hash_paths
-                                )
-                                protected_global.update(
-                                    item.lower() for item in file_refs
-                                )
-
-                    shared_assets = {}
-                    for seed in selected:
-                        source = self.source_files.get(seed)
-                        if not source:
-                            continue
-                        normalized = _normalize(source[1])
-                        if "characters/" not in normalized:
-                            continue
-                        champ = normalized.split("characters/", 1)[1].split("/", 1)[0]
-                        stem = os.path.splitext(os.path.basename(source[1]))[0]
-                        skin_match = re.fullmatch(r"skin([0-9]+)", stem, re.IGNORECASE)
-                        if not champ or not skin_match:
-                            continue
-                        targets = []
-                        if seed in bin_outputs:
-                            targets.append(bin_outputs[seed])
-                        if seed in split_outputs:
-                            targets.append(split_outputs[seed])
-                        for target in targets:
-                            result["assets_consolidated"] += self._consolidate_vfx_bin(
-                                target, output_dir, "bum", champ,
-                                int(skin_match.group(1)), shared_assets,
-                                protected_global, hash_helper.Storage.hashtables,
-                                file_hash_paths
-                            )
-
                 # Keep the File(xxh64) paths resolvable for downstream tools.
                 if file_hash_paths:
                     files_txt = os.path.join(output_dir, "files.txt")
@@ -1333,9 +1057,9 @@ class Bum:
                     f"{result['bins_processed']} BINs, "
                     f"{result['assets_copied']} assets, "
                     f"{result['combined']} linked BINs combined, "
-                    f"{result['vfx_split']} VFX splits, "
-                    f"{result['assets_consolidated']} VFX assets consolidated."
+                    f"{result['vfx_split']} VFX splits."
                 )
                 return result
             finally:
+                self._asset_prefixes = {}
                 hash_helper.Storage.free_all_hashes()

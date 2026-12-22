@@ -366,7 +366,7 @@ def read_troybin(
                         # MaterialOverrideBlendMode, with "1" identifying the
                         # VfxMaterialOverrideDefinitionData record.
                         match = re.fullmatch(
-                            r"MaterialOverride(\\d+)([A-Za-z][A-Za-z0-9]*)",
+                            r"MaterialOverride(\d+)([A-Za-z][A-Za-z0-9]*)",
                             property_name,
                         )
                         if match:

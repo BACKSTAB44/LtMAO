@@ -352,7 +352,18 @@ class BumpathRegressionTests(unittest.TestCase):
                 with open(full, "wb") as handle:
                     handle.write(b"BIN")
 
-            self.engine.add_source_dirs([source])
+            with patch.object(
+                bumpath.WADHasher,
+                "raw_to_hex",
+                side_effect=lambda path: "key:" + path,
+            ):
+                self.engine.add_source_dirs([source])
+                indexed_keys = {
+                    bumpath.unify_path(relative)
+                    for relative in indexed_but_not_selectable
+                    if relative.endswith(".bin")
+                    and not bumpath.is_character_bin(relative)
+                }
 
             self.assertEqual(set(self.engine.source_skins), {0, 2})
             skin0_paths = {
@@ -368,9 +379,7 @@ class BumpathRegressionTests(unittest.TestCase):
                 "data/characters/rengar/skins/skin2.bin",
             )
             # Every non-champion-root BIN remains indexed for linked reads.
-            for relative in indexed_but_not_selectable:
-                if relative.endswith(".bin") and not bumpath.is_character_bin(relative):
-                    self.assertIn(bumpath.unify_path(relative), self.engine.source_bins)
+            self.assertTrue(indexed_keys.issubset(self.engine.source_bins))
 
     def test_worker_snapshot_exposes_skin_rows_not_every_bin(self):
         self.engine.source_skins = {
@@ -411,7 +420,7 @@ class BumpathRegressionTests(unittest.TestCase):
             links=[],
             entries=[entry],
             patches=[],
-        ).write(raw=True)
+        ).write(None, raw=True)
 
     def test_bumpath_fast_bin_reader_skips_width_resolver_without_hash_fields(self):
         module = bumpath.pyRitoFile.bin

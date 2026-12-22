@@ -44,16 +44,19 @@ qtwidgets = helper.Keeper()
 
 
 def save_window_geometry():
-    """Persist the normal window rectangle, never a maximized/fullscreen one."""
+    """Persist geometry only from a visible, normal-state window."""
     window = getattr(qtwidgets, 'main_window', None)
-    if window is None or window.isFullScreen():
+    if (
+        window is None
+        or window.isMaximized()
+        or window.isMinimized()
+        or window.isFullScreen()
+    ):
         return
 
-    if window.isMaximized() or window.isMinimized():
-        geometry = window.normalGeometry()
-    else:
-        geometry = window.geometry()
-
+    # Do not use normalGeometry() here. Qt can report a stale/maximized
+    # rectangle for frameless windows after a state transition.
+    geometry = window.geometry()
     if not geometry.isValid():
         return
 
@@ -541,7 +544,28 @@ def build_main_window(window: QMainWindow):
     # visible frame already includes it. The online check runs independently.
     qtwidgets.local_version = read_local_version()
 
-    geometry = setting.get('qtGUI.geometry', [0, 0, 1280, 640])
+    default_geometry = [428, 214, 1280, 640]
+    geometry = setting.get('qtGUI.geometry', default_geometry)
+
+    # Recover a geometry value left behind by older builds that persisted a
+    # maximized/fullscreen rectangle as the user's normal window size.
+    screen = QApplication.primaryScreen()
+    if screen is not None and isinstance(geometry, (list, tuple)) and len(geometry) == 4:
+        available = screen.availableGeometry()
+        try:
+            saved_width = int(geometry[2])
+            saved_height = int(geometry[3])
+        except (TypeError, ValueError):
+            saved_width = saved_height = 0
+
+        if (
+            saved_width >= available.width() - 2
+            and saved_height >= available.height() - 2
+        ):
+            geometry = default_geometry
+            setting.set('qtGUI.geometry', geometry)
+            setting.save()
+
     window.setGeometry(*geometry)
     window.setWindowIcon(QIcon(qtwidgets.theme_paths['appicon']))
     window.setWindowFlags(Qt.Window|Qt.FramelessWindowHint|Qt.WindowMinMaxButtonsHint)

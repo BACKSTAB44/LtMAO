@@ -1,10 +1,10 @@
 import unittest
 
-from LtMAO.troygrade import convert_legacy_text
+from LtMAO.troygrade import convert_troy_text
 
 
-class LegacySimpleScaleRegressionTests(unittest.TestCase):
-    def test_s6_rengar_bloodless_q_converts_in_legacy_mode(self):
+class TroygradeModernRegressionTests(unittest.TestCase):
+    def test_s6_rengar_bloodless_q_converts_with_main_pipeline(self):
         # Decoded source text from Rengar_Base_Q_Tar_Bloodless.troybin.
         # This exercises the legacy scalar birthScale mapping alongside the
         # original Vec3 p-scale values and their three animation-table rows.
@@ -130,12 +130,68 @@ SimulateEveryFrame=1
 1092695370=1
 1441258963=1
 """
-        result = convert_legacy_text(
+        result = convert_troy_text(
             troy_text, "Rengar_Base_Q_Tar_Bloodless.troybin"
         )
         self.assertTrue(result)
         self.assertIn("birthScale", result)
-        self.assertNotIn("objectPath", result)
+        self.assertIn("objectPath", result)
+
+
+    def test_dictionary_and_schema_properties_are_translated(self):
+        troy_text = """[Base_Hunter]
+e-life=1
+e-rate=1
+e-censor-modulate=0.1 0.2 0.3 0.4
+e-uvscroll=0.1 0.2
+e-uvscroll-mult=0.3 0.4
+p-life=1
+p-type=6
+p-beammode=1
+p-uvmode=1
+MaterialOverride1BlendMode=1
+MaterialOverride1Texture="Hunter_MaterialOverride.tga"
+
+[Color_Hunter]
+e-life=1
+e-rate=1
+p-life=1
+p-uvmode=1
+
+[Trail_Hunter]
+e-life=1
+e-rate=1
+e-trail-smoothing=2
+p-life=1
+p-type=5
+
+[Filtering_Hunter]
+e-life=1
+e-rate=1
+p-life=1
+ExcludeAttachmentType="turret nexus inhibitor"
+
+[System]
+GroupPart1="Base_Hunter"
+GroupPart1Type="complex"
+GroupPart2="Color_Hunter"
+GroupPart2Type="complex"
+GroupPart3="Trail_Hunter"
+GroupPart3Type="complex"
+GroupPart4="Filtering_Hunter"
+GroupPart4Type="complex"
+"""
+        result = convert_troy_text(troy_text, "TroygradeSchemaRegression.troybin")
+
+        self.assertIn("overrideBlendMode: u32 = 1", result)
+        self.assertEqual(result.count("uvMode: u8 = 1"), 2)
+        self.assertIn("censorModulateValue: vec4 = { 0.1, 0.2, 0.3, 0.4 }", result)
+        self.assertIn("emitterUvScrollRate: vec2 = { 0.1, 0.2 }", result)
+        self.assertIn("emitterUvScrollRateMult: vec2 = { 0.3, 0.4 }", result)
+        self.assertIn("mMode: u8 = 1", result)
+        self.assertIn("mSmoothingMode: u8 = 2", result)
+        self.assertIn("excludedAttachmentTypes: list[string]", result)
+        self.assertNotIn("unable to translate", result.lower())
 
 
 if __name__ == "__main__":

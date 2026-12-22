@@ -202,7 +202,7 @@ def _write_property(prop, sp):
     if not members:
         return result
 
-    structure = _bg(members[0]).get("structure", "")
+    structure = prop.get("structure") or _bg(members[0]).get("structure", "")
 
     if structure == "ChildParticleProperty":
         cv = _get_value(members[0])
@@ -234,6 +234,14 @@ def _write_property(prop, sp):
         _, cv_lines = _write_constant_value(prop, sp + 1)
         result.extend(cv_lines)
         result.append(f"{_sp(sp)}}}\r\n")
+
+    elif structure == "ParentObjectProperty":
+        property_type = prop.get("propertyType", "")
+        if property_type:
+            result.append(f"{_sp(sp)}{property_type} {{\\r\\n")
+            for member in members:
+                result.extend(_write_property(member, sp + 1))
+            result.append(f"{_sp(sp)}}}\\r\\n")
 
     elif structure == "SimpleProperty":
         cv = _get_value(members[0])
@@ -338,6 +346,109 @@ def _write_property(prop, sp):
 
 # ── Main WriteBin ────────────────────────────────────────────────────────────
 
+def _is_value(value, expected):
+    try:
+        return abs(float(value) - float(expected)) <= 1e-6
+    except (TypeError, ValueError):
+        return value == expected
+
+
+def _write_spawn_shape(prop, spacing):
+    """Write the current Troygrade SpawnShape variants."""
+    members = prop.get("members", [])
+    if (
+        len(members) == 1
+        and members[0].get("name") == "emitOffset"
+        and len(members[0].get("members", [])) == 1
+        and members[0]["members"][0].get("troybinName") == "p-offset"
+    ):
+        value = _get_value(members[0]["members"][0])
+        return [
+            f"{_sp(spacing)}SpawnShape: pointer = 0xee39916f {{\\r\\n",
+            f"{_sp(spacing + 1)}emitOffset: vec3 = {value}\\r\\n",
+            f"{_sp(spacing)}}}\\r\\n",
+        ]
+
+    emit_offset = next((m for m in members if m.get("name") == "emitOffset"), None)
+    if emit_offset is None:
+        return []
+
+    offset_members = emit_offset.get("members", [])
+    flags1 = bool(offset_members) and len(offset_members) > 1 and all(
+        member.get("troybinName") == "p-offset"
+        or (
+            member.get("troybinType") == "TWO_DOUBLE"
+            and isinstance(member.get("value"), (list, tuple))
+            and len(member["value"]) >= 2
+            and (
+                (_is_value(member["value"][0], 0) and _is_value(member["value"][1], 0))
+                or (_is_value(member["value"][0], 0) and _is_value(member["value"][1], -1))
+                or (_is_value(member["value"][0], 1) and _is_value(member["value"][1], 1))
+            )
+        )
+        for member in offset_members
+    )
+    if flags1:
+        offset_value = next(
+            (m for m in offset_members if m.get("troybinName") == "p-offset"),
+            None,
+        )
+        value = offset_value.get("value", []) if offset_value else []
+        rotations = next(
+            (m for m in members if m.get("name") == "emitRotationAngles"),
+            None,
+        )
+        is_cylinder = False
+        if rotations:
+            rotation1_p1 = next(
+                (m for m in rotations.get("members", []) if m.get("troybinName") == "e-rotation1P1"),
+                None,
+            )
+            rotation1_p2 = next(
+                (m for m in rotations.get("members", []) if m.get("troybinName") == "e-rotation1P2"),
+                None,
+            )
+            v1 = rotation1_p1.get("value", []) if rotation1_p1 else []
+            v2 = rotation1_p2.get("value", []) if rotation1_p2 else []
+            is_cylinder = (
+                len(v1) >= 2 and len(v2) >= 2
+                and _is_value(v1[0], 0) and _is_value(v1[1], 0)
+                and _is_value(v2[0], 1) and _is_value(v2[1], 360)
+            )
+
+        if is_cylinder:
+            lines = [
+                f"{_sp(spacing)}SpawnShape: pointer = VfxShapeCylinder {{\\r\\n",
+                f"{_sp(spacing + 1)}flags: u8 = 1\\r\\n",
+            ]
+            if len(value) >= 1:
+                lines.append(f"{_sp(spacing + 1)}radius: f32 = {_fmt_num(value[0])}\\r\\n")
+            if len(value) >= 2 and not _is_value(value[1], 0):
+                lines.append(f"{_sp(spacing + 1)}height: f32 = {_fmt_num(value[1])}\\r\\n")
+            lines.append(f"{_sp(spacing)}}}\\r\\n")
+            return lines
+
+        lines = [
+            f"{_sp(spacing)}SpawnShape: pointer = VfxShapeBox {{\\r\\n",
+            f"{_sp(spacing + 1)}flags: u8 = 1\\r\\n",
+        ]
+        if offset_value is not None:
+            lines.append(f"{_sp(spacing + 1)}Size: vec3 = {_get_value(offset_value)}\\r\\n")
+        lines.append(f"{_sp(spacing)}}}\\r\\n")
+        return lines
+
+    legacy_lines = []
+    for member in members:
+        legacy_lines.extend(_write_property(member, spacing + 1))
+    if not legacy_lines:
+        return []
+    return [
+        f"{_sp(spacing)}SpawnShape: pointer = VfxShapeLegacy {{\\r\\n",
+        *legacy_lines,
+        f"{_sp(spacing)}}}\\r\\n",
+    ]
+
+
 def write_bin(bin_data, default_file_path):
 
     def write_emitters(emitter_list, type_string, spacing):
@@ -350,7 +461,10 @@ def write_bin(bin_data, default_file_path):
             for prop in emitter:
                 name = prop.get("name", "")
 
-                if name == "shape":
+                if name == "SpawnShape":
+                    props_written.extend(_write_spawn_shape(prop, spacing + 3))
+
+                elif name == "shape":
                     lines = []
                     for member in prop.get("members", []):
                         lines.extend(_write_property(member, spacing + 4))
@@ -379,6 +493,10 @@ def write_bin(bin_data, default_file_path):
                         props_written.append(f"{_sp(spacing+3)}primitive: pointer = VfxPrimitiveArbitraryQuad {{}}\r\n")
                     elif name == "primitiveRay":
                         props_written.append(f"{_sp(spacing+3)}primitive: pointer = VfxPrimitiveRay {{}}\r\n")
+                    elif name == "primitiveAttachedMeshEmpty" and not prop.get("members"):
+                        props_written.append(
+                            f"{_sp(spacing+3)}primitive: pointer = VfxPrimitiveAttachedMesh {{}}\\r\\n"
+                        )
                     elif name in vfx_map:
                         vfx_cls, sub_key, sub_cls = vfx_map[name]
                         if vfx_cls:

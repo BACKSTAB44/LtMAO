@@ -898,7 +898,7 @@ def build_bumpath(widget: QWidget):
     prefix_layout.setContentsMargins(0, 0, 0, 0)
     prefix_layout.setSpacing(2)
     edit_line = QLineEdit()
-    edit_line.setText('bum')
+    edit_line.setText(setting.get('bumpath.prefix', 'bum'))
     edit_line.setMinimumWidth(80)
     edit_line.setMaximumWidth(130)
     prefix_layout.addWidget(edit_line, stretch=1)
@@ -925,20 +925,6 @@ def build_bumpath(widget: QWidget):
 
     split_vfx_checkbox.clicked.connect(split_vfx_cmd)
     options_layout.addWidget(split_vfx_checkbox)
-    consolidate_checkbox = QCheckBox()
-    consolidate_checkbox.setText('📦 Consolidate VFX Assets')
-    consolidate_checkbox.setChecked(
-        setting.get('bumpath.consolidate_assets', True)
-    )
-
-    def consolidate_cmd():
-        setting.set(
-            'bumpath.consolidate_assets', consolidate_checkbox.isChecked()
-        )
-        setting.save()
-
-    consolidate_checkbox.clicked.connect(consolidate_cmd)
-    options_layout.addWidget(consolidate_checkbox)
     skip_audio_checkbox = QCheckBox()
     skip_audio_checkbox.setText('🔇 Skip Audio Files')
     skip_audio_checkbox.setChecked(
@@ -990,7 +976,7 @@ def build_bumpath(widget: QWidget):
                 if not references:
                     continue
                 entry_name = bum.entry_name.get(entry_hash, entry_hash)
-                entry_prefix = bum.entry_prefix.get(entry_hash, 'bum')
+                entry_prefix = bum.entry_prefix.get(entry_hash, bum.default_prefix)
                 entry_item = QStandardItem(
                     f'🎟️ {entry_hash} 🎫 {entry_name}: 🔗 {entry_prefix}'
                 )
@@ -1233,27 +1219,57 @@ def build_bumpath(widget: QWidget):
     def edit_cmd():
         if scan_state['running']:
             return
-        prefix = edit_line.text()
-        if prefix == '':
+        prefix = edit_line.text().strip()
+        if (
+            not prefix
+            or prefix in ('.', '..')
+            or '/' in prefix
+            or '\\' in prefix
+        ):
             raise Exception(
-                'bumpath: Error: Set prefix: Prefix can not be empty.'
+                'bumpath: Error: Set prefix: Prefix must be a single folder name.'
             )
+
+        bum.default_prefix = prefix
+        setting.set('bumpath.prefix', prefix)
+        setting.save()
+
         select_model = treeview.selectionModel()
-        if select_model is not None:
-            select_index = select_model.selectedIndexes()
-            if len(select_index) > 0:
-                for index in select_index:
-                    text = index.data()
-                    if text.startswith('🎟️'):
-                        entry_hash = text.split(' 🎫 ')[0].replace('🎟️ ', '')
-                        if bum.entry_prefix.get(entry_hash) == 'Uneditable':
-                            continue
-                        entry_name = bum.entry_name.get(entry_hash, entry_hash)
-                        bum.entry_prefix[entry_hash] = prefix
-                        entry_item = model.itemFromIndex(index)
-                        entry_item.setText(
-                            f'🎟️ {entry_hash} 🎫 {entry_name}: 🔗 {prefix}'
-                        )
+        selected_indices = (
+            select_model.selectedIndexes() if select_model is not None else []
+        )
+        selected_entries = {}
+        for index in selected_indices:
+            parent_index = index.parent()
+            if parent_index.isValid():
+                index = parent_index
+            text = index.data() or ''
+            if not text.startswith('🎟️'):
+                continue
+            entry_hash = text.split(' 🎫 ', 1)[0].replace('🎟️ ', '')
+            if entry_hash == 'All_BINs':
+                continue
+            selected_entries[entry_hash] = index
+
+        # With no selected entry, Apply Prefix applies to every editable group.
+        # Selecting a group (or one of its child paths) keeps the per-entry mode.
+        if not selected_entries and not selected_indices:
+            for row in range(model.rowCount()):
+                index = model.index(row, 0)
+                text = index.data() or ''
+                if not text.startswith('🎟️'):
+                    continue
+                entry_hash = text.split(' 🎫 ', 1)[0].replace('🎟️ ', '')
+                if entry_hash != 'All_BINs':
+                    selected_entries[entry_hash] = index
+
+        for entry_hash, index in selected_entries.items():
+            bum.entry_prefix[entry_hash] = prefix
+            entry_name = bum.entry_name.get(entry_hash, entry_hash)
+            entry_item = model.itemFromIndex(index)
+            entry_item.setText(
+                f'🎟️ {entry_hash} 🎫 {entry_name}: 🔗 {prefix}'
+            )
 
     edit_button.clicked.connect(edit_cmd)
 
@@ -1275,11 +1291,10 @@ def build_bumpath(widget: QWidget):
             def bum_thrd():
                 bum.bum(
                     dirpath,
-                    setting.get('bumpath.ignore_missing', False),
-                    setting.get('bumpath.combine_linked', False),
-                    setting.get('bumpath.split_vfx', True),
-                    setting.get('bumpath.consolidate_assets', True),
-                    setting.get('bumpath.skip_audio_files', False),
+                    ignore_missing=setting.get('bumpath.ignore_missing', False),
+                    combine_linked=setting.get('bumpath.combine_linked', False),
+                    split_vfx=setting.get('bumpath.split_vfx', True),
+                    skip_audio_files=setting.get('bumpath.skip_audio_files', False),
                 )
             helper.SafeThread.start('bumpath', bum_thrd)
 

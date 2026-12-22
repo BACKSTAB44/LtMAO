@@ -1,0 +1,27 @@
+name: Bumpath regression checks
+
+on:
+  push:
+    branches:
+      - feature/troygrade
+    paths:
+      - "src/LtMAO/bumpath.py"
+      - "src/LtMAO/qtGUI/control.py"
+      - "tests/test_bumpath_regressions.py"
+      - ".github/workflows/bumpath-regression-check.yml"
+  workflow_dispatch:
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile Bumpath and GUI modules
+        run: python -m compileall -q src/LtMAO/bumpath.py src/LtMAO/qtGUI/control.py
+      - name: Run Bumpath regression tests
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -p "test_bumpath_regressions.py" -v

@@ -730,12 +730,6 @@ class BIN:
                     raw=True,
                     skip_ambiguous_entries=skip_ambiguous_entries,
                 )
-        def candidate_path(value):
-            if not isinstance(value, str):
-                return False
-            normalized = value.replace('\\', '/').lower()
-            return 'assets/' in normalized or 'data/' in normalized
-
         fixed_widths = {
             BINType.NONE: 0,
             BINType.BOOL: 1,
@@ -761,9 +755,11 @@ class BIN:
                 raise ValueError('Bumpath metadata scan exceeded maximum BIN nesting depth.')
 
             if value_type == BINType.STRING:
-                value, = stream.read_s_sized16(encoding='utf-8')
-                if candidate_path(value):
-                    output.append((value, value_type))
+                length, = stream.read_u16()
+                raw_value = stream.read(length)
+                normalized = raw_value.lower().replace(b'\\', b'/')
+                if b'assets/' in normalized or b'data/' in normalized:
+                    output.append((raw_value.decode('utf-8'), value_type))
                 return
 
             if value_type == BINType.HASH:

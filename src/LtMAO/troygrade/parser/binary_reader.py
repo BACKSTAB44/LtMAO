@@ -126,7 +126,7 @@ def read_old(stream: BinaryStream):
     data_length = len(data)
     for idx in offset_indices:
         offset = offsets[idx]
-        end = data.find(b"\\0", offset)
+        end = data.find(b"\0", offset)
         if end == -1:
             end = data_length
         value = data[offset:end].decode("latin-1")
@@ -183,7 +183,7 @@ def read_strings(stream: BinaryStream, strings_length):
     data_length = len(data)
     for entry in offsets:
         offset = int(entry["value"])
-        end = data.find(b"\\0", offset)
+        end = data.find(b"\0", offset)
         if end == -1:
             end = data_length
         value = data[offset:end].decode("latin-1")

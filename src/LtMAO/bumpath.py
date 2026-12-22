@@ -1127,6 +1127,8 @@ class Bum:
         vfx_link_hashes = _collect_bin_link_hashes(entries=vfx_entries)
         kept_links = []
         vfx_links = []
+        unresolved_links = []
+        available_entry_hashes = set()
         for link in bin_file.links or ():
             if is_character_bin(link):
                 kept_links.append(link)
@@ -1134,18 +1136,42 @@ class Bum:
             linked_key = self._source_key(link)
             linked_bin = linked_bin_files.get(linked_key)
             if linked_bin is None:
-                # The target is not available to inspect. Keep it on the
-                # original BIN rather than risk breaking an external dependency.
-                kept_links.append(link)
+                unresolved_links.append(link)
                 continue
             entry_hashes = {
                 str(entry.hash).lower()
                 for entry in (linked_bin.entries or ())
             }
+            available_entry_hashes.update(entry_hashes)
             if entry_hashes.intersection(remaining_link_hashes):
                 kept_links.append(link)
             if entry_hashes.intersection(vfx_link_hashes):
                 vfx_links.append(link)
+
+        # Unknown links are kept only when a surviving LINK target cannot be
+        # found in the skin BIN itself or any available linked BIN. This removes
+        # stale, unavailable paths without discarding dependencies needed by
+        # unresolved references.
+        remaining_entry_hashes = {
+            str(entry.hash).lower() for entry in remaining
+        }
+        vfx_entry_hashes = {
+            str(entry.hash).lower() for entry in vfx_entries
+        }
+        unresolved_remaining = (
+            remaining_link_hashes
+            - available_entry_hashes
+            - remaining_entry_hashes
+        )
+        unresolved_vfx = (
+            vfx_link_hashes
+            - available_entry_hashes
+            - vfx_entry_hashes
+        )
+        if unresolved_remaining:
+            kept_links.extend(unresolved_links)
+        if unresolved_vfx:
+            vfx_links.extend(unresolved_links)
 
         new_bin = pyRitoFile.bin.BIN(
             signature="PROP", version=3, is_patch=False,

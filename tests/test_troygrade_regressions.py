@@ -181,12 +181,10 @@ GroupPart1Type="Simple"
         self.assertIn("keyTimes: list[f32]", scale)
         self.assertIn("0.4", scale)
         self.assertIn("1.2", scale)
-        self.assertRegex(
-            scale,
-            r"times: list\\[f32\\] = \\{\\s*0\\s*\\}\\s*"
-            r"values: list\\[vec3\\] = \\{\\s*"
-            r"\\{\\s*15,\\s*15,\\s*15\\s*\\}\\s*\\}",
-        )
+        times = self._extract_group_block(scale, "times: list[f32] =")
+        self.assertEqual(times.strip("{}").strip(), "0")
+        values = self._extract_group_block(scale, "values: list[vec3] =")
+        self.assertIn("{ 15, 15, 15 }", values)
 
         rotation = self._extract_group_block(
             result, "birthRotation0: embed = ValueVector3"

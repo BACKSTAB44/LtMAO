@@ -65,7 +65,7 @@ class BumpathRegressionTests(unittest.TestCase):
             patch.object(
                 bumpath.WADHasher,
                 "raw_to_hex",
-                return_value="11223344",
+                return_value=file_hash,
             ),
             patch.object(
                 bumpath.WADHasher,
@@ -381,6 +381,8 @@ class BumpathRegressionTests(unittest.TestCase):
                 self.free_count += 1
 
         class FakeCustomHashes:
+            local_dir = "custom-new"
+
             @staticmethod
             def _file_signature(paths):
                 return tuple(paths)

@@ -36,7 +36,10 @@ def format_number(values_str):
     return result
 
 
-def format_value(values_str, typ, default_assets_path="", update_file_types=False):
+def format_value(
+    values_str, typ, default_assets_path="", update_file_types=False,
+    *, texture_extension=".dds"
+):
     """Convert a string value to its typed representation based on troybinType."""
 
     if typ == "ONE_DOUBLE":
@@ -146,8 +149,13 @@ def format_value(values_str, typ, default_assets_path="", update_file_types=Fals
             v = f'"{clean}"'
         else:
             v = f'"{default_assets_path}/{clean}"'
-        if update_file_types:
-            v = v.replace(".tga", ".dds")
+        if update_file_types and texture_extension:
+            v = re.sub(
+                r"\\.(?:tga|dds)(?=['\\\"]?$)",
+                texture_extension,
+                v,
+                flags=re.IGNORECASE,
+            )
         return v
 
     elif typ == "STRING_NO_EXT":
@@ -190,6 +198,14 @@ def format_value(values_str, typ, default_assets_path="", update_file_types=Fals
                 return INVALID
         if clean not in ("1", "0", "1.0", "0.0") and len(parts) != 2:
             return INVALID
+        return INVALID
+
+    elif typ == "THREE_DOUBLE_TO_TWO":
+        nums = format_number(values_str)
+        if len(nums) == 2:
+            return nums
+        if len(nums) == 3 and nums[2] == nums[1]:
+            return nums[:2]
         return INVALID
 
     elif typ == "TWO_DOUBLE_TO_XYZ":

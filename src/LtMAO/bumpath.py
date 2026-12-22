@@ -319,7 +319,7 @@ def _collect_bin_link_hashes(bin_file=None, entries=None, include_patches=False)
     if entries is None:
         entries = (bin_file.entries or ()) if bin_file is not None else ()
     for entry in entries:
-        for field in entry.data or ():
+        for field in getattr(entry, "data", ()) or ():
             _collect_link_hashes(field, field.type, result)
     if include_patches and bin_file is not None:
         for patch in bin_file.patches or ():

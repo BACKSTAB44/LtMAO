@@ -514,7 +514,7 @@ class Bum:
 
     def _write_files_manifest(self, output_dir):
         """Write the file manifest and remove empty output folders in one walk."""
-        paths = []
+        paths = set()
         output_root = _long_path(output_dir)
         empty_directories = set()
 
@@ -527,7 +527,7 @@ class Bum:
                     os.path.relpath(full_path, output_root)
                 )
                 if relative_path and relative_path != "files.txt":
-                    paths.append(relative_path)
+                    paths.add(relative_path)
 
             remaining_dirs = []
             for directory in dirs:
@@ -553,12 +553,12 @@ class Bum:
             if root != output_root and not files and not remaining_dirs:
                 empty_directories.add(root)
 
-        paths.sort()
+        sorted_paths = sorted(paths)
         files_txt = os.path.join(output_dir, "files.txt")
         with open(_long_path(files_txt), "w", encoding="utf-8", newline="\n") as handle:
-            if paths:
-                handle.write("\n".join(paths) + "\n")
-        return len(paths)
+            if sorted_paths:
+                handle.write("\n".join(sorted_paths) + "\n")
+        return len(sorted_paths)
 
     def _file_signature(self, full_path):
         try:

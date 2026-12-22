@@ -62,7 +62,7 @@ def convert_troy_text(
         data["emitters"],
         upgrade_simple_emitters=upgrade_simple_emitters,
     )
-    structure = create_bin(data, file_path)
+    structure = create_bin(data, file_path, modern=upgrade_simple_emitters)
     return write_bin(structure, file_path)
 
 

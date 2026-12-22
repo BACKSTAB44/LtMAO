@@ -483,6 +483,7 @@ def write_bin(bin_data, default_file_path):
                         "primitiveArbitraryTrail": ("VfxPrimitiveArbitraryTrail", "mTrail", "VfxTrailDefinitionData"),
                         "primitiveMesh": ("VfxPrimitiveMesh", "mMesh", "VfxMeshDefinitionData"),
                         "primitiveAttachedMesh": ("VfxPrimitiveAttachedMesh", "mMesh", "VfxMeshDefinitionData"),
+                        "primitiveAttachedMeshEmpty": ("VfxPrimitiveAttachedMesh", "mMesh", "VfxMeshDefinitionData"),
                         "primitiveTrail": ("VfxPrimitiveCameraTrail", "mTrail", "VfxTrailDefinitionData"),
                         "primitiveBeam": ("VfxPrimitiveBeam", None, None),
                         "primitivePlanarProjection": ("VfxPrimitivePlanarProjection", "mProjection", "VfxProjectionDefinitionData"),

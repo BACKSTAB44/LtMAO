@@ -279,54 +279,6 @@ def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None,
     return paths
 
 
-def _collect_link_hashes(value, value_type, output, depth=0):
-    """Collect entry hashes referenced by typed LINK values."""
-    if depth >= MAX_VALUE_DEPTH:
-        return
-    raw = value.data if _value_field(value) else value
-    if value_type == BINType.LINK:
-        if isinstance(raw, str) and raw:
-            output.add(
-                raw.lower() if _hash_text(raw)
-                else BINHasher.raw_to_hex(raw).lower()
-            )
-        return
-    if not _value_field(value):
-        return
-
-    next_depth = depth + 1
-    if value_type in (BINType.LIST, BINType.LIST2):
-        for item in value.data or ():
-            _collect_link_hashes(item, value.value_type, output, next_depth)
-    elif value_type in (BINType.POINTER, BINType.EMBED):
-        for nested_field in value.data or ():
-            _collect_link_hashes(
-                nested_field, nested_field.type, output, next_depth
-            )
-    elif value_type == BINType.MAP:
-        for key, item in (value.data or {}).items():
-            _collect_link_hashes(key, value.key_type, output, next_depth)
-            _collect_link_hashes(item, value.value_type, output, next_depth)
-    elif value_type == BINType.OPTION and value.data is not None:
-        _collect_link_hashes(
-            value.data, value.value_type, output, next_depth
-        )
-
-
-def _collect_bin_link_hashes(bin_file=None, entries=None, include_patches=False):
-    """Collect LINK targets from selected entries and optionally BIN patches."""
-    result = set()
-    if entries is None:
-        entries = (bin_file.entries or ()) if bin_file is not None else ()
-    for entry in entries:
-        for field in getattr(entry, "data", ()) or ():
-            _collect_link_hashes(field, field.type, result)
-    if include_patches and bin_file is not None:
-        for patch in getattr(bin_file, "patches", ()) or ():
-            _collect_link_hashes(patch.data, patch.type, result)
-    return result
-
-
 def flat_list_linked_bins(source_unify_file, linked_bins):
     """Flatten a linked-BIN graph once, with cycle protection."""
     result = []
@@ -1018,55 +970,6 @@ class Bum:
         stem = os.path.splitext(os.path.basename(rel_path))[0].lower()
         return re.fullmatch(r"skin[0-9]+", stem) is not None
 
-    def _prune_bin_dependencies(self, bin_file, linked_bin_files):
-        """Drop unreferenced and later duplicate providers from one BIN's links.
-
-        LINK values are resolved against loaded BIN entries in load order. Once
-        an earlier dependency provides an entry hash, later BINs containing the
-        same entry are redundant and should not remain in the dependency list.
-        """
-        needed_hashes = _collect_bin_link_hashes(
-            bin_file, include_patches=True
-        )
-        needed_hashes.difference_update(
-            str(getattr(entry, "hash", "")).lower()
-            for entry in (bin_file.entries or ())
-        )
-        kept_links = []
-        unresolved_links = []
-        for link in bin_file.links or ():
-            if is_character_bin(link):
-                kept_links.append(link)
-                linked_key = self._source_key(link)
-                linked_bin = linked_bin_files.get(linked_key)
-                if linked_bin is not None:
-                    needed_hashes.difference_update(
-                        str(getattr(entry, "hash", "")).lower()
-                        for entry in (linked_bin.entries or ())
-                    )
-                continue
-
-            linked_key = self._source_key(link)
-            linked_bin = linked_bin_files.get(linked_key)
-            if linked_bin is None:
-                unresolved_links.append(link)
-                continue
-
-            provided_hashes = {
-                str(getattr(entry, "hash", "")).lower()
-                for entry in (linked_bin.entries or ())
-            }
-            if needed_hashes.intersection(provided_hashes):
-                kept_links.append(link)
-                needed_hashes.difference_update(provided_hashes)
-
-        # A missing/unreadable link might provide a target we cannot inspect.
-        # Preserve unknown links only while unresolved LINK values remain.
-        if needed_hashes:
-            kept_links.extend(unresolved_links)
-        bin_file.links = kept_links
-        return kept_links
-
     def _reachable_bin_keys(self, selected, bins, split_bins_by_seed=None):
         """Return source BINs reachable from selected roots after link edits."""
         split_bins_by_seed = split_bins_by_seed or {}
@@ -1109,7 +1012,8 @@ class Bum:
 
     def _split_vfx_bin(self, bin_path, output_dir, bin_file=None,
                        linked_bin_files=None, write=True,
-                       output_bin_objects=None):
+                       output_bin_objects=None,
+                       protected_linked_bin_keys=None):
         if (
             write
             and bin_file is not None
@@ -1170,78 +1074,133 @@ class Bum:
         data_dir = os.path.join(data_root, "data")
         new_bin_path = os.path.join(data_dir, file_name)
         linked_bin_files = linked_bin_files or {}
-        remaining_link_hashes = _collect_bin_link_hashes(
-            bin_file, entries=remaining, include_patches=True
-        )
-        vfx_link_hashes = _collect_bin_link_hashes(entries=vfx_entries)
-        # LINK targets resolve against the first matching object in the
-        # ordered dependency graph. Consume each hash when its first provider
-        # is encountered so duplicate later BINs are not kept as junk.
-        remaining_needed = set(remaining_link_hashes)
-        vfx_needed = set(vfx_link_hashes)
-        remaining_needed.difference_update(
-            str(getattr(entry, "hash", "")).lower() for entry in remaining
-        )
-        vfx_needed.difference_update(
-            str(getattr(entry, "hash", "")).lower() for entry in vfx_entries
-        )
-        kept_links = []
-        vfx_links = []
-        unresolved_links = []
-        for link in bin_file.links or ():
-            linked_key = self._source_key(link)
-            linked_bin = linked_bin_files.get(linked_key)
+        protected_linked_bin_keys = set(protected_linked_bin_keys or ())
+
+        # Follow the selected skin's linked-BIN graph in load order. Some skin
+        # VFX is stored in companion BINs rather than in SkinN.bin itself.
+        linked_order = []
+        visited_linked = set()
+        pending_links = list(reversed(bin_file.links or ()))
+        while pending_links:
+            link = pending_links.pop()
             if is_character_bin(link):
-                # Character roots remain attached to the original skin BIN.
-                kept_links.append(link)
-                if linked_bin is not None:
-                    provided = {
-                        str(getattr(entry, "hash", "")).lower()
-                        for entry in (linked_bin.entries or ())
-                    }
-                    remaining_needed.difference_update(provided)
-                    vfx_needed.difference_update(provided)
                 continue
-
-            if linked_bin is None:
-                unresolved_links.append(link)
+            linked_key = self._source_key(link)
+            if (
+                linked_key is None
+                or linked_key in visited_linked
+                or linked_key not in linked_bin_files
+            ):
                 continue
+            linked_bin = linked_bin_files[linked_key]
+            if linked_bin is bin_file:
+                continue
+            visited_linked.add(linked_key)
+            linked_order.append(linked_key)
+            pending_links.extend(reversed(linked_bin.links or ()))
 
-            provided = {
-                str(getattr(entry, "hash", "")).lower()
+        # Move VFX objects from every reachable linked BIN into this skin's
+        # dedicated VFX BIN. Keep the other entries from those companion BINs
+        # with the skin BIN so links such as mContextualActionData continue to
+        # resolve without retaining an otherwise VFX-only dependency file.
+        linked_vfx_keys = set()
+        for linked_key in linked_order:
+            if linked_key in protected_linked_bin_keys:
+                continue
+            linked_bin = linked_bin_files[linked_key]
+            if any(
+                str(entry.type).lower() == vfx_class.lower()
                 for entry in (linked_bin.entries or ())
-            }
-            used_by_remaining = bool(remaining_needed.intersection(provided))
-            used_by_vfx = bool(vfx_needed.intersection(provided))
-            if used_by_remaining:
-                kept_links.append(link)
-            elif used_by_vfx:
-                # VFX-only dependencies move to the newly split BIN. A
-                # dependency retained by the original skin BIN is already
-                # loaded before its VFX child and must not be duplicated.
-                vfx_links.append(link)
+            ):
+                linked_vfx_keys.add(linked_key)
 
-            remaining_needed.difference_update(provided)
-            vfx_needed.difference_update(provided)
+        main_hashes = {
+            str(getattr(entry, "hash", "")).lower()
+            for entry in remaining
+        }
+        vfx_hashes = {
+            str(getattr(entry, "hash", "")).lower()
+            for entry in vfx_entries
+        }
+        original_link_lists = {
+            key: list(linked_bin_files[key].links or ())
+            for key in linked_order
+        }
 
-        # Keep uninspectable links conservatively if a surviving LINK could
-        # still refer to an object hidden in one of those files.
-        if remaining_needed:
-            kept_links.extend(unresolved_links)
-        if vfx_needed and not unresolved_links:
-            # Every known linked file was inspected but none provided the
-            # remaining VFX target. Keep the unknown dependency on the VFX BIN
-            # only when there actually is an unresolved path to try.
-            pass
-        elif vfx_needed:
-            vfx_links.extend(unresolved_links)
+        for linked_key in linked_order:
+            if linked_key not in linked_vfx_keys:
+                continue
+            linked_bin = linked_bin_files[linked_key]
+            for entry in linked_bin.entries or ():
+                entry_hash = str(getattr(entry, "hash", "")).lower()
+                if str(entry.type).lower() == vfx_class.lower():
+                    if entry_hash not in vfx_hashes:
+                        vfx_entries.append(entry)
+                        vfx_hashes.add(entry_hash)
+                elif entry_hash not in main_hashes and entry_hash not in vfx_hashes:
+                    # Companion VFX BINs can also carry support objects such as
+                    # TextureResource or ContextualActionData. Move them to the
+                    # skin BIN rather than leaving the companion file linked.
+                    remaining.append(entry)
+                    main_hashes.add(entry_hash)
+            linked_bin.entries = []
 
+        # Removing a VFX-bearing companion BIN must not lose dependencies it
+        # declared itself. Expand those links into each surviving parent in the
+        # same order, recursively replacing other emptied VFX companion BINs.
+        removable_linked_keys = {
+            key for key in linked_vfx_keys
+            if not (linked_bin_files[key].patches or ())
+        }
+
+        def expand_dependency_links(links, active=None):
+            active = set(active or ())
+            expanded = []
+            seen_paths = set()
+            for link in links or ():
+                linked_key = self._source_key(link)
+                if linked_key in removable_linked_keys:
+                    if linked_key in active:
+                        continue
+                    nested = original_link_lists.get(
+                        linked_key,
+                        list(linked_bin_files[linked_key].links or ()),
+                    )
+                    replacements = expand_dependency_links(
+                        nested, active | {linked_key}
+                    )
+                    for replacement in replacements:
+                        replacement_key = _relative_path(replacement)
+                        if replacement_key not in seen_paths:
+                            seen_paths.add(replacement_key)
+                            expanded.append(replacement)
+                    continue
+                normalized = _relative_path(link)
+                if normalized not in seen_paths:
+                    seen_paths.add(normalized)
+                    expanded.append(link)
+            return expanded
+
+        bin_file.links = expand_dependency_links(bin_file.links)
+        for linked_key in linked_order:
+            if linked_key in removable_linked_keys:
+                linked_bin_files[linked_key].links = []
+            else:
+                linked_bin_files[linked_key].links = expand_dependency_links(
+                    original_link_lists.get(
+                        linked_key, linked_bin_files[linked_key].links or ()
+                    )
+                )
+
+        for linked_key in removable_linked_keys:
+            linked_bin_files[linked_key].entries = []
+            linked_bin_files[linked_key].links = []
+
+        bin_file.entries = remaining
         new_bin = pyRitoFile.bin.BIN(
             signature="PROP", version=3, is_patch=False,
-            links=vfx_links, entries=vfx_entries, patches=[]
+            links=[], entries=vfx_entries, patches=[]
         )
-        bin_file.entries = remaining
-        bin_file.links = kept_links
         link_string = "DATA/" + link_name
         if not any(link.lower() == link_string.lower() for link in bin_file.links):
             bin_file.links.append(link_string)
@@ -1326,6 +1285,33 @@ class Bum:
                 split_bin_objects = {}
                 split_bins_by_seed = {}
                 split_linked_bin_files = dict(bins)
+                shared_linked_bin_keys = set()
+                if pre_split_vfx and len(selected) > 1:
+                    link_owners = {}
+                    for seed in selected:
+                        owner_queue = deque([seed])
+                        owner_seen = set()
+                        while owner_queue:
+                            owner_key = owner_queue.popleft()
+                            if owner_key in owner_seen:
+                                continue
+                            owner_seen.add(owner_key)
+                            owner_bin = bins.get(owner_key)
+                            if owner_bin is None:
+                                continue
+                            for owner_link in owner_bin.links or ():
+                                if is_character_bin(owner_link):
+                                    continue
+                                child_key = self._source_key(owner_link)
+                                if child_key is None or child_key not in bins:
+                                    continue
+                                link_owners.setdefault(child_key, set()).add(seed)
+                                if child_key not in owner_seen:
+                                    owner_queue.append(child_key)
+                    shared_linked_bin_keys = {
+                        key for key, owners in link_owners.items()
+                        if len(owners) > 1
+                    }
                 if split_vfx:
                     # Character-root BINs remain outside the selected/exported
                     # dependency graph, but their entry hashes can satisfy LINK
@@ -1365,17 +1351,12 @@ class Bum:
                             linked_bin_files=split_linked_bin_files,
                             write=False,
                             output_bin_objects=split_bin_objects,
+                            protected_linked_bin_keys=shared_linked_bin_keys,
                         )
                         if split_path:
                             split_bins_by_seed[seed] = split_bin_objects[split_path]
 
                     if split_bins_by_seed:
-                        for linked_key, linked_bin in bins.items():
-                            if linked_key in split_bins_by_seed:
-                                continue
-                            self._prune_bin_dependencies(
-                                linked_bin, split_linked_bin_files
-                            )
                         reachable = self._reachable_bin_keys(
                             selected, bins, split_bins_by_seed
                         )

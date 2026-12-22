@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence
-from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel
 
 
 import os, os.path
@@ -1975,9 +1975,11 @@ def build_troygrade(widget: QWidget):
                 return
 
     def remove_item(path):
+        removed_row = None
         for i in range(file_list.count()):
             item = file_list.item(i)
             if item.data(Qt.ItemDataRole.UserRole) == path:
+                removed_row = i
                 row = file_list.itemWidget(item)
                 if row is not None:
                     file_list.removeItemWidget(item)
@@ -1987,9 +1989,20 @@ def build_troygrade(widget: QWidget):
                 break
         records.pop(path, None)
         pending[:] = [p for p in pending if p != path]
+        if file_list.count():
+            current_row = file_list.currentRow()
+            target_row = removed_row if removed_row is not None else current_row
+            if target_row >= file_list.count():
+                target_row = file_list.count() - 1
+            if target_row >= 0:
+                file_list.setCurrentRow(
+                    target_row, QItemSelectionModel.SelectionFlag.NoUpdate
+                )
+        refresh_preview()
         if not records:
-            refresh_preview()
             status.setText("The Troybin list is empty.")
+        else:
+            status.setText(f"{len(records)} Troybin(s) in the list.")
 
     def add_item(path):
         item = QListWidgetItem()
@@ -2068,7 +2081,13 @@ def build_troygrade(widget: QWidget):
 
         if added:
             if file_list.currentItem() is None:
-                file_list.setCurrentRow(file_list.count() - len(added))
+                first_row = file_list.count() - len(added)
+                file_list.setCurrentRow(
+                    first_row, QItemSelectionModel.SelectionFlag.NoUpdate
+                )
+            # Keep preview focus separate from conversion selection. With no
+            # explicit selection, Convert processes the complete current list.
+            file_list.clearSelection()
             status.setText(f"Loading {len(added)} Troybin preview(s)…")
             start_preview_batch()
         elif not found:
@@ -2145,12 +2164,17 @@ def build_troygrade(widget: QWidget):
     def start_conversion(extract):
         if convert_state["running"]:
             return
-        paths = [
-            item.data(Qt.ItemDataRole.UserRole)
-            for item in file_list.selectedItems()
-        ]
-        if not paths and current_path():
-            paths = [current_path()]
+        selected_items = file_list.selectedItems()
+        if selected_items:
+            paths = [
+                item.data(Qt.ItemDataRole.UserRole)
+                for item in selected_items
+            ]
+        else:
+            paths = [
+                file_list.item(index).data(Qt.ItemDataRole.UserRole)
+                for index in range(file_list.count())
+            ]
         paths = [p for p in paths if p in records]
         if not paths:
             status.setText("Select at least one Troybin first.")

@@ -1,0 +1,23 @@
+name: GUI window-state regression check
+
+on:
+  push:
+    branches:
+      - feature/troygrade
+    paths:
+      - 'src/LtMAO/qtGUI/__init__.py'
+      - 'tests/**'
+      - '.github/workflows/gui-window-state-check.yml'
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile application sources
+        run: python -m compileall -q src/LtMAO
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -p 'test_*.py' -v

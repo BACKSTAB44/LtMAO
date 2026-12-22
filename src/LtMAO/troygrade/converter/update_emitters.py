@@ -129,7 +129,7 @@ def _simple_scalar_value(value):
     return value
 
 
-def update_emitters(data, *, upgrade_simple_emitters=False):
+def update_emitters(data):
     if not data:
         return []
 
@@ -150,8 +150,7 @@ def update_emitters(data, *, upgrade_simple_emitters=False):
 
         has_linger = False
         upgrade_simple_emitter = (
-            upgrade_simple_emitters
-            and bool(emitter.get("isSimple"))
+            bool(emitter.get("isSimple"))
             and not any(
                 item.get("simpleEmitter") and not item.get("upgradeType")
                 for item in emitter.get("properties", [])

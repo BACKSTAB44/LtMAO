@@ -5,9 +5,7 @@ metadata, and hash-table caches remain resident between operations.
 """
 import os
 import sys
-import threading
 import traceback
-from time import monotonic
 
 
 class _PipeWriter:
@@ -102,45 +100,6 @@ def _refresh_hash_configuration(engine, setting, hash_helper, state):
     state["tables"] = signature
 
 
-def _preindex_all_bins(engine, hash_helper):
-    """Warm scan metadata and both hash-table groups for every source BIN.
-
-    This runs in the background after source indexing. It deliberately emits no
-    progress messages: the GUI remains quiet while the worker builds its cache.
-    """
-    with engine._scan_lock:
-        bin_keys = [
-            key
-            for key, (_full_path, relative_path) in engine.source_files.items()
-            if str(relative_path).lower().endswith(".bin")
-        ]
-        if not bin_keys:
-            return 0
-
-        engine._resolved_path_cache = {}
-        indexed = 0
-        try:
-            hash_helper.Storage.read_bin_hashes()
-            for key in bin_keys:
-                try:
-                    metadata = engine._cached_scan_metadata(
-                        key, lazy_wad_hashes=True
-                    )
-                except Exception:
-                    # Keep malformed or unusual BINs for the normal scan/export
-                    # fallback path rather than failing source-folder import.
-                    continue
-                if metadata is not None:
-                    indexed += 1
-
-            # A source folder may contain no FILE fields. Load WAD tables
-            # anyway so the first export never has to perform this cold load.
-            hash_helper.Storage.read_wad_hashes()
-            return indexed
-        finally:
-            engine._resolved_path_cache = None
-
-
 def _source_snapshot(engine):
     """Return one selector row per skin index.
 
@@ -189,63 +148,12 @@ def _worker_main(connection):
         return
 
     idle_timeout = 60
-    operation_lock = threading.RLock()
-    preindex_state_lock = threading.Lock()
-    preindex_state = {"generation": 0, "completed_at": None}
-
-    def invalidate_preindex():
-        with preindex_state_lock:
-            preindex_state["generation"] += 1
-            preindex_state["completed_at"] = None
-
-    def start_background_preindex():
-        with preindex_state_lock:
-            preindex_state["generation"] += 1
-            preindex_state["completed_at"] = None
-            generation = preindex_state["generation"]
-
-        def run_preindex():
-            try:
-                # Serialize hash-table/cache access against scan, export, reset,
-                # and idle cleanup. A user action can safely wait for the warm-up.
-                with operation_lock:
-                    with preindex_state_lock:
-                        if generation != preindex_state["generation"]:
-                            return
-                    try:
-                        _preindex_all_bins(engine, hash_helper)
-                    finally:
-                        # Start the idle-release window after pre-indexing
-                        # finishes, not when the source-folder request began.
-                        with preindex_state_lock:
-                            if generation == preindex_state["generation"]:
-                                preindex_state["completed_at"] = monotonic()
-            except Exception:
-                # Pre-indexing is opportunistic. A later normal scan/export
-                # remains responsible for reporting any real input-file errors.
-                pass
-
-        threading.Thread(
-            target=run_preindex,
-            name="LtMAO-Bumpath-Preindex",
-            daemon=True,
-        ).start()
-
     while True:
         try:
             if not connection.poll(idle_timeout):
-                # Do not unload tables in the middle of a background pre-index,
-                # or immediately after it finishes. Leave a full idle window
-                # for the user to select skins and start the first export.
-                with operation_lock:
-                    with preindex_state_lock:
-                        warmup_recent = (
-                            preindex_state["completed_at"] is not None
-                            and monotonic() - preindex_state["completed_at"]
-                            < idle_timeout
-                        )
-                    if not warmup_recent:
-                        hash_helper.Storage.free_all_hashes()
+                # Keep expensive tables warm across rapid checkbox changes and
+                # export, but release them after a period of inactivity.
+                hash_helper.Storage.free_all_hashes()
                 continue
 
             message = connection.recv()
@@ -266,68 +174,58 @@ def _worker_main(connection):
 
         try:
             if command == "add_sources":
-                invalidate_preindex()
-                with operation_lock:
-                    engine.add_source_dirs(payload.get("paths", ()))
-                    result = _source_snapshot(engine)
-                start_background_preindex()
+                engine.add_source_dirs(payload.get("paths", ()))
+                result = _source_snapshot(engine)
 
             elif command == "reorder_sources":
-                invalidate_preindex()
-                with operation_lock:
-                    default_prefix = engine.default_prefix
-                    engine.reset()
-                    engine.default_prefix = default_prefix
-                    engine.add_source_dirs(payload.get("paths", ()))
-                    result = _source_snapshot(engine)
-                start_background_preindex()
+                default_prefix = engine.default_prefix
+                engine.reset()
+                engine.default_prefix = default_prefix
+                engine.add_source_dirs(payload.get("paths", ()))
+                result = _source_snapshot(engine)
 
             elif command == "reset":
-                invalidate_preindex()
-                with operation_lock:
-                    engine.reset()
-                    hash_helper.Storage.free_all_hashes()
-                    result = _source_snapshot(engine)
+                engine.reset()
+                hash_helper.Storage.free_all_hashes()
+                result = _source_snapshot(engine)
 
             elif command == "scan":
-                with operation_lock:
-                    _refresh_hash_configuration(
-                        engine, setting, hash_helper, hash_state
-                    )
-                    engine.default_prefix = payload.get(
-                        "default_prefix", engine.default_prefix
-                    )
-                    engine.entry_prefix.update(payload.get("entry_prefix") or {})
-                    tree = engine.scan(
-                        selected_bins=payload.get("selected_bins", ()),
-                        keep_hash_cache=True,
-                    )
-                    result = {
-                        "tree": tree,
-                        "entry_name": dict(engine.entry_name),
-                        "entry_prefix": dict(engine.entry_prefix),
-                    }
+                _refresh_hash_configuration(
+                    engine, setting, hash_helper, hash_state
+                )
+                engine.default_prefix = payload.get(
+                    "default_prefix", engine.default_prefix
+                )
+                engine.entry_prefix.update(payload.get("entry_prefix") or {})
+                tree = engine.scan(
+                    selected_bins=payload.get("selected_bins", ()),
+                    keep_hash_cache=True,
+                )
+                result = {
+                    "tree": tree,
+                    "entry_name": dict(engine.entry_name),
+                    "entry_prefix": dict(engine.entry_prefix),
+                }
 
             elif command == "export":
-                with operation_lock:
-                    _refresh_hash_configuration(
-                        engine, setting, hash_helper, hash_state
-                    )
-                    engine.default_prefix = payload.get(
-                        "default_prefix", engine.default_prefix
-                    )
-                    engine.entry_prefix.update(payload.get("entry_prefix") or {})
-                    selected = set(payload.get("selected_bins") or ())
-                    for key in engine.source_bins:
-                        engine.source_bins[key] = key in selected
-                    result = engine.bum(
-                        payload["output_dir"],
-                        ignore_missing=payload.get("ignore_missing", True),
-                        combine_linked=payload.get("combine_linked", False),
-                        split_vfx=payload.get("split_vfx", True),
-                        skip_audio_files=payload.get("skip_audio_files", False),
-                        keep_hash_cache=True,
-                    )
+                _refresh_hash_configuration(
+                    engine, setting, hash_helper, hash_state
+                )
+                engine.default_prefix = payload.get(
+                    "default_prefix", engine.default_prefix
+                )
+                engine.entry_prefix.update(payload.get("entry_prefix") or {})
+                selected = set(payload.get("selected_bins") or ())
+                for key in engine.source_bins:
+                    engine.source_bins[key] = key in selected
+                result = engine.bum(
+                    payload["output_dir"],
+                    ignore_missing=payload.get("ignore_missing", True),
+                    combine_linked=payload.get("combine_linked", False),
+                    split_vfx=payload.get("split_vfx", True),
+                    skip_audio_files=payload.get("skip_audio_files", False),
+                    keep_hash_cache=True,
+                )
 
             else:
                 raise ValueError(f"Unknown Bumpath worker command: {command}")
@@ -354,10 +252,8 @@ def _worker_main(connection):
             except (BrokenPipeError, EOFError, OSError):
                 break
 
-    invalidate_preindex()
     try:
-        with operation_lock:
-            hash_helper.Storage.free_all_hashes()
+        hash_helper.Storage.free_all_hashes()
         writer.flush()
         connection.close()
     except Exception:

@@ -20,9 +20,6 @@ BINType = pyRitoFile.bin.BINType
 BINHasher = pyRitoFile.bin.BINHasher
 WADHasher = pyRitoFile.wad.WADHasher
 MAX_VALUE_DEPTH = 64
-MAX_SOURCE_KEY_CACHE_ENTRIES = 32768
-MAX_REPATH_CACHE_ENTRIES = 32768
-_CACHE_MISS = object()
 DEFAULT_PREFIX = "bum"
 AUDIO_FILE_EXTENSIONS = (".bnk", ".wpk", ".wem", ".ogg", ".wav", ".mp3")
 OPTIONAL_AUDIO_EXTENSIONS = (".bnk", ".wpk")
@@ -151,8 +148,7 @@ def _hash_text(value):
 
 
 def _resolve_hashed_path(
-    value, value_type, hashtables, custom_file_paths=None, resolved_cache=None,
-    lazy_wad_hashes=False,
+    value, value_type, hashtables, custom_file_paths=None, resolved_cache=None
 ):
     """Resolve a typed BIN path hash to its original path when known."""
     if not _hash_text(value):
@@ -161,19 +157,6 @@ def _resolve_hashed_path(
     cache_key = (value_type, key)
     if resolved_cache is not None and cache_key in resolved_cache:
         return resolved_cache[cache_key]
-
-    # Scans load the four BIN tables first. The two WAD tables are loaded only
-    # if a reachable BIN actually contains a FILE value that needs resolving.
-    if (
-        value_type == BINType.FILE
-        and lazy_wad_hashes
-        and resolved_cache is not None
-        and key not in (custom_file_paths or {})
-    ):
-        loaded_key = ("__bumpath_internal__", "wad_hashes_loaded")
-        if not resolved_cache.get(loaded_key):
-            hash_helper.Storage.read_wad_hashes()
-            resolved_cache[loaded_key] = True
 
     custom_file_paths = custom_file_paths or {}
     if value_type == BINType.FILE:
@@ -199,8 +182,7 @@ def _value_field(value):
 
 
 def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
-                      custom_file_paths=None, resolved_cache=None,
-                      lazy_wad_hashes=False):
+                      custom_file_paths=None, resolved_cache=None):
     """Append (path, kind) tuples found inside a typed BIN value or field."""
     if depth >= MAX_VALUE_DEPTH:
         return
@@ -214,8 +196,7 @@ def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
                 output.append((raw, "string"))
         else:
             path = _resolve_hashed_path(
-                raw, value_type, hashtables, custom_file_paths, resolved_cache,
-                lazy_wad_hashes,
+                raw, value_type, hashtables, custom_file_paths, resolved_cache
             )
             if path and _is_asset_string(path):
                 output.append((
@@ -231,54 +212,51 @@ def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
         for item in value.data or ():
             _walk_typed_paths(
                 item, value.value_type, hashtables, output, next_depth,
-                custom_file_paths, resolved_cache, lazy_wad_hashes
+                custom_file_paths, resolved_cache
             )
     elif value_type in (BINType.POINTER, BINType.EMBED):
         for nested_field in value.data or ():
             _walk_typed_paths(
                 nested_field, nested_field.type, hashtables, output,
-                next_depth, custom_file_paths, resolved_cache,
-                lazy_wad_hashes,
+                next_depth, custom_file_paths, resolved_cache
             )
     elif value_type == BINType.MAP:
         for key, item in (value.data or {}).items():
             _walk_typed_paths(
                 key, value.key_type, hashtables, output, next_depth,
-                custom_file_paths, resolved_cache, lazy_wad_hashes
+                custom_file_paths, resolved_cache
             )
             _walk_typed_paths(
                 item, value.value_type, hashtables, output, next_depth,
-                custom_file_paths, resolved_cache, lazy_wad_hashes
+                custom_file_paths, resolved_cache
             )
     elif value_type == BINType.OPTION and value.data is not None:
         _walk_typed_paths(
             value.data, value.value_type, hashtables, output, next_depth,
-            custom_file_paths, resolved_cache, lazy_wad_hashes
+            custom_file_paths, resolved_cache
         )
 
 
 def _walk_field_paths(field, hashtables, output, depth=0,
-                      custom_file_paths=None, resolved_cache=None,
-                      lazy_wad_hashes=False):
+                      custom_file_paths=None, resolved_cache=None):
     _walk_typed_paths(
         field, field.type, hashtables, output, depth,
-        custom_file_paths, resolved_cache, lazy_wad_hashes
+        custom_file_paths, resolved_cache
     )
 
 
 def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None,
-                       resolved_cache=None, lazy_wad_hashes=False):
+                       resolved_cache=None):
     paths = []
     for entry in bin_file.entries or ():
         for field in entry.data or ():
             _walk_field_paths(
-                field, hashtables, paths, 0, custom_file_paths, resolved_cache,
-                lazy_wad_hashes,
+                field, hashtables, paths, 0, custom_file_paths, resolved_cache
             )
     for patch in bin_file.patches or ():
         _walk_typed_paths(
             patch.data, patch.type, hashtables, paths, 0,
-            custom_file_paths, resolved_cache, lazy_wad_hashes
+            custom_file_paths, resolved_cache
         )
     return paths
 
@@ -372,8 +350,6 @@ class Bum:
 
         self._relative_files = {}
         self._custom_file_paths = {}
-        self._source_key_cache = {}
-        self._repath_value_cache = None
         self._scan_cache = {}
         self._scan_lock = threading.RLock()
 
@@ -391,8 +367,6 @@ class Bum:
             self._resolved_path_cache = None
             self._relative_files = {}
             self._custom_file_paths = {}
-            self._source_key_cache = {}
-            self._repath_value_cache = None
             self._scan_cache = {}
 
     def _index_source_file(self, full_path, relative_path):
@@ -471,26 +445,17 @@ class Bum:
             # A new folder can satisfy old links or replace an index alias.
             # Rebuild only metadata; the next scan will parse the new graph once.
             self._scan_cache.clear()
-            self._source_key_cache.clear()
             self.scanned_tree = {}
 
     def _source_key(self, path):
         normalized = _relative_path(path)
-        cached = self._source_key_cache.get(normalized, _CACHE_MISS)
-        if cached is not _CACHE_MISS:
-            return cached
-
         key = self._relative_files.get(normalized)
-        if key is None:
-            key = unify_path(normalized)
-            if key not in self.source_files:
-                key = None
-
-        # Missing paths are cached too: base-game references often repeat
-        # across many BIN fields, and hashing each one again is unnecessary.
-        if len(self._source_key_cache) < MAX_SOURCE_KEY_CACHE_ENTRIES:
-            self._source_key_cache[normalized] = key
-        return key
+        if key is not None:
+            return key
+        key = unify_path(normalized)
+        if key in self.source_files:
+            return key
+        return None
 
     def _copy_unchanged_audio_files(self, output_dir):
         """Copy selected audio files byte-for-byte to their original paths."""
@@ -560,7 +525,7 @@ class Bum:
                     queue.append(linked_key)
         return False
 
-    def _cached_scan_metadata(self, unify_file, lazy_wad_hashes=False):
+    def _cached_scan_metadata(self, unify_file):
         source = self.source_files.get(unify_file)
         if source is None:
             return None
@@ -572,75 +537,46 @@ class Bum:
         if signature is None:
             return None
 
-        try:
-            scan_data = pyRitoFile.bin.BIN().read_scan_metadata(
-                _long_path(full_path),
-                skip_ambiguous_entries=True,
-            )
-        except Exception:
-            # Preserve compatibility with unusual legacy or malformed BINs.
-            # The optimized reader avoids full BINField trees for normal files;
-            # the established reader remains authoritative outside that path.
-            bin_file = _read_bin(full_path)
-            scan_data = {
-                "links": list(bin_file.links or ()),
-                "entries": [
-                    {
-                        "hash": str(entry.hash),
-                        "values": [
-                            (field, field.type) for field in (entry.data or ())
-                        ],
-                    }
-                    for entry in (bin_file.entries or ())
-                ],
-                "patch_values": [
-                    (patch.data, patch.type) for patch in (bin_file.patches or ())
-                ],
-            }
-
-        links = list(scan_data.get("links") or ())
+        bin_file = _read_bin(full_path)
+        links = list(bin_file.links or ())
         entries = []
-        for entry in scan_data.get("entries") or ():
-            entry_hash = str(entry.get("hash"))
+        for entry in bin_file.entries or ():
+            entry_hash = str(entry.hash)
             entry_name = BINHasher.hex_to_raw(
                 hash_helper.Storage.hashtables, entry_hash
             )
-            found = []
-            for value, value_type in entry.get("values") or ():
-                _walk_typed_paths(
-                    value, value_type, hash_helper.Storage.hashtables, found, 0,
-                    self._custom_file_paths, self._resolved_path_cache,
-                    lazy_wad_hashes,
-                )
-
             refs = []
             seen_refs = set()
-            for path, _kind in found:
-                if not _is_copyable_asset(path):
-                    continue
-                ref_key = _relative_path(path)
-                if ref_key not in seen_refs:
-                    seen_refs.add(ref_key)
-                    refs.append(path)
-
+            for field in entry.data or ():
+                found = []
+                _walk_field_paths(
+                    field, hash_helper.Storage.hashtables, found, 0,
+                    self._custom_file_paths, self._resolved_path_cache
+                )
+                for path, kind in found:
+                    if not _is_copyable_asset(path):
+                        continue
+                    ref_key = _relative_path(path)
+                    if ref_key not in seen_refs:
+                        seen_refs.add(ref_key)
+                        refs.append(path)
             entries.append({
                 "hash": entry_hash,
                 "name": str(entry_name),
                 "references": refs,
             })
 
+        # PTCH records belong to the BIN, not to each object entry.
         patch_refs = {}
-        for value, value_type in scan_data.get("patch_values") or ():
+        for patch in bin_file.patches or ():
             found = []
             _walk_typed_paths(
-                value, value_type, hash_helper.Storage.hashtables,
-                found, 0, self._custom_file_paths, self._resolved_path_cache,
-                lazy_wad_hashes,
+                patch.data, patch.type, hash_helper.Storage.hashtables,
+                found, 0, self._custom_file_paths, self._resolved_path_cache
             )
-            for path, _kind in found:
+            for path, kind in found:
                 if _is_copyable_asset(path):
                     patch_refs.setdefault(_relative_path(path), path)
-
         if patch_refs:
             entries.append({
                 "hash": "__patches__",
@@ -683,11 +619,10 @@ class Bum:
             self._resolved_path_cache = {}
             needs_hashes = self._scan_requires_hashes(selected)
             if needs_hashes:
-                hash_helper.Storage.read_bin_hashes()
+                hash_helper.Storage.read_all_hashes()
             try:
                 queue = deque(selected)
                 visited = set()
-                entry_reference_keys = {}
                 all_bins = self.scanned_tree["All_BINs"]
 
                 while queue:
@@ -703,9 +638,7 @@ class Bum:
                     self.linked_bins.setdefault(unify_file, [])
 
                     try:
-                        metadata = self._cached_scan_metadata(
-                            unify_file, lazy_wad_hashes=True
-                        )
+                        metadata = self._cached_scan_metadata(unify_file)
                     except Exception as error:
                         print(f"bumpath: Warning: Could not scan {relative_path}: {error}")
                         self._scan_cache[unify_file] = (
@@ -735,16 +668,12 @@ class Bum:
                             entry_hash,
                             self.default_prefix
                         )
-                        entry_refs = self.scanned_tree.setdefault(entry_hash, [])
-                        seen_refs = entry_reference_keys.setdefault(entry_hash, set())
+                        entry_refs = self.scanned_tree.setdefault(entry_hash, {})
                         for path in item["references"]:
                             key = self._source_key(path)
                             unify_ref = key or unify_path(path)
-                            if unify_ref not in seen_refs:
-                                seen_refs.add(unify_ref)
-                                entry_refs.append((key is not None, path))
+                            entry_refs[unify_ref] = (key is not None, path)
 
-                self.scanned_tree["All_BINs"] = list(all_bins.values())
                 self.scanned_tree = dict(sorted(
                     self.scanned_tree.items(),
                     key=lambda item: self.entry_name.get(item[0], item[0])
@@ -844,21 +773,6 @@ class Bum:
             is_field = _value_field(value)
             raw = value.data if is_field else value
             updated = raw
-            hash_path = None
-            cache_key = None
-            cache = self._repath_value_cache
-            if cache is not None and isinstance(raw, str):
-                cache_key = (value_type, raw, prefix, bool(skip_audio_files))
-                cached = cache.get(cache_key, _CACHE_MISS)
-                if cached is not _CACHE_MISS:
-                    cached_value, cached_hash_path = cached
-                    if cached_hash_path is not None:
-                        file_hash_paths[cached_value] = cached_hash_path
-                    if is_field:
-                        value.data = cached_value
-                        return value
-                    return cached_value
-
             if value_type == BINType.STRING:
                 if (
                     _is_asset_string(raw)
@@ -889,11 +803,8 @@ class Bum:
                     ):
                         updated = WADHasher.raw_to_hex(bumped)
                         file_hash_paths[updated] = bumped
-                        hash_path = bumped
                     else:
                         updated = BINHasher.raw_to_hex(bumped.lower())
-            if cache_key is not None and len(cache) < MAX_REPATH_CACHE_ENTRIES:
-                cache[cache_key] = (updated, hash_path)
             if is_field:
                 value.data = updated
                 return value
@@ -1006,7 +917,6 @@ class Bum:
         _write_bin(main, main_path)
         print(f"bumpath: Finish: Combined {merged_count} linked BINs into {main_path}.")
         return merged_count
-
     def _is_skin_bin(self, rel_path):
         stem = os.path.splitext(os.path.basename(rel_path))[0].lower()
         return re.fullmatch(r"skin[0-9]+", stem) is not None
@@ -1260,7 +1170,6 @@ class Bum:
                 f"to {new_bin_path}."
             )
         return new_bin_path
-
     def bum(self, output_dir, ignore_missing=False, combine_linked=False,
             split_vfx=True, consolidate_assets=True, skip_audio_files=False,
             keep_hash_cache=False):
@@ -1700,6 +1609,5 @@ class Bum:
             finally:
                 self._asset_prefixes = {}
                 self._resolved_path_cache = None
-                self._repath_value_cache = None
                 if not keep_hash_cache:
                     hash_helper.Storage.free_all_hashes()

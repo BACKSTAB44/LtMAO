@@ -364,22 +364,16 @@ class _BumpathTreeModel(QAbstractItemModel):
         self.beginResetModel()
         self._status = None
         self._tree = tree or {}
-        self._reference_items = {}
-        self._visible_reference_indices = {}
-        self._rebuild_entries()
-        self.endResetModel()
-
-    def _rebuild_entries(self):
-        # Keep parent rows in sync with the child filter: a parent is useful
-        # in missing-only mode only when at least one referenced file is absent.
-        from .. import bumpath
-
-        self._entries = bumpath.visible_tree_entry_hashes(
-            self._tree, missing_only=self._missing_only
-        )
+        self._entries = [
+            entry_hash for entry_hash, references in self._tree.items()
+            if references
+        ]
         self._entry_rows = {
             entry_hash: row for row, entry_hash in enumerate(self._entries)
         }
+        self._reference_items = {}
+        self._visible_reference_indices = {}
+        self.endResetModel()
 
     def set_status(self, message):
         self.beginResetModel()
@@ -398,7 +392,6 @@ class _BumpathTreeModel(QAbstractItemModel):
         self.beginResetModel()
         self._missing_only = enabled
         self._visible_reference_indices = {}
-        self._rebuild_entries()
         self.endResetModel()
 
     def _references(self, entry_hash):

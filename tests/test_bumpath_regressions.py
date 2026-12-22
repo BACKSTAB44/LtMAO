@@ -38,6 +38,28 @@ class BumpathRegressionTests(unittest.TestCase):
             ["missing-only", "mixed", "legacy-missing"],
         )
 
+    def test_missing_only_filter_never_mutates_full_scanned_tree(self):
+        tree = {
+            "present-only": {
+                "present": (True, "assets/characters/rengar/body.skn"),
+            },
+            "missing-only": {
+                "missing": (False, "assets/characters/rengar/missing.skn"),
+            },
+        }
+        original = {
+            entry_hash: dict(references)
+            for entry_hash, references in tree.items()
+        }
+
+        # Simulate repeatedly toggling the display filter. The full indexed
+        # result must remain byte-for-byte equivalent as the view changes.
+        for missing_only in (True, False, True, False):
+            bumpath.visible_tree_entry_hashes(
+                tree, missing_only=missing_only
+            )
+            self.assertEqual(tree, original)
+
     def test_skip_audio_preserves_bnk_and_wpk_string_references(self):
         for extension in (".bnk", ".wpk"):
             with self.subTest(extension=extension):

@@ -1269,5 +1269,66 @@ class BumpathRegressionTests(unittest.TestCase):
         self.assertIsNone(second)
         read_wad.assert_called_once()
 
+    def test_background_preindex_warms_every_source_bin_and_hash_group_silently(self):
+        engine = bumpath.Bum()
+        engine.source_files = {
+            "skin": ("skin0.bin", "data/characters/rengar/skins/skin0.bin"),
+            "linked": ("shared.bin", "data/characters/rengar/old_base_ssw.bin"),
+            "character": ("rengar.bin", "data/characters/rengar/rengar.bin"),
+            "not-bin": ("texture.dds", "assets/characters/rengar/texture.dds"),
+        }
+        indexed_keys = []
+
+        def fake_metadata(key, lazy_wad_hashes=False):
+            indexed_keys.append((key, lazy_wad_hashes))
+            if key == "linked":
+                raise ValueError("unusual linked BIN")
+            return {"relative_path": engine.source_files[key][1]}
+
+        with (
+            patch.object(engine, "_cached_scan_metadata", side_effect=fake_metadata),
+            patch.object(
+                bumpath_worker.hash_helper.Storage, "read_bin_hashes"
+            ) as read_bin_hashes,
+            patch.object(
+                bumpath_worker.hash_helper.Storage, "read_wad_hashes"
+            ) as read_wad_hashes,
+            patch("builtins.print") as printed,
+        ):
+            count = bumpath_worker._preindex_all_bins(
+                engine, bumpath_worker.hash_helper
+            )
+
+        self.assertEqual(count, 2)
+        self.assertEqual(
+            indexed_keys,
+            [("skin", True), ("linked", True), ("character", True)],
+        )
+        read_bin_hashes.assert_called_once()
+        read_wad_hashes.assert_called_once()
+        printed.assert_not_called()
+        self.assertIsNone(engine._resolved_path_cache)
+
+    def test_background_preindex_skips_hash_load_when_source_has_no_bins(self):
+        engine = bumpath.Bum()
+        engine.source_files = {
+            "asset": ("texture.dds", "assets/characters/rengar/texture.dds"),
+        }
+        with (
+            patch.object(
+                bumpath_worker.hash_helper.Storage, "read_bin_hashes"
+            ) as read_bin_hashes,
+            patch.object(
+                bumpath_worker.hash_helper.Storage, "read_wad_hashes"
+            ) as read_wad_hashes,
+        ):
+            count = bumpath_worker._preindex_all_bins(
+                engine, bumpath_worker.hash_helper
+            )
+
+        self.assertEqual(count, 0)
+        read_bin_hashes.assert_not_called()
+        read_wad_hashes.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

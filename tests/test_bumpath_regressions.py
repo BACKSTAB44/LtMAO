@@ -1298,7 +1298,7 @@ class BumpathRegressionTests(unittest.TestCase):
             patch("builtins.print") as printed,
         ):
             count = bumpath_worker._preindex_all_bins(
-                engine, bumpath_worker.hash_helper
+                engine, bumpath.hash_helper
             )
 
         self.assertEqual(count, 2)
@@ -1325,7 +1325,7 @@ class BumpathRegressionTests(unittest.TestCase):
             ) as read_wad_hashes,
         ):
             count = bumpath_worker._preindex_all_bins(
-                engine, bumpath_worker.hash_helper
+                engine, bumpath.hash_helper
             )
 
         self.assertEqual(count, 0)

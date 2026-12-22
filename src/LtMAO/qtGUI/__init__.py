@@ -74,6 +74,37 @@ def update_maximize_button():
     button.setToolTip('Restore' if is_expanded else 'Maximize')
 
 
+def toggle_window_maximize(window):
+    """Toggle between the tracked expanded state and the cached normal rect."""
+    state = qtwidgets.last_non_minimized_window_state
+    is_expanded = bool(
+        state & Qt.WindowState.WindowMaximized
+        or state & Qt.WindowState.WindowFullScreen
+    )
+
+    if is_expanded:
+        qtwidgets.last_non_minimized_window_state = Qt.WindowState.WindowNoState
+        qtwidgets.restore_state_after_minimize = None
+        window.showNormal()
+        normal_geometry = getattr(qtwidgets, 'normal_window_geometry', None)
+        if normal_geometry is not None:
+            window.setGeometry(*normal_geometry)
+    else:
+        geometry = window.geometry()
+        if geometry.isValid() and window.windowState() == Qt.WindowState.WindowNoState:
+            qtwidgets.normal_window_geometry = (
+                geometry.x(),
+                geometry.y(),
+                geometry.width(),
+                geometry.height(),
+            )
+        qtwidgets.last_non_minimized_window_state = Qt.WindowState.WindowMaximized
+        qtwidgets.restore_state_after_minimize = None
+        window.showMaximized()
+
+    update_maximize_button()
+
+
 def restore_window_display_state(window, state):
     """Restore the state and rectangle remembered before minimization."""
     if state & Qt.WindowState.WindowFullScreen:
@@ -986,39 +1017,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     max_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def toggle_maximize(event=False):
-        state = qtwidgets.last_non_minimized_window_state
-        is_expanded = bool(
-            state & Qt.WindowState.WindowMaximized
-            or state & Qt.WindowState.WindowFullScreen
-        )
-
-        if is_expanded:
-            # Update the tracked state first so a transient Qt state event
-            # cannot leave the button stuck in the expanded state.
-            qtwidgets.last_non_minimized_window_state = Qt.WindowState.WindowNoState
-            qtwidgets.restore_state_after_minimize = None
-            qtwidgets.main_window.showNormal()
-            normal_geometry = getattr(
-                qtwidgets, 'normal_window_geometry', None
-            )
-            if normal_geometry is not None:
-                qtwidgets.main_window.setGeometry(*normal_geometry)
-        else:
-            # Remember the restored rectangle before asking Qt to maximize.
-            geometry = qtwidgets.main_window.geometry()
-            if geometry.isValid():
-                qtwidgets.normal_window_geometry = (
-                    geometry.x(),
-                    geometry.y(),
-                    geometry.width(),
-                    geometry.height(),
-                )
-            qtwidgets.last_non_minimized_window_state = (
-                Qt.WindowState.WindowMaximized
-            )
-            qtwidgets.main_window.showMaximized()
-
-        update_maximize_button()
+        toggle_window_maximize(qtwidgets.main_window)
 
     max_button.clicked.connect(toggle_maximize)
     layout.addWidget(max_button)
@@ -1076,10 +1075,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     widget.mouseReleaseEvent = mouseReleaseEvent
 
     def mouseDoubleClickEvent(event):
-        if qtwidgets.main_window.isMaximized():
-            qtwidgets.main_window.showNormal()
-        else:
-            qtwidgets.main_window.showMaximized()
+        toggle_window_maximize(qtwidgets.main_window)
         event.accept()
     widget.mouseDoubleClickEvent = mouseDoubleClickEvent
 

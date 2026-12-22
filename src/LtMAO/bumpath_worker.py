@@ -3,6 +3,7 @@
 The GUI sends small commands to this process. Source indexes, parsed BIN
 metadata, and hash-table caches remain resident between operations.
 """
+import os
 import sys
 import traceback
 
@@ -42,6 +43,63 @@ class _PipeWriter:
             pass
 
 
+
+
+def _hash_directories(hash_helper):
+    """Current configured directories, normalized for stable comparisons."""
+    return tuple(
+        os.path.normcase(os.path.abspath(directory))
+        for directory in (
+            hash_helper.CDTBHashes.local_dir,
+            hash_helper.ExtractedHashes.local_dir,
+            hash_helper.CustomHashes.local_dir,
+        )
+    )
+
+
+def _hash_table_file_signature(hash_helper):
+    """Cheap stat-only signature for all six hash tables."""
+    sources = (
+        hash_helper.CDTBHashes.local_dir,
+        hash_helper.ExtractedHashes.local_dir,
+        hash_helper.CustomHashes.local_dir,
+    )
+    return tuple(
+        (
+            filename,
+            hash_helper.CustomHashes._file_signature([
+                os.path.join(directory, filename)
+                for directory in sources
+            ]),
+        )
+        for filename in hash_helper.ALL_HASHES
+    )
+
+
+def _refresh_hash_configuration(engine, setting, hash_helper, state):
+    """Refresh settings and invalidate only caches affected by hash changes."""
+    setting.init()
+    hash_helper.init()
+
+    directories = _hash_directories(hash_helper)
+    directories_changed = directories != state.get("directories")
+    signature = _hash_table_file_signature(hash_helper)
+    tables_changed = signature != state.get("tables")
+
+    if directories_changed or tables_changed:
+        # Cached scan metadata contains resolved path strings, so it must be
+        # rebuilt when the lookup tables or their locations change.
+        engine._scan_cache.clear()
+        engine.entry_name.clear()
+        engine.scanned_tree = {}
+        engine.linked_bins = {}
+        engine._resolved_path_cache = None
+        hash_helper.Storage.free_all_hashes()
+
+    state["directories"] = directories
+    state["tables"] = signature
+
+
 def _source_snapshot(engine):
     """Return only the source BIN metadata needed to populate the GUI list."""
     return {
@@ -56,8 +114,6 @@ def _source_snapshot(engine):
 
 def _worker_main(connection):
     """Process commands until shutdown; unload hash tables after idle time."""
-    import time
-
     writer = _PipeWriter(connection)
     sys.stdout = writer
     sys.stderr = writer
@@ -69,6 +125,10 @@ def _worker_main(connection):
         setting.init()
         hash_helper.init()
         engine = Bum()
+        hash_state = {
+            "directories": _hash_directories(hash_helper),
+            "tables": _hash_table_file_signature(hash_helper),
+        }
         connection.send({"kind": "ready"})
     except Exception:
         try:
@@ -123,6 +183,9 @@ def _worker_main(connection):
                 result = _source_snapshot(engine)
 
             elif command == "scan":
+                _refresh_hash_configuration(
+                    engine, setting, hash_helper, hash_state
+                )
                 engine.default_prefix = payload.get(
                     "default_prefix", engine.default_prefix
                 )
@@ -138,6 +201,9 @@ def _worker_main(connection):
                 }
 
             elif command == "export":
+                _refresh_hash_configuration(
+                    engine, setting, hash_helper, hash_state
+                )
                 engine.default_prefix = payload.get(
                     "default_prefix", engine.default_prefix
                 )

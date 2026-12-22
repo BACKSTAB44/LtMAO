@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from LtMAO import bumpath
+from LtMAO import bumpath, bumpath_worker
 
 
 class BumpathRegressionTests(unittest.TestCase):
@@ -363,6 +363,76 @@ class BumpathRegressionTests(unittest.TestCase):
         self.assertIsNone(first)
         self.assertIsNone(second)
         resolver.assert_called_once()
+
+
+    def test_worker_refreshes_hash_configuration_and_invalidates_cached_scan_metadata(self):
+        class FakeSetting:
+            def __init__(self):
+                self.refreshes = 0
+
+            def init(self):
+                self.refreshes += 1
+
+        class FakeStorage:
+            def __init__(self):
+                self.free_count = 0
+
+            def free_all_hashes(self):
+                self.free_count += 1
+
+        class FakeCustomHashes:
+            @staticmethod
+            def _file_signature(paths):
+                return tuple(paths)
+
+        class FakeHashHelper:
+            ALL_HASHES = ("hashes.binentries.txt",)
+
+            def __init__(self):
+                self.CDTBHashes = type("CDTB", (), {"local_dir": "cdtb-new"})()
+                self.ExtractedHashes = type("Extracted", (), {"local_dir": "extracted-new"})()
+                self.CustomHashes = FakeCustomHashes
+                self.Storage = FakeStorage()
+                self.init_count = 0
+
+            def init(self):
+                self.init_count += 1
+
+        class FakeEngine:
+            def __init__(self):
+                self._scan_cache = {"stale": object()}
+                self.entry_name = {"stale": "old name"}
+                self.scanned_tree = {"stale": {}}
+                self.linked_bins = {"stale": []}
+                self._resolved_path_cache = {"stale": "old path"}
+
+        setting = FakeSetting()
+        hashes = FakeHashHelper()
+        engine = FakeEngine()
+        previous_state = {
+            "directories": ("cdtb-old", "extracted-old", "custom-old"),
+            "tables": (("old",),),
+        }
+
+        bumpath_worker._refresh_hash_configuration(
+            engine, setting, hashes, previous_state
+        )
+
+        self.assertEqual(setting.refreshes, 1)
+        self.assertEqual(hashes.init_count, 1)
+        self.assertEqual(hashes.Storage.free_count, 1)
+        self.assertEqual(engine._scan_cache, {})
+        self.assertEqual(engine.entry_name, {})
+        self.assertEqual(engine.scanned_tree, {})
+        self.assertEqual(engine.linked_bins, {})
+        self.assertIsNone(engine._resolved_path_cache)
+        self.assertEqual(
+            previous_state["directories"],
+            tuple(
+                os.path.normcase(os.path.abspath(path))
+                for path in ("cdtb-new", "extracted-new", "custom-new")
+            ),
+        )
 
 
 if __name__ == "__main__":

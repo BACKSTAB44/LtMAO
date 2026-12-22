@@ -347,39 +347,45 @@ class BumpathRegressionTests(unittest.TestCase):
             "assets/bum/characters/rengar/skins/body.skn",
         )
 
-    def test_vfx_split_drops_duplicate_linked_bin_providers_in_load_order(self):
+    def test_vfx_split_moves_linked_vfx_and_support_entries(self):
         module = bumpath.pyRitoFile.bin
         with tempfile.TemporaryDirectory() as output:
             bin_path = os.path.join(
                 output, "data", "characters", "rengar", "skins", "skin0.bin"
             )
-            vfx_entry = SimpleNamespace(
+            root_vfx = SimpleNamespace(
+                hash="00000001",
                 type="vfx-class",
+                data=[],
+            )
+            regular_entry = SimpleNamespace(
+                hash="00000002",
+                type="regular-class",
                 data=[
                     module.BINField(
-                        hash="22222223",
+                        hash="00000011",
                         type=module.BINType.LINK,
-                        data="55555555",
+                        data="11111111",
                     ),
                     module.BINField(
-                        hash="22222224",
+                        hash="00000012",
+                        type=module.BINType.LINK,
+                        data="33333333",
+                    ),
+                    module.BINField(
+                        hash="00000013",
+                        type=module.BINType.LINK,
+                        data="44444444",
+                    ),
+                    module.BINField(
+                        hash="00000014",
                         type=module.BINType.LINK,
                         data="22222222",
                     ),
                 ],
             )
-            regular_entry = SimpleNamespace(
-                type="regular-class",
-                data=[
-                    module.BINField(
-                        hash="33333333",
-                        type=module.BINType.LINK,
-                        data="11111111",
-                    )
-                ],
-            )
             parsed = SimpleNamespace(
-                entries=[vfx_entry, regular_entry],
+                entries=[root_vfx, regular_entry],
                 links=[
                     "data/characters/rengar/rengar.bin",
                     "data/characters/rengar/animations/skin0.bin",
@@ -388,34 +394,39 @@ class BumpathRegressionTests(unittest.TestCase):
                 ],
                 patches=[],
             )
+            animation_entry = SimpleNamespace(
+                hash="11111111",
+                type="animation-class",
+                data=[],
+            )
+            old_base_vfx = [
+                SimpleNamespace(hash="aaaa0001", type="vfx-class", data=[]),
+                SimpleNamespace(hash="aaaa0002", type="vfx-class", data=[]),
+            ]
+            old_allskins_vfx = [
+                SimpleNamespace(hash="bbbb0001", type="vfx-class", data=[]),
+                SimpleNamespace(hash="bbbb0002", type="vfx-class", data=[]),
+            ]
+            texture_resource = SimpleNamespace(
+                hash="33333333", type="texture-resource", data=[]
+            )
+            contextual_action = SimpleNamespace(
+                hash="44444444", type="contextual-action", data=[]
+            )
             linked_bins = {
                 "character-root": SimpleNamespace(
-                    entries=[SimpleNamespace(hash="55555555")],
-                    links=[],
-                    patches=[],
+                    entries=[], links=[], patches=[]
                 ),
                 "animation": SimpleNamespace(
-                    # This earlier dependency provides both LINK targets
-                    # otherwise duplicated by old_base_ssw and old_allskins.
-                    entries=[
-                        SimpleNamespace(hash="11111111"),
-                        SimpleNamespace(hash="22222222"),
-                    ],
-                    # These stale child dependencies must not reintroduce
-                    # the same duplicate providers into the exported graph.
-                    links=[
-                        "data/characters/rengar/old_base_ssw.bin",
-                        "data/characters/rengar/old_allskins.bin",
-                    ],
-                    patches=[],
+                    entries=[animation_entry], links=[], patches=[]
                 ),
                 "old-base": SimpleNamespace(
-                    entries=[SimpleNamespace(hash="22222222")],
-                    links=[],
-                    patches=[],
+                    entries=list(old_base_vfx), links=[], patches=[]
                 ),
                 "old-allskins": SimpleNamespace(
-                    entries=[SimpleNamespace(hash="22222222")],
+                    entries=old_allskins_vfx + [
+                        texture_resource, contextual_action
+                    ],
                     links=[],
                     patches=[],
                 ),
@@ -451,11 +462,6 @@ class BumpathRegressionTests(unittest.TestCase):
                     output_bin_objects=output_bins,
                 )
 
-                # The full Bumpath export also prunes the dependency lists
-                # within retained linked BINs before doing this reachability pass.
-                self.engine._prune_bin_dependencies(
-                    linked_bins["animation"], linked_bins
-                )
                 reachable = self.engine._reachable_bin_keys(
                     ["root"],
                     {"root": parsed, **linked_bins},
@@ -470,11 +476,17 @@ class BumpathRegressionTests(unittest.TestCase):
                     "DATA/Rengar_vfx_skin0.bin",
                 ],
             )
-            self.assertEqual(output_bins[split_path].links, [])
-            self.assertEqual(linked_bins["animation"].links, [])
+            self.assertEqual(
+                parsed.entries,
+                [regular_entry, texture_resource, contextual_action],
+            )
+            self.assertEqual(
+                output_bins[split_path].entries,
+                [root_vfx, *old_base_vfx, *old_allskins_vfx],
+            )
+            self.assertEqual(linked_bins["old-base"].entries, [])
+            self.assertEqual(linked_bins["old-allskins"].entries, [])
             self.assertEqual(reachable, {"root", "animation"})
-            self.assertEqual(parsed.entries, [regular_entry])
-            self.assertEqual(output_bins[split_path].entries, [vfx_entry])
 
     def test_split_vfx_does_not_split_in_memory_bin_after_output_was_removed(self):
         with tempfile.TemporaryDirectory() as output:

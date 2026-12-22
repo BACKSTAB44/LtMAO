@@ -13,7 +13,7 @@ from typing import Union
 
 from .parser.binary_reader import read_troybin_binary
 from .parser.hash_resolver import resolve_and_write_ini
-from .converter.read_troybin import read_troybin
+from .converter.read_troybin import read_troybin, _load_modern_values
 from .converter.update_emitters import update_emitters
 from .converter.create_bin import create_bin
 from .converter.write_bin import write_bin
@@ -48,8 +48,14 @@ def convert_troy_text(
 
     name = Path(filename).name
     name = os.path.splitext(name)[0]
+    values_override = _load_modern_values() if upgrade_simple_emitters else None
     data = read_troybin(
-        assets_path, False, troy_text, name + ".txt", update_file_types
+        assets_path,
+        False,
+        troy_text,
+        name + ".txt",
+        update_file_types,
+        values_override=values_override,
     )
     data["emitters"] = update_emitters(
         data["emitters"],

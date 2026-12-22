@@ -406,7 +406,6 @@ def read_troybin(
                     "binPropertyType": assigned_property.get("binPropertyType", ""),
                     "defaultValue": assigned_property.get("defaultValue"),
                     "simpleValue": assigned_property.get("simpleValue"),
-                    "upgradeType": assigned_property.get("upgradeType"),
                     "value": formatted_value,
                     "definitionId": assigned_property.get("definitionId"),
                     "upgradeType": assigned_property.get("upgradeType"),

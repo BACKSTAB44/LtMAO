@@ -55,6 +55,8 @@ def _load_values():
             "binPropertyName": e.get("bpn", ""),
             "binPropertyType": e.get("bpt", ""),
         }
+        if "up" in e:
+            result["upgradeType"] = e["up"]
         if "dv" in e:
             result["defaultValue"] = e["dv"]
         if "sv" in e and e["sv"]:
@@ -326,6 +328,7 @@ def read_troybin(default_assets_path, names_only, original_troybin, output_filen
                     "binPropertyType": assigned_property.get("binPropertyType", ""),
                     "defaultValue": assigned_property.get("defaultValue"),
                     "simpleValue": assigned_property.get("simpleValue"),
+                    "upgradeType": assigned_property.get("upgradeType"),
                     "value": formatted_value,
                     "definitionId": assigned_property.get("definitionId"),
                 })

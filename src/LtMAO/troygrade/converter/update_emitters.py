@@ -37,6 +37,55 @@ def _find_prop_index(props, troybin_name):
             return i
     return -1
 
+def _apply_simple_emitter_upgrade(prop):
+    """Apply Leischii's simple-emitter value upgrades without JS type assumptions."""
+    upgrade_type = prop.get("upgradeType")
+    value = prop.get("value")
+
+    if upgrade_type == "TWO_DOUBLE_TO_ONE":
+        if isinstance(value, (list, tuple)):
+            parts = list(value)
+        elif isinstance(value, str):
+            parts = value.strip().strip('"').split()
+        else:
+            parts = [value]
+
+        def number(part):
+            try:
+                return float(part)
+            except (TypeError, ValueError):
+                return None
+
+        if any(number(part) == 1.0 for part in parts):
+            prop["value"] = 1
+        elif (
+            (isinstance(value, str) and value.strip().strip('"') in ("0", "0.0"))
+            or (isinstance(value, (int, float)) and float(value) == 0.0)
+            or (len(parts) > 1 and all(number(part) == 0.0 for part in parts))
+        ):
+            prop["value"] = 0
+
+    elif upgrade_type in ("FILL_ZERO", "MULTIPLY"):
+        multiply = upgrade_type == "MULTIPLY"
+        values = list(value) if isinstance(value, (list, tuple)) else [value]
+        if len(values) == 1:
+            item = values[0]
+            prop["value"] = [
+                item,
+                item if multiply else 0,
+                item if multiply else 0,
+            ]
+        elif len(values) == 2:
+            first, second = values
+            prop["value"] = [
+                first,
+                second,
+                second if multiply else 0,
+                second if multiply else 0,
+            ]
+
+
+
 
 def _bg_name(prop):
     bg = prop.get("binGroup")
@@ -61,7 +110,7 @@ def _sv_group_name(prop):
     return str(sv3) if sv3 else ""
 
 
-def update_emitters(data):
+def update_emitters(data, *, upgrade_simple_emitters=False):
     if not data:
         return []
 
@@ -81,6 +130,14 @@ def update_emitters(data):
         }
 
         has_linger = False
+        upgrade_simple_emitter = (
+            upgrade_simple_emitters
+            and bool(emitter.get("isSimple"))
+            and not any(
+                item.get("simpleEmitter") and not item.get("upgradeType")
+                for item in emitter.get("properties", [])
+            )
+        )
 
         for prop in emitter.get("properties", []):
             p = copy.deepcopy(prop)
@@ -242,6 +299,29 @@ def update_emitters(data):
             if emitter.get("isSimple"):
                 is_simple_property = bool(p.get("simpleValue"))
                 normal_property = None
+
+                if is_simple_property and upgrade_simple_emitter:
+                    property_to_add_index = _find_prop_index(
+                        properties_to_add, p.get("troybinName", "")
+                    )
+                    new_property = copy.deepcopy(
+                        properties_to_add[property_to_add_index]
+                        if property_to_add_index != -1 else p
+                    )
+
+                    # Match Leischii's upgrade branch, but safely handle numeric
+                    # values such as 0/1 instead of calling .split() on a number.
+                    if new_property.get("upgradeType") != "UNCHANGED":
+                        _apply_simple_emitter_upgrade(new_property)
+                        property_name = new_property.get("troybinName", "")
+                        if property_name not in properties_to_remove:
+                            properties_to_remove.append(property_name)
+
+                        if property_to_add_index != -1:
+                            properties_to_add[property_to_add_index] = new_property
+                        else:
+                            properties_to_add.append(new_property)
+                    continue
                 simple_property = None
 
                 if is_simple_property:
@@ -414,6 +494,9 @@ def update_emitters(data):
                 "binGroupType": "u8", "binPropertyName": "", "binPropertyType": "",
                 "value": 0,
             })
+
+        if upgrade_simple_emitter:
+            updated_emitter["isSimple"] = False
 
         # ── Apply removals and additions ─────────────────────────────────
         for p in emitter.get("properties", []):

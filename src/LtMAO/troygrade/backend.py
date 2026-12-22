@@ -38,8 +38,9 @@ def convert_troy_text(
     assets_path: str = "Assets/Particles",
     file_path: str = "",
     update_file_types: bool = True,
+    upgrade_simple_emitters: bool = True,
 ) -> str:
-    """Convert readable .TROY text to modern BIN (ritobin text)."""
+    """Convert readable .TROY text to BIN using current Troygrade upgrades."""
     if not isinstance(troy_text, str):
         raise TypeError("TROY preview must be text.")
     if not troy_text.strip():
@@ -50,7 +51,10 @@ def convert_troy_text(
     data = read_troybin(
         assets_path, False, troy_text, name + ".txt", update_file_types
     )
-    data["emitters"] = update_emitters(data["emitters"])
+    data["emitters"] = update_emitters(
+        data["emitters"],
+        upgrade_simple_emitters=upgrade_simple_emitters,
+    )
     structure = create_bin(data, file_path)
     return write_bin(structure, file_path)
 
@@ -70,6 +74,7 @@ def convert_legacy(
         assets_path=assets_path,
         file_path=file_path,
         update_file_types=True,
+        upgrade_simple_emitters=False,
     )
 
 

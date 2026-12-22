@@ -1352,7 +1352,7 @@ def build_bumpath(widget: QWidget):
     ignore_checkbox = QCheckBox()
     ignore_checkbox.setText('🚫 Ignore Missing Files')
     ignore_checkbox.setChecked(
-        setting.get('bumpath.ignore_missing', False)
+        setting.get('bumpath.ignore_missing', True)
     )
 
     def ignore_cmd():
@@ -1814,7 +1814,7 @@ def build_bumpath(widget: QWidget):
                 'selected_bins': selected,
                 'default_prefix': bum.default_prefix,
                 'entry_prefix': dict(bum.entry_prefix),
-                'ignore_missing': setting.get('bumpath.ignore_missing', False),
+                'ignore_missing': setting.get('bumpath.ignore_missing', True),
                 'combine_linked': setting.get('bumpath.combine_linked', False),
                 'split_vfx': split_vfx_checkbox.isChecked(),
                 'skip_audio_files': skip_audio_checkbox.isChecked(),

@@ -1875,6 +1875,7 @@ def build_troygrade(widget: QWidget):
     layout.setSpacing(6)
 
     records = {}
+    file_items = {}
     pending = []
     preview_state = {"running": False}
     convert_state = {"running": False}
@@ -1965,28 +1966,24 @@ def build_troygrade(widget: QWidget):
         preview_tabs.setCurrentIndex(1 if data and data.get("bin") else 0)
 
     def set_item_label(path, suffix=""):
-        for i in range(file_list.count()):
-            item = file_list.item(i)
-            if item.data(Qt.ItemDataRole.UserRole) == path:
-                row = file_list.itemWidget(item)
-                label = row.findChild(QLabel, "troygrade_filename") if row else None
-                if label:
-                    label.setText(os.path.basename(path) + suffix)
-                return
+        item = file_items.get(path)
+        if item is None:
+            return
+        row = file_list.itemWidget(item)
+        label = row.findChild(QLabel, "troygrade_filename") if row else None
+        if label:
+            label.setText(os.path.basename(path) + suffix)
 
     def remove_item(path):
-        removed_row = None
-        for i in range(file_list.count()):
-            item = file_list.item(i)
-            if item.data(Qt.ItemDataRole.UserRole) == path:
-                removed_row = i
-                row = file_list.itemWidget(item)
-                if row is not None:
-                    file_list.removeItemWidget(item)
-                    row.deleteLater()
-                removed_item = file_list.takeItem(i)
-                del removed_item
-                break
+        item = file_items.pop(path, None)
+        removed_row = file_list.row(item) if item is not None else None
+        if item is not None:
+            row = file_list.itemWidget(item)
+            if row is not None:
+                file_list.removeItemWidget(item)
+                row.deleteLater()
+            removed_item = file_list.takeItem(removed_row)
+            del removed_item
         records.pop(path, None)
         pending[:] = [p for p in pending if p != path]
         if file_list.count() and file_list.currentRow() < 0:
@@ -2022,6 +2019,7 @@ def build_troygrade(widget: QWidget):
         item.setSizeHint(row.sizeHint())
         file_list.addItem(item)
         file_list.setItemWidget(item, row)
+        file_items[path] = item
 
     def start_preview_batch():
         if preview_state["running"] or not pending:
@@ -2123,6 +2121,7 @@ def build_troygrade(widget: QWidget):
 
     def clear_list():
         records.clear()
+        file_items.clear()
         pending.clear()
         file_list.clear()
         troy_edit.clear()

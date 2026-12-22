@@ -1989,15 +1989,12 @@ def build_troygrade(widget: QWidget):
                 break
         records.pop(path, None)
         pending[:] = [p for p in pending if p != path]
-        if file_list.count():
-            current_row = file_list.currentRow()
-            target_row = removed_row if removed_row is not None else current_row
-            if target_row >= file_list.count():
-                target_row = file_list.count() - 1
-            if target_row >= 0:
-                file_list.setCurrentRow(
-                    target_row, QItemSelectionModel.SelectionFlag.NoUpdate
-                )
+        if file_list.count() and file_list.currentRow() < 0:
+            target_row = removed_row if removed_row is not None else 0
+            target_row = min(max(target_row, 0), file_list.count() - 1)
+            file_list.setCurrentRow(
+                target_row, QItemSelectionModel.SelectionFlag.NoUpdate
+            )
         refresh_preview()
         if not records:
             status.setText("The Troybin list is empty.")

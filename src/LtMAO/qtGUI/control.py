@@ -20,6 +20,10 @@ from PySide6.QtWidgets import (
     QSlider, 
     QTreeWidget,
     QTreeWidgetItem,
+    QListWidget,
+    QListWidgetItem,
+    QSplitter,
+    QAbstractItemView,
     QMessageBox,
     QSizePolicy,
 )
@@ -56,6 +60,15 @@ class _BumpathScanBridge(QObject):
     def _dispatch(self, generation, tree, error):
         if self.callback is not None:
             self.callback(generation, tree, error)
+
+
+class _TroygradeBridge(QObject):
+    preview_ready = Signal(str, object, str)
+    preview_failed = Signal(str, str)
+    preview_done = Signal()
+    convert_ready = Signal(str, str, str)
+    convert_failed = Signal(str, str)
+    convert_done = Signal(int, int, str)
 
 
 class Control: 
@@ -200,7 +213,7 @@ all = [
     Control('🛠️\nsborf', 7, lambda widget: build_sborf(widget)),
     Control('🍋\nlemon3d', 8, lambda widget: build_lemon3d(widget)),
     Control('🛣️\ntexsmart', 9, lambda widget: build_texsmart(widget)),
-    Control('🧱\nsco2scb', 12, lambda widget: build_sco2scb(widget)),
+    Control('🧭\ntroygrade', 12, lambda widget: build_troygrade(widget)),
     Control('🔊\nbnk_tool', 10, lambda widget: build_bnk_tool(widget)),
     Control('📼\nwiwawe', 11, lambda widget: build_wiwawe(widget)),
     Control('🪟\nwinLT', 13, lambda widget: build_winLT(widget)),
@@ -1850,6 +1863,423 @@ Note: lemon3d is bundled with LtMAO-nxt. Keep the full application folder intact
             elif os.path.isdir(path):
                 anm_line.setText(path)
     helper.link_dnd_cmd(tab1, dnd_tab1_cmd)
+
+def build_troygrade(widget: QWidget):
+    """Native Troygrade .TROY preview and BIN converter page."""
+    from pathlib import Path
+    import os
+    from .. import troygrade
+
+    layout = QVBoxLayout()
+    layout.setContentsMargins(8, 8, 8, 8)
+    layout.setSpacing(6)
+
+    records = {}
+    pending = []
+    preview_state = {"running": False}
+    convert_state = {"running": False}
+
+    # Source selection and legacy toggle.
+    top = QHBoxLayout()
+    file_button = QToolButton()
+    file_button.setText("📄 Select .TROYBIN")
+    top.addWidget(file_button)
+    folder_button = QToolButton()
+    folder_button.setText("📁 Select Folder")
+    top.addWidget(folder_button)
+    clear_button = QToolButton()
+    clear_button.setText("✕ Clear List")
+    top.addWidget(clear_button)
+    top.addStretch()
+    legacy_check = QCheckBox("Legacy Convert (RitoShark)")
+    legacy_check.setToolTip(
+        "Use the RitoShark troybin2bin route directly from the original binary."
+    )
+    top.addWidget(legacy_check)
+    layout.addLayout(top)
+
+    # Extraction destination.
+    dest_row = QHBoxLayout()
+    dest_row.addWidget(QLabel("Output folder:"))
+    dest_edit = QLineEdit()
+    dest_edit.setReadOnly(True)
+    dest_edit.setPlaceholderText("Used only by Convert + Extract")
+    dest_edit.setText(setting.get("qtGUI.default_folder", ""))
+    dest_row.addWidget(dest_edit, 1)
+    dest_button = QToolButton()
+    dest_button.setText("Browse…")
+    dest_row.addWidget(dest_button)
+    layout.addLayout(dest_row)
+
+    # Troybin list on the left, previews on the right.
+    splitter = QSplitter(Qt.Orientation.Horizontal)
+    splitter.setChildrenCollapsible(False)
+    file_list = QListWidget()
+    file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+    file_list.setAlternatingRowColors(True)
+    file_list.setMinimumWidth(220)
+    splitter.addWidget(file_list)
+
+    preview_tabs = QTabWidget()
+    troy_edit = QPlainTextEdit()
+    troy_edit.setReadOnly(True)
+    troy_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+    troy_edit.setPlaceholderText("Select a .TROYBIN to inspect its decoded .TROY data.")
+    bin_edit = QPlainTextEdit()
+    bin_edit.setReadOnly(True)
+    bin_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+    bin_edit.setPlaceholderText("Click Convert to generate the BIN text preview.")
+    preview_tabs.addTab(troy_edit, ".TROY Preview")
+    preview_tabs.addTab(bin_edit, ".BIN Preview")
+    splitter.addWidget(preview_tabs)
+    splitter.setStretchFactor(0, 1)
+    splitter.setStretchFactor(1, 3)
+    layout.addWidget(splitter, 1)
+
+    # Conversion actions.
+    actions = QHBoxLayout()
+    actions.addStretch()
+    convert_button = QToolButton()
+    convert_button.setText("Convert")
+    actions.addWidget(convert_button)
+    extract_button = QToolButton()
+    extract_button.setText("Convert + Extract")
+    actions.addWidget(extract_button)
+    layout.addLayout(actions)
+
+    status = QLabel("Select .TROYBIN files or a folder, or drag files into this page.")
+    status.setWordWrap(True)
+    layout.addWidget(status)
+
+    bridge = _TroygradeBridge(widget)
+
+    def current_path():
+        item = file_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def refresh_preview():
+        path = current_path()
+        data = records.get(path) if path else None
+        troy_edit.setPlainText((data or {}).get("troy") or (data or {}).get("error") or "")
+        bin_edit.setPlainText((data or {}).get("bin") or (data or {}).get("convert_error") or "")
+        preview_tabs.setCurrentIndex(1 if data and data.get("bin") else 0)
+
+    def set_item_label(path, suffix=""):
+        for i in range(file_list.count()):
+            item = file_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == path:
+                row = file_list.itemWidget(item)
+                label = row.findChild(QLabel, "troygrade_filename") if row else None
+                if label:
+                    label.setText(os.path.basename(path) + suffix)
+                return
+
+    def remove_item(path):
+        for i in range(file_list.count()):
+            item = file_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == path:
+                del file_list.takeItem(i)
+                break
+        records.pop(path, None)
+        pending[:] = [p for p in pending if p != path]
+        if not records:
+            refresh_preview()
+            status.setText("The Troybin list is empty.")
+
+    def add_item(path):
+        item = QListWidgetItem()
+        item.setData(Qt.ItemDataRole.UserRole, path)
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(5, 2, 3, 2)
+        row_layout.setSpacing(4)
+        label = QLabel(os.path.basename(path))
+        label.setObjectName("troygrade_filename")
+        label.setToolTip(path)
+        row_layout.addWidget(label, 1)
+        remove = QToolButton()
+        remove.setText("×")
+        remove.setAutoRaise(True)
+        remove.setFixedSize(23, 23)
+        remove.setToolTip("Remove this Troybin")
+        remove.clicked.connect(lambda checked=False, p=path: remove_item(p))
+        row_layout.addWidget(remove)
+        item.setSizeHint(row.sizeHint())
+        file_list.addItem(item)
+        file_list.setItemWidget(item, row)
+
+    def start_preview_batch():
+        if preview_state["running"] or not pending:
+            return
+        batch = list(pending)
+        pending.clear()
+        preview_state["running"] = True
+
+        def worker():
+            for path in batch:
+                try:
+                    raw = Path(path).read_bytes()
+                    preview = troygrade.decode_troybin(raw)
+                    bridge.preview_ready.emit(path, raw, preview)
+                except Exception as error:
+                    bridge.preview_failed.emit(path, str(error))
+
+        started = helper.SafeThread.start(
+            "troygrade-preview", worker,
+            on_finished=lambda: bridge.preview_done.emit()
+        )
+        if not started:
+            preview_state["running"] = False
+            pending[:0] = batch
+            QTimer.singleShot(250, start_preview_batch)
+
+    def add_paths(paths):
+        found = []
+        for raw_path in paths:
+            path = os.path.abspath(raw_path)
+            if os.path.isdir(path):
+                for root, dirs, names in os.walk(path):
+                    dirs.sort()
+                    found.extend(
+                        os.path.join(root, name)
+                        for name in sorted(names)
+                        if name.lower().endswith(".troybin")
+                    )
+            elif path.lower().endswith(".troybin") and os.path.isfile(path):
+                found.append(path)
+
+        added = []
+        for path in sorted(set(found), key=str.casefold):
+            path = os.path.abspath(path)
+            if path in records:
+                continue
+            records[path] = {
+                "raw": None, "troy": None, "bin": None,
+                "error": None, "convert_error": None,
+            }
+            add_item(path)
+            pending.append(path)
+            added.append(path)
+
+        if added:
+            if file_list.currentItem() is None:
+                file_list.setCurrentRow(file_list.count() - len(added))
+            status.setText(f"Loading {len(added)} Troybin preview(s)…")
+            start_preview_batch()
+        elif not found:
+            status.setText("No .troybin files found.")
+
+    def choose_files():
+        paths, _ = QFileDialog.getOpenFileNames(
+            widget, "Select Troybin files",
+            setting.get("qtGUI.default_folder", ""),
+            "Troybin Files (*.troybin)"
+        )
+        if paths:
+            setting.set("qtGUI.default_folder", os.path.dirname(paths[0]))
+            setting.save()
+            add_paths(paths)
+
+    def choose_folder():
+        path = QFileDialog.getExistingDirectory(
+            widget, "Select Troybin folder",
+            setting.get("qtGUI.default_folder", "")
+        )
+        if path:
+            setting.set("qtGUI.default_folder", path)
+            setting.save()
+            add_paths([path])
+
+    def choose_destination():
+        path = QFileDialog.getExistingDirectory(
+            widget, "Select BIN output folder",
+            dest_edit.text() or setting.get("qtGUI.default_folder", "")
+        )
+        if path:
+            dest_edit.setText(path)
+            setting.set("qtGUI.default_folder", path)
+            setting.save()
+
+    def clear_list():
+        records.clear()
+        pending.clear()
+        file_list.clear()
+        troy_edit.clear()
+        bin_edit.clear()
+        status.setText("Troybin list cleared.")
+
+    def on_preview_ready(path, raw, preview):
+        record = records.get(path)
+        if record is None:
+            return
+        record["raw"] = raw
+        record["troy"] = preview
+        record["error"] = None
+        set_item_label(path)
+        if current_path() == path:
+            refresh_preview()
+
+    def on_preview_failed(path, error):
+        record = records.get(path)
+        if record is None:
+            return
+        record["error"] = error
+        set_item_label(path, "  [read error]")
+        if current_path() == path:
+            refresh_preview()
+        print(f"troygrade: Error decoding {path}: {error}")
+
+    def on_preview_done():
+        preview_state["running"] = False
+        if pending:
+            start_preview_batch()
+        else:
+            loaded = sum(1 for r in records.values() if r.get("troy") is not None)
+            status.setText(f"Loaded {loaded} of {len(records)} Troybin(s).")
+
+    def start_conversion(extract):
+        if convert_state["running"]:
+            return
+        paths = [
+            item.data(Qt.ItemDataRole.UserRole)
+            for item in file_list.selectedItems()
+        ]
+        if not paths and current_path():
+            paths = [current_path()]
+        paths = [p for p in paths if p in records]
+        if not paths:
+            status.setText("Select at least one Troybin first.")
+            return
+
+        output_dir = ""
+        if extract:
+            output_dir = dest_edit.text().strip()
+            if not output_dir:
+                output_dir = QFileDialog.getExistingDirectory(
+                    widget, "Select BIN output folder",
+                    setting.get("qtGUI.default_folder", "")
+                )
+                if not output_dir:
+                    return
+                dest_edit.setText(output_dir)
+                setting.set("qtGUI.default_folder", output_dir)
+                setting.save()
+
+        legacy = legacy_check.isChecked()
+        jobs = [
+            (p, records[p].get("raw"), records[p].get("troy"))
+            for p in paths
+        ]
+        convert_state["running"] = True
+        convert_button.setEnabled(False)
+        extract_button.setEnabled(False)
+        status.setText(
+            f"Converting {len(jobs)} file(s) with "
+            f"{'RitoShark legacy' if legacy else 'Troygrade'}…"
+        )
+
+        def worker():
+            succeeded = 0
+            failed = 0
+            for path, raw, preview in jobs:
+                try:
+                    if raw is None:
+                        raw = Path(path).read_bytes()
+                    if legacy:
+                        output = troygrade.convert_legacy(raw, os.path.basename(path))
+                    else:
+                        if preview is None:
+                            preview = troygrade.decode_troybin(raw)
+                        output = troygrade.convert_troy_text(
+                            preview, os.path.basename(path)
+                        )
+
+                    written_path = ""
+                    if extract:
+                        target_dir = output_dir
+                        target = troygrade.output_path_for(path, target_dir, "bin")
+                        if os.path.exists(target):
+                            target_dir = os.path.join(
+                                output_dir, Path(path).parent.name or "Troybins"
+                            )
+                            target = troygrade.output_path_for(path, target_dir, "bin")
+                        Path(target).parent.mkdir(parents=True, exist_ok=True)
+                        Path(target).write_text(output, encoding="utf-8", newline="")
+                        written_path = target
+
+                    bridge.convert_ready.emit(path, output, written_path)
+                    succeeded += 1
+                except Exception as error:
+                    bridge.convert_failed.emit(path, str(error))
+                    print(f"troygrade: Error converting {path}: {error}")
+                    failed += 1
+
+            bridge.convert_done.emit(
+                succeeded, failed,
+                "RitoShark legacy" if legacy else "Troygrade"
+            )
+
+        started = helper.SafeThread.start("troygrade-convert", worker)
+        if not started:
+            convert_state["running"] = False
+            convert_button.setEnabled(True)
+            extract_button.setEnabled(True)
+            status.setText("Another Troygrade conversion is already running.")
+
+    def on_convert_ready(path, output, written_path):
+        record = records.get(path)
+        if record is None:
+            return
+        record["bin"] = output
+        record["convert_error"] = None
+        record["output_path"] = written_path or None
+        set_item_label(path, "  [BIN ready]")
+        if current_path() == path:
+            refresh_preview()
+            preview_tabs.setCurrentIndex(1)
+        if written_path:
+            print(f"troygrade: Extracted {written_path}")
+
+    def on_convert_failed(path, error):
+        record = records.get(path)
+        if record is None:
+            return
+        record["convert_error"] = error
+        set_item_label(path, "  [BIN error]")
+        if current_path() == path:
+            refresh_preview()
+        status.setText(f"Conversion failed: {os.path.basename(path)} — {error}")
+
+    def on_convert_done(success, failed, converter_name):
+        convert_state["running"] = False
+        convert_button.setEnabled(True)
+        extract_button.setEnabled(True)
+        status.setText(f"{converter_name}: {success} converted, {failed} failed.")
+
+    bridge.preview_ready.connect(on_preview_ready, Qt.ConnectionType.QueuedConnection)
+    bridge.preview_failed.connect(on_preview_failed, Qt.ConnectionType.QueuedConnection)
+    bridge.preview_done.connect(on_preview_done, Qt.ConnectionType.QueuedConnection)
+    bridge.convert_ready.connect(on_convert_ready, Qt.ConnectionType.QueuedConnection)
+    bridge.convert_failed.connect(on_convert_failed, Qt.ConnectionType.QueuedConnection)
+    bridge.convert_done.connect(on_convert_done, Qt.ConnectionType.QueuedConnection)
+
+    file_button.clicked.connect(choose_files)
+    folder_button.clicked.connect(choose_folder)
+    clear_button.clicked.connect(clear_list)
+    dest_button.clicked.connect(choose_destination)
+    convert_button.clicked.connect(lambda: start_conversion(False))
+    extract_button.clicked.connect(lambda: start_conversion(True))
+    file_list.currentItemChanged.connect(lambda current, previous: refresh_preview())
+
+    helper.link_dnd_cmd(
+        widget,
+        lambda paths: add_paths([
+            p for p in paths
+            if os.path.isdir(p) or p.lower().endswith(".troybin")
+        ])
+    )
+    widget.setLayout(layout)
+
 
 def build_sco2scb(widget: QWidget):
     from .. import sco2scb

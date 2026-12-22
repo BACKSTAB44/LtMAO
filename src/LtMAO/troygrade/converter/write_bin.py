@@ -238,10 +238,10 @@ def _write_property(prop, sp):
     elif structure == "ParentObjectProperty":
         property_type = prop.get("propertyType", "")
         if property_type:
-            result.append(f"{_sp(sp)}{property_type} {{\\r\\n")
+            result.append(f"{_sp(sp)}{property_type} {{\r\n")
             for member in members:
                 result.extend(_write_property(member, sp + 1))
-            result.append(f"{_sp(sp)}}}\\r\\n")
+            result.append(f"{_sp(sp)}}}\r\n")
 
     elif structure == "SimpleProperty":
         cv = _get_value(members[0])
@@ -364,9 +364,9 @@ def _write_spawn_shape(prop, spacing):
     ):
         value = _get_value(members[0]["members"][0])
         return [
-            f"{_sp(spacing)}SpawnShape: pointer = 0xee39916f {{\\r\\n",
-            f"{_sp(spacing + 1)}emitOffset: vec3 = {value}\\r\\n",
-            f"{_sp(spacing)}}}\\r\\n",
+            f"{_sp(spacing)}SpawnShape: pointer = 0xee39916f {{\r\n",
+            f"{_sp(spacing + 1)}emitOffset: vec3 = {value}\r\n",
+            f"{_sp(spacing)}}}\r\n",
         ]
 
     emit_offset = next((m for m in members if m.get("name") == "emitOffset"), None)
@@ -418,23 +418,23 @@ def _write_spawn_shape(prop, spacing):
 
         if is_cylinder:
             lines = [
-                f"{_sp(spacing)}SpawnShape: pointer = VfxShapeCylinder {{\\r\\n",
-                f"{_sp(spacing + 1)}flags: u8 = 1\\r\\n",
+                f"{_sp(spacing)}SpawnShape: pointer = VfxShapeCylinder {{\r\n",
+                f"{_sp(spacing + 1)}flags: u8 = 1\r\n",
             ]
             if len(value) >= 1:
-                lines.append(f"{_sp(spacing + 1)}radius: f32 = {_fmt_num(value[0])}\\r\\n")
+                lines.append(f"{_sp(spacing + 1)}radius: f32 = {_fmt_num(value[0])}\r\n")
             if len(value) >= 2 and not _is_value(value[1], 0):
-                lines.append(f"{_sp(spacing + 1)}height: f32 = {_fmt_num(value[1])}\\r\\n")
-            lines.append(f"{_sp(spacing)}}}\\r\\n")
+                lines.append(f"{_sp(spacing + 1)}height: f32 = {_fmt_num(value[1])}\r\n")
+            lines.append(f"{_sp(spacing)}}}\r\n")
             return lines
 
         lines = [
-            f"{_sp(spacing)}SpawnShape: pointer = VfxShapeBox {{\\r\\n",
-            f"{_sp(spacing + 1)}flags: u8 = 1\\r\\n",
+            f"{_sp(spacing)}SpawnShape: pointer = VfxShapeBox {{\r\n",
+            f"{_sp(spacing + 1)}flags: u8 = 1\r\n",
         ]
         if offset_value is not None:
-            lines.append(f"{_sp(spacing + 1)}Size: vec3 = {_get_value(offset_value)}\\r\\n")
-        lines.append(f"{_sp(spacing)}}}\\r\\n")
+            lines.append(f"{_sp(spacing + 1)}Size: vec3 = {_get_value(offset_value)}\r\n")
+        lines.append(f"{_sp(spacing)}}}\r\n")
         return lines
 
     legacy_lines = []
@@ -443,9 +443,9 @@ def _write_spawn_shape(prop, spacing):
     if not legacy_lines:
         return []
     return [
-        f"{_sp(spacing)}SpawnShape: pointer = VfxShapeLegacy {{\\r\\n",
+        f"{_sp(spacing)}SpawnShape: pointer = VfxShapeLegacy {{\r\n",
         *legacy_lines,
-        f"{_sp(spacing)}}}\\r\\n",
+        f"{_sp(spacing)}}}\r\n",
     ]
 
 
@@ -495,7 +495,7 @@ def write_bin(bin_data, default_file_path):
                         props_written.append(f"{_sp(spacing+3)}primitive: pointer = VfxPrimitiveRay {{}}\r\n")
                     elif name == "primitiveAttachedMeshEmpty" and not prop.get("members"):
                         props_written.append(
-                            f"{_sp(spacing+3)}primitive: pointer = VfxPrimitiveAttachedMesh {{}}\\r\\n"
+                            f"{_sp(spacing+3)}primitive: pointer = VfxPrimitiveAttachedMesh {{}}\r\n"
                         )
                     elif name in vfx_map:
                         vfx_cls, sub_key, sub_cls = vfx_map[name]

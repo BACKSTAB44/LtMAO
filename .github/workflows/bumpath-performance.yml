@@ -15,6 +15,7 @@ on:
       - ".github/workflows/bumpath-performance.yml"
   workflow_dispatch:
 
+# The worker also pre-indexes every source BIN and warms hash tables on import.
 jobs:
   regression:
     runs-on: ubuntu-latest

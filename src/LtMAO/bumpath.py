@@ -487,6 +487,7 @@ class Bum:
             # Rebuild only metadata; the next scan will parse the new graph once.
             self._scan_cache.clear()
             self.scanned_tree = {}
+            self._source_resolution_cache = None
 
     def _source_lookup(self, path):
         """Resolve a reference once to both its source key and display key."""
@@ -664,10 +665,11 @@ class Bum:
 
             self._resolved_path_cache = {}
             self._source_resolution_cache = {}
-            needs_hashes = self._scan_requires_hashes(selected)
-            if needs_hashes:
-                hash_helper.Storage.read_all_hashes()
+            needs_hashes = False
             try:
+                needs_hashes = self._scan_requires_hashes(selected)
+                if needs_hashes:
+                    hash_helper.Storage.read_all_hashes()
                 queue = deque(selected)
                 visited = set()
                 all_bins = self.scanned_tree["All_BINs"]

@@ -156,7 +156,7 @@ def read_bools(stream: BinaryStream):
 
 
 def read_numbers(stream: BinaryStream, fmt, count, mul):
-    _, size = FMT_MAP[fmt]
+    _, item_size = FMT_MAP[fmt]
     num = stream.read_u16()
     if num:
         keys = struct.unpack_from(f"<{num}I", stream.data, stream.pos)
@@ -170,7 +170,7 @@ def read_numbers(stream: BinaryStream, fmt, count, mul):
     # Values are stored as fixed-width records after the key array. Decode
     # each record in C rather than making one Python struct call per scalar.
     record = struct.Struct("<" + fmt[1:] * count)
-    end = stream.pos + record.size * num
+    end = stream.pos + item_size * count * num
     value_rows = record.iter_unpack(memoryview(stream.data)[stream.pos:end])
     stream.pos = end
 

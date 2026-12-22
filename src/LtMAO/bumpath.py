@@ -1153,10 +1153,10 @@ class Bum:
         # stale, unavailable paths without discarding dependencies needed by
         # unresolved references.
         remaining_entry_hashes = {
-            str(entry.hash).lower() for entry in remaining
+            str(getattr(entry, "hash", "")).lower() for entry in remaining
         }
         vfx_entry_hashes = {
-            str(entry.hash).lower() for entry in vfx_entries
+            str(getattr(entry, "hash", "")).lower() for entry in vfx_entries
         }
         unresolved_remaining = (
             remaining_link_hashes

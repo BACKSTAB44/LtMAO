@@ -1130,11 +1130,24 @@ class Bum:
         unresolved_links = []
         available_entry_hashes = set()
         for link in bin_file.links or ():
-            if is_character_bin(link):
-                kept_links.append(link)
-                continue
             linked_key = self._source_key(link)
             linked_bin = linked_bin_files.get(linked_key)
+            if is_character_bin(link):
+                kept_links.append(link)
+                # Character-root BINs are intentionally excluded from the
+                # export graph, but they can still satisfy LINK values. When
+                # their source is available, include their entry hashes in the
+                # dependency check and add the link to the VFX BIN only if the
+                # moved entries actually reference one of those entries.
+                if linked_bin is not None:
+                    entry_hashes = {
+                        str(entry.hash).lower()
+                        for entry in (linked_bin.entries or ())
+                    }
+                    available_entry_hashes.update(entry_hashes)
+                    if entry_hashes.intersection(vfx_link_hashes):
+                        vfx_links.append(link)
+                continue
             if linked_bin is None:
                 unresolved_links.append(link)
                 continue
@@ -1262,6 +1275,31 @@ class Bum:
                 pre_split_vfx = bool(split_vfx and not combine_linked)
                 split_bin_objects = {}
                 split_bins_by_seed = {}
+                split_linked_bin_files = dict(bins)
+                if pre_split_vfx:
+                    # Character-root BINs remain outside the selected/exported
+                    # dependency graph, but their entry hashes can satisfy LINK
+                    # references shared by skin BINs.
+                    for source_bin in bins.values():
+                        for link in source_bin.links or ():
+                            if not is_character_bin(link):
+                                continue
+                            linked_key = self._source_key(link)
+                            if (
+                                linked_key is None
+                                or linked_key in split_linked_bin_files
+                            ):
+                                continue
+                            linked_source = self.source_files.get(linked_key)
+                            if linked_source is None:
+                                continue
+                            try:
+                                split_linked_bin_files[linked_key] = _read_bin(
+                                    linked_source[0]
+                                )
+                            except Exception:
+                                # Keep unknown link targets conservative below.
+                                pass
                 if pre_split_vfx:
                     for seed in selected:
                         source = self.source_files.get(seed)
@@ -1274,7 +1312,7 @@ class Bum:
                             main_path,
                             output_dir,
                             bin_file=bins.get(seed),
-                            linked_bin_files=bins,
+                            linked_bin_files=split_linked_bin_files,
                             write=False,
                             output_bin_objects=split_bin_objects,
                         )

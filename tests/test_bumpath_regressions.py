@@ -401,7 +401,12 @@ class BumpathRegressionTests(unittest.TestCase):
                         SimpleNamespace(hash="11111111"),
                         SimpleNamespace(hash="22222222"),
                     ],
-                    links=[],
+                    # These stale child dependencies must not reintroduce
+                    # the same duplicate providers into the exported graph.
+                    links=[
+                        "data/characters/rengar/old_base_ssw.bin",
+                        "data/characters/rengar/old_allskins.bin",
+                    ],
                     patches=[],
                 ),
                 "old-base": SimpleNamespace(
@@ -466,6 +471,7 @@ class BumpathRegressionTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(output_bins[split_path].links, [])
+            self.assertEqual(linked_bins["animation"].links, [])
             self.assertEqual(reachable, {"root", "animation"})
             self.assertEqual(parsed.entries, [regular_entry])
             self.assertEqual(output_bins[split_path].entries, [vfx_entry])

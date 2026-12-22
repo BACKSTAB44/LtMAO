@@ -201,12 +201,18 @@ def create_bin(troybin, default_file_path):
                             "members": parent_parts,
                             "order": parent.get("order", 0),
                         }
+                        if parent.get("structure"):
+                            final_property["structure"] = parent["structure"]
+                            final_property["propertyType"] = parent.get("propertyType", "")
                     else:
                         final_property = {
                             "name": parent.get("name", ""),
                             "members": property_parts,
                             "order": parent.get("order", 0),
                         }
+                        if parent.get("structure"):
+                            final_property["structure"] = parent["structure"]
+                            final_property["propertyType"] = parent.get("propertyType", "")
 
                 bin_emitters.append(final_property)
             else:
@@ -238,6 +244,12 @@ def create_bin(troybin, default_file_path):
             "troybinName": "", "troybinType": "STRING_PATH",
             "binGroup": {"name": "particlePath", "members": [], "structure": "SimpleProperty", "order": 303},
             "binGroupType": "string", "binPropertyName": "", "binPropertyType": "",
+            "value": f'"{default_file_path + "/" if default_file_path else ""}{bin_name}"',
+        }]},
+        {"name": "objectPath", "members": [{
+            "troybinName": "", "troybinType": "STRING_PATH",
+            "binGroup": {"name": "objectPath", "members": [], "structure": "SimpleProperty", "order": 308},
+            "binGroupType": "hash", "binPropertyName": "", "binPropertyType": "",
             "value": f'"{default_file_path + "/" if default_file_path else ""}{bin_name}"',
         }]},
     ]

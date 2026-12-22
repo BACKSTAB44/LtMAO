@@ -67,6 +67,8 @@ class BumpathRegressionTests(unittest.TestCase):
             "Assets/Characters/Rengar/Skins/Base/Particles/"
             "Rengar_Base_Z_WeaponTrail"
         )
+        # This is the engine state after the user presses Apply Prefix.
+        self.engine.default_prefix = "rengar"
         prefix_map = self.engine._build_asset_prefix_map({
             (path, "bum"),
             (path, "rengar"),

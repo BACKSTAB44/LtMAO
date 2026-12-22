@@ -1018,6 +1018,55 @@ class Bum:
         stem = os.path.splitext(os.path.basename(rel_path))[0].lower()
         return re.fullmatch(r"skin[0-9]+", stem) is not None
 
+    def _prune_bin_dependencies(self, bin_file, linked_bin_files):
+        """Drop unreferenced and later duplicate providers from one BIN's links.
+
+        LINK values are resolved against loaded BIN entries in load order. Once
+        an earlier dependency provides an entry hash, later BINs containing the
+        same entry are redundant and should not remain in the dependency list.
+        """
+        needed_hashes = _collect_bin_link_hashes(
+            bin_file, include_patches=True
+        )
+        needed_hashes.difference_update(
+            str(getattr(entry, "hash", "")).lower()
+            for entry in (bin_file.entries or ())
+        )
+        kept_links = []
+        unresolved_links = []
+        for link in bin_file.links or ():
+            if is_character_bin(link):
+                kept_links.append(link)
+                linked_key = self._source_key(link)
+                linked_bin = linked_bin_files.get(linked_key)
+                if linked_bin is not None:
+                    needed_hashes.difference_update(
+                        str(getattr(entry, "hash", "")).lower()
+                        for entry in (linked_bin.entries or ())
+                    )
+                continue
+
+            linked_key = self._source_key(link)
+            linked_bin = linked_bin_files.get(linked_key)
+            if linked_bin is None:
+                unresolved_links.append(link)
+                continue
+
+            provided_hashes = {
+                str(getattr(entry, "hash", "")).lower()
+                for entry in (linked_bin.entries or ())
+            }
+            if needed_hashes.intersection(provided_hashes):
+                kept_links.append(link)
+                needed_hashes.difference_update(provided_hashes)
+
+        # A missing/unreadable link might provide a target we cannot inspect.
+        # Preserve unknown links only while unresolved LINK values remain.
+        if needed_hashes:
+            kept_links.extend(unresolved_links)
+        bin_file.links = kept_links
+        return kept_links
+
     def _reachable_bin_keys(self, selected, bins, split_bins_by_seed=None):
         """Return source BINs reachable from selected roots after link edits."""
         split_bins_by_seed = split_bins_by_seed or {}
@@ -1125,65 +1174,66 @@ class Bum:
             bin_file, entries=remaining, include_patches=True
         )
         vfx_link_hashes = _collect_bin_link_hashes(entries=vfx_entries)
+        # LINK targets resolve against the first matching object in the
+        # ordered dependency graph. Consume each hash when its first provider
+        # is encountered so duplicate later BINs are not kept as junk.
+        remaining_needed = set(remaining_link_hashes)
+        vfx_needed = set(vfx_link_hashes)
+        remaining_needed.difference_update(
+            str(getattr(entry, "hash", "")).lower() for entry in remaining
+        )
+        vfx_needed.difference_update(
+            str(getattr(entry, "hash", "")).lower() for entry in vfx_entries
+        )
         kept_links = []
         vfx_links = []
         unresolved_links = []
-        available_entry_hashes = set()
         for link in bin_file.links or ():
             linked_key = self._source_key(link)
             linked_bin = linked_bin_files.get(linked_key)
             if is_character_bin(link):
+                # Character roots remain attached to the original skin BIN.
                 kept_links.append(link)
-                # Character-root BINs are intentionally excluded from the
-                # export graph, but they can still satisfy LINK values. When
-                # their source is available, include their entry hashes in the
-                # dependency check and add the link to the VFX BIN only if the
-                # moved entries actually reference one of those entries.
                 if linked_bin is not None:
-                    entry_hashes = {
-                        str(entry.hash).lower()
+                    provided = {
+                        str(getattr(entry, "hash", "")).lower()
                         for entry in (linked_bin.entries or ())
                     }
-                    available_entry_hashes.update(entry_hashes)
-                    if entry_hashes.intersection(vfx_link_hashes):
-                        vfx_links.append(link)
+                    remaining_needed.difference_update(provided)
+                    vfx_needed.difference_update(provided)
                 continue
+
             if linked_bin is None:
                 unresolved_links.append(link)
                 continue
-            entry_hashes = {
-                str(entry.hash).lower()
+
+            provided = {
+                str(getattr(entry, "hash", "")).lower()
                 for entry in (linked_bin.entries or ())
             }
-            available_entry_hashes.update(entry_hashes)
-            if entry_hashes.intersection(remaining_link_hashes):
+            used_by_remaining = bool(remaining_needed.intersection(provided))
+            used_by_vfx = bool(vfx_needed.intersection(provided))
+            if used_by_remaining:
                 kept_links.append(link)
-            if entry_hashes.intersection(vfx_link_hashes):
+            elif used_by_vfx:
+                # VFX-only dependencies move to the newly split BIN. A
+                # dependency retained by the original skin BIN is already
+                # loaded before its VFX child and must not be duplicated.
                 vfx_links.append(link)
 
-        # Unknown links are kept only when a surviving LINK target cannot be
-        # found in the skin BIN itself or any available linked BIN. This removes
-        # stale, unavailable paths without discarding dependencies needed by
-        # unresolved references.
-        remaining_entry_hashes = {
-            str(getattr(entry, "hash", "")).lower() for entry in remaining
-        }
-        vfx_entry_hashes = {
-            str(getattr(entry, "hash", "")).lower() for entry in vfx_entries
-        }
-        unresolved_remaining = (
-            remaining_link_hashes
-            - available_entry_hashes
-            - remaining_entry_hashes
-        )
-        unresolved_vfx = (
-            vfx_link_hashes
-            - available_entry_hashes
-            - vfx_entry_hashes
-        )
-        if unresolved_remaining:
+            remaining_needed.difference_update(provided)
+            vfx_needed.difference_update(provided)
+
+        # Keep uninspectable links conservatively if a surviving LINK could
+        # still refer to an object hidden in one of those files.
+        if remaining_needed:
             kept_links.extend(unresolved_links)
-        if unresolved_vfx:
+        if vfx_needed and not unresolved_links:
+            # Every known linked file was inspected but none provided the
+            # remaining VFX target. Keep the unknown dependency on the VFX BIN
+            # only when there actually is an unresolved path to try.
+            pass
+        elif vfx_needed:
             vfx_links.extend(unresolved_links)
 
         new_bin = pyRitoFile.bin.BIN(
@@ -1320,6 +1370,12 @@ class Bum:
                             split_bins_by_seed[seed] = split_bin_objects[split_path]
 
                     if split_bins_by_seed:
+                        for linked_key, linked_bin in bins.items():
+                            if linked_key in split_bins_by_seed:
+                                continue
+                            self._prune_bin_dependencies(
+                                linked_bin, split_linked_bin_files
+                            )
                         reachable = self._reachable_bin_keys(
                             selected, bins, split_bins_by_seed
                         )

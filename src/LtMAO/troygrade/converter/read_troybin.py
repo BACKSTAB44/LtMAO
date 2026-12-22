@@ -276,7 +276,7 @@ def read_troybin(
                                     emitter_order_value = int(property_name.replace("GroupPart", ""))
                                 except ValueError:
                                     continue
-                                assigned_property = copy.deepcopy(sv)
+                                assigned_property = dict(sv)
                                 entry_found = True
                                 clean_val = property_value_part.replace('"', '')
                                 emitter_name_index = emitter_index_by_name.get(clean_val, -1)
@@ -294,7 +294,7 @@ def read_troybin(
                                     emitter_value = int(property_name.replace("GroupPart", "").replace("Importance", ""))
                                 except ValueError:
                                     continue
-                                assigned_property = copy.deepcopy(sv)
+                                assigned_property = dict(sv)
                                 entry_found = True
                                 emitter_name_index = emitter_index_by_order.get(emitter_value, -1)
 
@@ -393,42 +393,39 @@ def read_troybin(
             formatted_value = None
             if assigned_property.get("troybinName") or needs_changes:
                 if assigned_property.get("troybinName"):
-                    formatted_value = copy.deepcopy(
-                        format_value(
+                    formatted_value = format_value(
                         property_value_part, assigned_property.get("troybinType", ""),
                         default_assets_path, update_file_types,
                         texture_extension=texture_extension,
                         modern=values_override is not None
-                    ))
+                    )
 
                     if formatted_value == INVALID and assigned_property.get("simpleValue"):
                         sv = assigned_property["simpleValue"]
                         sv_type = sv[0] if isinstance(sv, list) and sv else ""
                         if sv_type:
-                            formatted_value = copy.deepcopy(
-                                format_value(
-                                    property_value_part, sv_type,
-                                    default_assets_path, update_file_types,
-                                    texture_extension=texture_extension,
-                        modern=values_override is not None
-                                ))
+                            formatted_value = format_value(
+                                property_value_part, sv_type,
+                                default_assets_path, update_file_types,
+                                texture_extension=texture_extension,
+                                modern=values_override is not None
+                            )
 
                     # Additional fallback: try common format types if still invalid
                     if formatted_value == INVALID:
                         for fallback_type in ["THREE_DOUBLE", "TWO_DOUBLE", "FOUR_DOUBLE", "ONE_DOUBLE", "STRING_NO_PATH"]:
                             if fallback_type == assigned_property.get("troybinType"):
                                 continue
-                            formatted_value = copy.deepcopy(
-                                format_value(
+                            formatted_value = format_value(
                                 property_value_part, fallback_type,
                                 default_assets_path, update_file_types,
                                 texture_extension=texture_extension,
-                        modern=values_override is not None
-                            ))
+                                modern=values_override is not None
+                            )
                             if formatted_value != INVALID:
                                 break
 
-                prop_obj = copy.deepcopy({
+                prop_obj = {
                     "troybinName": assigned_property.get("troybinName", ""),
                     "troybinType": assigned_property.get("troybinType", ""),
                     "binGroup": assigned_property.get("binGroup"),
@@ -441,7 +438,7 @@ def read_troybin(
                     "definitionId": assigned_property.get("definitionId"),
                     "upgradeType": assigned_property.get("upgradeType"),
                     "simpleEmitter": assigned_property.get("simpleEmitter", False),
-                })
+                }
 
                 if formatted_value is not None and formatted_value != INVALID:
                     if is_system:
@@ -452,7 +449,7 @@ def read_troybin(
                                 needs_changes = False
                             else:
                                 troybin_data["emitters"][emitter_name_index]["properties"].append(
-                                    copy.deepcopy(prop_obj))
+                                    prop_obj)
                         else:
                             troybin_data["system"].append(prop_obj)
                     else:

@@ -394,11 +394,9 @@ class BumpathRegressionTests(unittest.TestCase):
                     links=[],
                     patches=[],
                 ),
-                "old-allskins": SimpleNamespace(
-                    entries=[SimpleNamespace(hash="44444444")],
-                    links=[],
-                    patches=[],
-                ),
+                # old_allskins.bin is intentionally unavailable in the source
+                # set; its link should still be dropped because the surviving
+                # LINK target is already provided by the animation BIN.
             }
             source_keys = {
                 "data/characters/rengar/animations/skin0.bin": "animation",

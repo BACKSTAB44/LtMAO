@@ -110,6 +110,25 @@ def _sv_group_name(prop):
     return str(sv3) if sv3 else ""
 
 
+def _simple_scalar_value(value):
+    """Collapse a legacy simple-emitter vector to its scalar component.
+
+    The legacy schema stores properties such as birthScale as ValueFloat,
+    even when the source complex emitter uses ValueVector3. Match the scalar
+    selection used for the constant property when scaling its timesTable.
+    """
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return 0
+        if value[0] == 0:
+            if len(value) > 1 and value[1] != 0:
+                return value[1]
+            if len(value) > 2 and value[2] != 0:
+                return value[2]
+        return value[0]
+    return value
+
+
 def update_emitters(data, *, upgrade_simple_emitters=False):
     if not data:
         return []
@@ -344,12 +363,7 @@ def update_emitters(data, *, upgrade_simple_emitters=False):
                                     s_value = val
                                 else:
                                     n_value = val
-                                    s_value = val[0] if isinstance(val, list) else val
-                                    if isinstance(val, list) and val[0] == 0:
-                                        if len(val) > 1 and val[1] != 0:
-                                            s_value = val[1]
-                                        elif len(val) > 2 and val[2] != 0:
-                                            s_value = val[2]
+                                    s_value = _simple_scalar_value(val)
                             elif bg_name in ("birthRotationalVelocity0", "birthRotation0"):
                                 n_value = [val, 0, 0] if not isinstance(val, list) else val
                                 s_value = val if not isinstance(val, list) else val[0]
@@ -412,7 +426,7 @@ def update_emitters(data, *, upgrade_simple_emitters=False):
                                     const_idx = _find_prop_index(emitter["properties"], const_name)
                                     if const_idx != -1:
                                         const_prop = emitter["properties"][const_idx]
-                                        cv = const_prop.get("value", 1)
+                                        cv = _simple_scalar_value(const_prop.get("value", 1))
                                         if isinstance(simple_value, list) and len(simple_value) >= 2:
                                             simple_value = [simple_value[0], simple_value[1] * cv]
 

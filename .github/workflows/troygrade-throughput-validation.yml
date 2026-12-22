@@ -1,0 +1,86 @@
+name: Temporary Troygrade throughput validation
+
+on:
+  push:
+    branches:
+      - feature/troygrade
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile all application Python files
+        run: python -m compileall -q src
+      - name: Validate and benchmark upstream Troybin fixtures
+        shell: bash
+        run: |
+          git clone --depth 1 https://github.com/RitoShark/troybin2bin.git /tmp/troybin2bin
+          PYTHONPATH=src python - <<'PY'
+          from pathlib import Path
+          from time import perf_counter
+          from LtMAO import troygrade
+
+          samples = sorted(Path("/tmp/troybin2bin/test/input").glob("*.troybin"))
+          if len(samples) < 50:
+              raise SystemExit(f"Expected at least 50 fixtures, got {len(samples)}")
+
+          decoded = []
+          failures = []
+          start = perf_counter()
+          for path in samples:
+              try:
+                  raw = path.read_bytes()
+                  preview = troygrade.decode_troybin(raw)
+                  if not preview:
+                      raise ValueError("Decoder returned empty .TROY text")
+                  decoded.append((path, raw, preview))
+              except Exception as error:
+                  failures.append((path.name, "decode", repr(error)))
+          decode_seconds = perf_counter() - start
+
+          start = perf_counter()
+          legacy_outputs = []
+          for path, raw, preview in decoded:
+              try:
+                  output = troygrade.convert_legacy_text(preview, path.name)
+                  if not output or "objectPath:" in output:
+                      raise ValueError("Legacy output invalid or unexpectedly contains modern objectPath")
+                  legacy_outputs.append((path, raw, preview, output))
+              except Exception as error:
+                  failures.append((path.name, "legacy", repr(error)))
+          legacy_seconds = perf_counter() - start
+
+          start = perf_counter()
+          modern_count = 0
+          for path, raw, preview in decoded:
+              try:
+                  output = troygrade.convert_troy_text(preview, path.name)
+                  if not output or "objectPath:" not in output:
+                      raise ValueError("Modern output missing objectPath or empty")
+                  modern_count += 1
+              except Exception as error:
+                  failures.append((path.name, "modern", repr(error)))
+          modern_seconds = perf_counter() - start
+
+          for path, raw, preview, expected in legacy_outputs[:5]:
+              try:
+                  actual = troygrade.convert_legacy(raw, path.name)
+                  if actual != expected:
+                      raise ValueError("Raw and cached-preview legacy outputs differ")
+              except Exception as error:
+                  failures.append((path.name, "legacy-equivalence", repr(error)))
+
+          print(f"Fixtures: {len(samples)}")
+          print(f"Decoded: {len(decoded)} in {decode_seconds:.3f}s")
+          print(f"Legacy: {len(legacy_outputs)} in {legacy_seconds:.3f}s")
+          print(f"Modern: {modern_count} in {modern_seconds:.3f}s")
+          if failures:
+              for filename, stage, error in failures:
+                  print(f"FAIL {filename} [{stage}]: {error}")
+              raise SystemExit(f"{len(failures)} Troygrade validation failure(s)")
+          print("PASS: all decode, legacy, modern, and preview-reuse checks")
+          PY

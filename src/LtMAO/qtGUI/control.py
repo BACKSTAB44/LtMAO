@@ -2243,7 +2243,7 @@ def build_troygrade(widget: QWidget):
             setting.set("qtGUI.default_folder", output_dir)
             setting.save()
 
-        source_dirs = [os.path.dirname(path) for path, _ in ready]
+        source_dirs = [os.path.dirname(path) for path in paths]
         try:
             common_root = os.path.commonpath(source_dirs)
         except ValueError:

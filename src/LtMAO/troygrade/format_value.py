@@ -38,7 +38,7 @@ def format_number(values_str):
 
 def format_value(
     values_str, typ, default_assets_path="", update_file_types=False,
-    *, texture_extension=".dds"
+    *, texture_extension=".dds", modern=False
 ):
     """Convert a string value to its typed representation based on troybinType."""
 
@@ -97,7 +97,7 @@ def format_value(
             "0": "primitiveNone", "1": "primitiveArbitraryQuad", "2": "primitiveRay",
             "3": "primitiveMesh", "4": "primitiveTrail", "5": "primitiveArbitraryTrail",
             "6": "primitiveBeam", "7": "primitivePlanarProjection", "8": "primitiveAttachedMesh",
-            "9": "primitiveNone", "10": "primitiveNone", "11": "primitiveNone",
+            "9": "primitiveNone", "10": "primitiveNone", "11": "primitiveAttachedMeshEmpty" if modern else "primitiveNone",
         }
         # Handle float values like "3.0" -> "3"
         clean = values_str.strip()

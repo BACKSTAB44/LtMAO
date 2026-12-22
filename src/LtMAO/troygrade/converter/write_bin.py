@@ -134,6 +134,20 @@ def _write_dynamics(const_value, prop, prob_x, prob_y, prob_z, prob_a,
 
     if times_t or times_simple:
         tt_entries = times_t if times_t else times_simple
+
+        # A constant animation curve needs only its t=0 sample. Keep all keys
+        # when any sample changes, so real animation curves remain untouched.
+        if len(tt_entries) > 1:
+            first = tt_entries[0].get("value", [0])
+            if isinstance(first, (list, tuple)) and len(first) > 1 and first[0] == 0:
+                first_payload = list(first[1:])
+                if all(
+                    isinstance(entry.get("value"), (list, tuple))
+                    and list(entry["value"][1:]) == first_payload
+                    for entry in tt_entries[1:]
+                ):
+                    tt_entries = tt_entries[:1]
+
         for t in tt_entries:
             v = t.get("value", [0])
             result.append(f"{_sp(sp+2)}{_fmt_num(v[0]) if isinstance(v, list) else _fmt_num(v)}\r\n")

@@ -114,11 +114,13 @@ def read_old(stream: BinaryStream):
 
     offsets = {}
     offset_indices = []
-    for _ in range(entry_count):
-        h = stream.read_u32()
-        o = stream.read_u32()
-        offsets[h] = o
+    table_size = entry_count * 8
+    table_end = stream.pos + table_size
+    table = memoryview(stream.data)[stream.pos:table_end]
+    for h, offset in struct.iter_unpack("<II", table):
+        offsets[h] = offset
         offset_indices.append(h)
+    stream.pos = table_end
 
     data = stream.read_bytes(data_count)
     result = []
@@ -139,7 +141,11 @@ def read_old(stream: BinaryStream):
 
 def read_bools(stream: BinaryStream):
     num = stream.read_u16()
-    keys = [stream.read_u32() for _ in range(num)]
+    if num:
+        keys = struct.unpack_from(f"<{num}I", stream.data, stream.pos)
+        stream.pos += num * 4
+    else:
+        keys = ()
     bytes_count = num // 8 + (1 if num % 8 > 0 else 0)
     bools_data = stream.read_bytes(bytes_count)
     result = []
@@ -150,27 +156,44 @@ def read_bools(stream: BinaryStream):
 
 
 def read_numbers(stream: BinaryStream, fmt, count, mul):
-    reader_name, size = FMT_MAP[fmt]
+    _, size = FMT_MAP[fmt]
     num = stream.read_u16()
-    keys = [stream.read_u32() for _ in range(num)]
+    if num:
+        keys = struct.unpack_from(f"<{num}I", stream.data, stream.pos)
+        stream.pos += num * 4
+    else:
+        keys = ()
+
+    if not num:
+        return []
+
+    # Values are stored as fixed-width records after the key array. Decode
+    # each record in C rather than making one Python struct call per scalar.
+    record = struct.Struct("<" + fmt[1:] * count)
+    end = stream.pos + record.size * num
+    value_rows = record.iter_unpack(memoryview(stream.data)[stream.pos:end])
+    stream.pos = end
+
     result = []
-
-    read_value = getattr(stream, reader_name)
-    for j in range(num):
-        tmp = []
-        for _ in range(count):
-            raw = read_value()
-            value = raw * mul
-            if count != 1 or mul != 1:
-                # JS toFixed(1) rounds to 1 decimal place
-                tmp.append(round(value, 1))
-            else:
-                tmp.append(value)
-
-        if count == 1:
-            result.append({"hash": keys[j], "value": tmp[0]})
+    if count == 1:
+        if mul == 1:
+            result.extend(
+                {"hash": key, "value": row[0]}
+                for key, row in zip(keys, value_rows)
+            )
         else:
-            result.append({"hash": keys[j], "value": tmp})
+            result.extend(
+                {"hash": key, "value": round(row[0] * mul, 1)}
+                for key, row in zip(keys, value_rows)
+            )
+    else:
+        result.extend(
+            {
+                "hash": key,
+                "value": [round(value * mul, 1) for value in row],
+            }
+            for key, row in zip(keys, value_rows)
+        )
 
     return result
 

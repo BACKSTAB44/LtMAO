@@ -1281,7 +1281,6 @@ def build_bumpath(widget: QWidget):
     layout8 = QHBoxLayout()
     layout8.addWidget(QLabel('🎭 Select Skins: '))
     select_all_checkbox = QCheckBox('Select All')
-    select_all_checkbox.setTristate(True)
     layout8.addWidget(select_all_checkbox)
     layout5.addLayout(layout8)
 
@@ -1595,12 +1594,11 @@ def build_bumpath(widget: QWidget):
     def update_select_all_state():
         total = skin_model.rowCount()
         checked = skin_model.checked_count()
-        if total == 0 or checked == 0:
-            state = Qt.CheckState.Unchecked
-        elif checked == total:
-            state = Qt.CheckState.Checked
-        else:
-            state = Qt.CheckState.PartiallyChecked
+        state = (
+            Qt.CheckState.Checked
+            if total > 0 and checked == total
+            else Qt.CheckState.Unchecked
+        )
         select_all_checkbox.setEnabled(total > 0)
         if select_all_checkbox.checkState() != state:
             select_all_checkbox.setCheckState(state)

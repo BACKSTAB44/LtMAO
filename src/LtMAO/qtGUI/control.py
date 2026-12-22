@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
     QListWidget,
     QListWidgetItem,
+    QListView,
     QSplitter,
     QAbstractItemView,
     QMessageBox,

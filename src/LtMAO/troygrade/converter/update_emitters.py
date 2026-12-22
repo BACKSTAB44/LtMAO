@@ -129,6 +129,35 @@ def _simple_scalar_value(value):
     return value
 
 
+def _multiply_animation_times_value(value, multiplier):
+    """Multiply the value components of a timesTable entry by its base value."""
+    if not isinstance(value, (list, tuple)) or len(value) < 2:
+        return value
+
+    factors = list(multiplier) if isinstance(multiplier, (list, tuple)) else [multiplier]
+    if not factors:
+        return value
+
+    components = list(value[1:])
+    # A scalar animation curve applied to a vector base value drives every axis.
+    if len(components) == 1 and len(factors) > 1:
+        components *= len(factors)
+
+    result = [value[0]]
+    for index, component in enumerate(components):
+        factor = (
+            factors[index]
+            if index < len(factors)
+            else factors[0] if len(factors) == 1
+            else 1
+        )
+        if isinstance(component, (int, float)) and isinstance(factor, (int, float)):
+            result.append(component * factor)
+        else:
+            result.append(component)
+    return result
+
+
 def update_emitters(data):
     if not data:
         return []
@@ -345,6 +374,24 @@ def update_emitters(data):
                     # values such as 0/1 instead of calling .split() on a number.
                     if new_property.get("upgradeType") != "UNCHANGED":
                         _apply_simple_emitter_upgrade(new_property)
+
+                        # MULTIPLY animation entries by the upgraded base vector.
+                        # For example, p-scale=15 and p-scale1=0 1 must become
+                        # a Vec3 sample of {15, 15, 15}, not {1, 1, 1}.
+                        if (
+                            new_property.get("upgradeType") == "MULTIPLY"
+                            and "timesTable" in str(new_property.get("binPropertyName", ""))
+                        ):
+                            base_name = re.sub(
+                                r"\d+$", "", new_property.get("troybinName", "")
+                            )
+                            base_index = _find_prop_index(properties_to_add, base_name)
+                            if base_index != -1:
+                                new_property["value"] = _multiply_animation_times_value(
+                                    new_property.get("value"),
+                                    properties_to_add[base_index].get("value", 1),
+                                )
+
                         property_name = new_property.get("troybinName", "")
                         if property_name not in properties_to_remove:
                             properties_to_remove.append(property_name)
@@ -486,11 +533,17 @@ def update_emitters(data):
                             if tt_idx != -1:
                                 properties_to_remove.append(pname)
                                 tt_entry = copy.deepcopy(emitter["properties"][tt_idx])
-                                new_val = [tt_entry["value"][0]]
-                                for k in range(1, 4):
-                                    tt_val = tt_entry["value"][k] if k < len(tt_entry["value"]) else 0
-                                    new_val.append(tt_val * const_vec[k - 1])
-                                tt_entry["value"] = new_val
+                                if p.get("upgradeType") == "MULTIPLY":
+                                    tt_entry["value"] = _multiply_animation_times_value(
+                                        tt_entry.get("value"),
+                                        const_vec,
+                                    )
+                                else:
+                                    new_val = [tt_entry["value"][0]]
+                                    for k in range(1, 4):
+                                        tt_val = tt_entry["value"][k] if k < len(tt_entry["value"]) else 0
+                                        new_val.append(tt_val * const_vec[k - 1])
+                                    tt_entry["value"] = new_val
                                 properties_to_add.append(tt_entry)
 
         # ── Default linger ───────────────────────────────────────────────

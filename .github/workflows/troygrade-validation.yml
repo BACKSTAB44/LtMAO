@@ -1,0 +1,47 @@
+name: Temporary Troygrade validation
+
+on:
+  push:
+    branches:
+      - feature/troygrade
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile all application Python files
+        run: python -m compileall -q src
+      - name: Test bundled Troygrade converter against upstream corpus
+        shell: bash
+        run: |
+          git clone --depth 1 https://github.com/RitoShark/troybin2bin.git /tmp/troybin2bin
+          PYTHONPATH=src python - <<'PY'
+          from pathlib import Path
+          from LtMAO import troygrade
+
+          samples = sorted(Path("/tmp/troybin2bin/test/input").glob("*.troybin"))
+          if len(samples) < 50:
+              raise SystemExit(f"Expected at least 50 upstream fixtures, got {len(samples)}")
+
+          failures = []
+          for path in samples:
+              try:
+                  raw = path.read_bytes()
+                  preview = troygrade.decode_troybin(raw)
+                  output = troygrade.convert_troy_text(preview, path.name)
+                  if not output or not isinstance(output, str):
+                      raise ValueError("Converter returned empty/non-text output")
+              except Exception as error:
+                  failures.append((path.name, repr(error)))
+                  print(f"FAIL {path.name}: {error}")
+              else:
+                  print(f"PASS {path.name}")
+
+          print(f"\nTroygrade fixtures: {len(samples) - len(failures)}/{len(samples)} passed")
+          if failures:
+              raise SystemExit(1)
+          PY

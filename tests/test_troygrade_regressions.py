@@ -4,6 +4,7 @@ from LtMAO.troygrade import convert_troy_text
 
 
 class TroygradeModernRegressionTests(unittest.TestCase):
+    """Regression coverage for the single modern conversion path."""
     def test_s6_rengar_bloodless_q_converts_with_main_pipeline(self):
         # Decoded source text from Rengar_Base_Q_Tar_Bloodless.troybin.
         # This exercises the source Vec3 p-scale values and their associated animation tables

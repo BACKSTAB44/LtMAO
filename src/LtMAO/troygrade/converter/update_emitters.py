@@ -138,6 +138,20 @@ def update_emitters(data):
     emitters_to_remove = []
 
     for emit in troybin_data:
+        source_properties = emit.get("properties", [])
+        # Do not materialize blank TROYBIN section placeholders as synthetic
+        # emitters with only the default particleLinger value.
+        if not source_properties:
+            continue
+
+        # An explicitly disabled emitter is omitted by the upstream
+        # Troygrade migration pipeline.
+        if any(
+            _bg_name(prop) == "disabled" and bool(prop.get("value"))
+            for prop in source_properties
+        ):
+            continue
+
         emitter = copy.deepcopy(emit)
         properties_to_add = []
         properties_to_remove = []

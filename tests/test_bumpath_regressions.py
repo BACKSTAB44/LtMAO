@@ -594,6 +594,11 @@ class BumpathRegressionTests(unittest.TestCase):
             engine.source_bins[root_key] = True
 
             with (
+                patch.object(
+                    bumpath.WADHasher,
+                    "raw_to_hex",
+                    side_effect=lambda value: "key:" + bumpath._relative_path(value),
+                ),
                 patch.object(bumpath.hash_helper.Storage, "read_all_hashes"),
                 patch.object(bumpath.hash_helper.Storage, "free_all_hashes"),
                 patch.object(bumpath.hash_helper.Storage, "hashtables", {

@@ -63,7 +63,7 @@ class _BumpathScanBridge(QObject):
 
 
 class _TroygradeBridge(QObject):
-    preview_ready = Signal(str, object, str)
+    preview_ready = Signal(str, str)
     preview_failed = Signal(str, str)
     preview_done = Signal()
     convert_ready = Signal(str, str, str)
@@ -1891,9 +1891,9 @@ def build_troygrade(widget: QWidget):
     clear_button.setText("✕ Clear List")
     top.addWidget(clear_button)
     top.addStretch()
-    legacy_check = QCheckBox("Legacy Convert (RitoShark)")
+    legacy_check = QCheckBox("Legacy Convert")
     legacy_check.setToolTip(
-        "Use the RitoShark troybin2bin route directly from the original binary."
+        "Use the legacy conversion pipeline instead of current Troygrade upgrades."
     )
     top.addWidget(legacy_check)
     layout.addLayout(top)
@@ -2035,7 +2035,7 @@ def build_troygrade(widget: QWidget):
                 try:
                     raw = Path(path).read_bytes()
                     preview = troygrade.decode_troybin(raw)
-                    bridge.preview_ready.emit(path, raw, preview)
+                    bridge.preview_ready.emit(path, preview)
                 except Exception as error:
                     bridge.preview_failed.emit(path, str(error))
 
@@ -2069,7 +2069,7 @@ def build_troygrade(widget: QWidget):
             if path in records:
                 continue
             records[path] = {
-                "raw": None, "troy": None, "bin": None,
+                "troy": None, "bin": None,
                 "error": None, "convert_error": None,
             }
             add_item(path)
@@ -2129,11 +2129,10 @@ def build_troygrade(widget: QWidget):
         bin_edit.clear()
         status.setText("Troybin list cleared.")
 
-    def on_preview_ready(path, raw, preview):
+    def on_preview_ready(path, preview):
         record = records.get(path)
         if record is None:
             return
-        record["raw"] = raw
         record["troy"] = preview
         record["error"] = None
         set_item_label(path)
@@ -2192,53 +2191,63 @@ def build_troygrade(widget: QWidget):
                 setting.save()
 
         legacy = legacy_check.isChecked()
-        jobs = [
-            (p, records[p].get("raw"), records[p].get("troy"))
-            for p in paths
-        ]
+        # Resolve the output tree once for the whole batch. The previous
+        # implementation rebuilt source_dirs and commonpath for every file.
+        common_root = None
+        jobs = []
+        if extract:
+            source_dirs = [os.path.dirname(path) for path in paths]
+            try:
+                common_root = os.path.commonpath(source_dirs)
+            except ValueError:
+                # Inputs can span drives; keep the previous flat-output fallback.
+                common_root = None
+
+        for path in paths:
+            preview = records[path].get("troy")
+            target = ""
+            if extract:
+                relative_dir = (
+                    os.path.relpath(os.path.dirname(path), common_root)
+                    if common_root is not None else "."
+                )
+                target_dir = (
+                    os.path.join(output_dir, relative_dir)
+                    if relative_dir != "." else output_dir
+                )
+                target = troygrade.output_path_for(path, target_dir, "bin")
+            jobs.append((path, preview, target))
         convert_state["running"] = True
         convert_button.setEnabled(False)
         extract_button.setEnabled(False)
         status.setText(
             f"Converting {len(jobs)} file(s) with "
-            f"{'RitoShark legacy' if legacy else 'Troygrade'}…"
+            f"{'Legacy' if legacy else 'Troygrade'}…"
         )
 
         def worker():
             succeeded = 0
             failed = 0
-            for path, raw, preview in jobs:
+            for path, preview, target in jobs:
                 try:
-                    if raw is None:
+                    if preview is None:
+                        # Only read/decode files that have not completed preview.
                         raw = Path(path).read_bytes()
+                        preview = troygrade.decode_troybin(raw)
+
                     if legacy:
-                        output = troygrade.convert_legacy(raw, os.path.basename(path))
+                        # Preview already contains the decoded source, so don't
+                        # parse/hash-resolve the original binary a second time.
+                        output = troygrade.convert_legacy_text(
+                            preview, os.path.basename(path)
+                        )
                     else:
-                        if preview is None:
-                            preview = troygrade.decode_troybin(raw)
                         output = troygrade.convert_troy_text(
                             preview, os.path.basename(path)
                         )
 
                     written_path = ""
-                    if extract:
-                        # Preserve the selected source tree's relative folders so
-                        # same-named Troybins from different folders cannot collide.
-                        source_dirs = [os.path.dirname(job[0]) for job in jobs]
-                        try:
-                            common_root = os.path.commonpath(source_dirs)
-                        except ValueError:
-                            common_root = os.path.dirname(path)
-                        relative_dir = os.path.relpath(
-                            os.path.dirname(path), common_root
-                        )
-                        target_dir = (
-                            os.path.join(output_dir, relative_dir)
-                            if relative_dir != "." else output_dir
-                        )
-                        target = troygrade.output_path_for(
-                            path, target_dir, "bin"
-                        )
+                    if target:
                         Path(target).parent.mkdir(parents=True, exist_ok=True)
                         Path(target).write_text(
                             output, encoding="utf-8", newline=""
@@ -2254,7 +2263,7 @@ def build_troygrade(widget: QWidget):
 
             bridge.convert_done.emit(
                 succeeded, failed,
-                "RitoShark legacy" if legacy else "Troygrade"
+                "Legacy" if legacy else "Troygrade"
             )
 
         started = helper.SafeThread.start("troygrade-convert", worker)

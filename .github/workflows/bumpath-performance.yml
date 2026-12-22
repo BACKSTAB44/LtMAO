@@ -1,0 +1,33 @@
+name: Bumpath performance regression checks
+
+on:
+  push:
+    branches:
+      - feature/bumpath-performance
+    paths:
+      - "src/LtMAO/bumpath.py"
+      - "src/LtMAO/bumpath_worker.py"
+      - "src/LtMAO/qtGUI/control.py"
+      - "src/gui.py"
+      - "tests/test_bumpath_regressions.py"
+      - ".github/workflows/bumpath-performance.yml"
+  workflow_dispatch:
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile Bumpath and GUI modules
+        run: python -m compileall -q src/LtMAO/bumpath.py src/LtMAO/bumpath_worker.py src/LtMAO/qtGUI/control.py src/gui.py
+      - name: Run Bumpath regressions
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -p "test_bumpath_regressions.py" -v
+      - name: Run Troygrade regressions
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -p "test_troygrade_regressions.py" -v

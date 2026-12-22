@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from LtMAO import bumpath
@@ -216,6 +217,120 @@ class BumpathRegressionTests(unittest.TestCase):
 
     def test_vfx_consolidation_no_longer_moves_assets_into_skin_folders(self):
         self.assertFalse(hasattr(self.engine, "_consolidate_vfx_bin"))
+
+
+    def test_combine_linked_reuses_parsed_bin_objects(self):
+        with tempfile.TemporaryDirectory() as output:
+            main_path = os.path.join(output, "main.bin")
+            linked_path = os.path.join(output, "linked.bin")
+            for path in (main_path, linked_path):
+                with open(path, "wb") as handle:
+                    handle.write(b"placeholder")
+
+            main_entry = SimpleNamespace(hash="11111111")
+            linked_new_entry = SimpleNamespace(hash="22222222")
+            linked_duplicate_entry = SimpleNamespace(hash="11111111")
+            main = SimpleNamespace(
+                entries=[main_entry],
+                links=[
+                    "data/characters/rengar/skins/skin1.bin",
+                    "characters/Rengar/Rengar.bin",
+                ],
+            )
+            linked = SimpleNamespace(
+                entries=[linked_new_entry, linked_duplicate_entry],
+                links=[],
+            )
+            self.engine.source_files = {
+                "linked": (
+                    "source/skin1.bin",
+                    "data/characters/rengar/skins/skin1.bin",
+                )
+            }
+
+            with (
+                patch.object(
+                    bumpath, "_read_bin",
+                    side_effect=AssertionError("output BIN should not be reread"),
+                ),
+                patch.object(bumpath, "_write_bin") as write_bin,
+            ):
+                merged = self.engine._combine_linked(
+                    "main",
+                    {"main": ["linked"], "linked": []},
+                    {"main": main_path, "linked": linked_path},
+                    parsed_bins={"main": main, "linked": linked},
+                )
+
+            self.assertEqual(merged, 1)
+            self.assertEqual(
+                [entry.hash for entry in main.entries],
+                ["11111111", "22222222"],
+            )
+            self.assertEqual(main.links, ["characters/Rengar/Rengar.bin"])
+            self.assertFalse(os.path.exists(linked_path))
+            write_bin.assert_called_once()
+
+    def test_split_vfx_reuses_parsed_bin_object(self):
+        with tempfile.TemporaryDirectory() as output:
+            bin_path = os.path.join(
+                output, "data", "characters", "rengar", "skins", "skin0.bin"
+            )
+            os.makedirs(os.path.dirname(bin_path), exist_ok=True)
+            with open(bin_path, "wb") as handle:
+                handle.write(b"placeholder")
+
+            vfx_entry = SimpleNamespace(type="vfx-class")
+            regular_entry = SimpleNamespace(type="regular-class")
+            parsed = SimpleNamespace(
+                entries=[vfx_entry, regular_entry],
+                links=[],
+            )
+            captured = []
+
+            def fake_write(bin_file, path):
+                captured.append((bin_file, path))
+
+            with (
+                patch.object(
+                    bumpath.BINHasher, "raw_to_hex",
+                    return_value="vfx-class",
+                ),
+                patch.object(
+                    bumpath.pyRitoFile.bin, "BIN",
+                    side_effect=lambda **kwargs: SimpleNamespace(**kwargs),
+                ),
+                patch.object(
+                    bumpath, "_read_bin",
+                    side_effect=AssertionError("input BIN should not be reread"),
+                ),
+                patch.object(bumpath, "_write_bin", side_effect=fake_write),
+            ):
+                result = self.engine._split_vfx_bin(
+                    bin_path, output, bin_file=parsed
+                )
+
+            self.assertTrue(result.endswith("rengar_vfx_skin0.bin"))
+            self.assertEqual(parsed.entries, [regular_entry])
+            self.assertEqual(parsed.links, ["DATA/Rengar_vfx_skin0.bin"])
+            self.assertEqual(len(captured), 2)
+            self.assertEqual(captured[0][0].entries, [vfx_entry])
+
+    def test_split_vfx_does_not_split_in_memory_bin_after_output_was_removed(self):
+        with tempfile.TemporaryDirectory() as output:
+            bin_path = os.path.join(
+                output, "data", "characters", "rengar", "skins", "skin0.bin"
+            )
+            parsed = SimpleNamespace(entries=[SimpleNamespace(type="vfx")], links=[])
+            with patch.object(bumpath, "_read_bin") as read_bin, patch.object(
+                bumpath, "_write_bin"
+            ) as write_bin:
+                result = self.engine._split_vfx_bin(
+                    bin_path, output, bin_file=parsed
+                )
+            self.assertIsNone(result)
+            read_bin.assert_not_called()
+            write_bin.assert_not_called()
 
 
 if __name__ == "__main__":

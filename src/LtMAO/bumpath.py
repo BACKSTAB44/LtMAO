@@ -335,9 +335,13 @@ class Bum:
         if key not in self.source_files:
             self.source_files[key] = (full_path, relative_path)
         self._relative_files.setdefault(relative_path, key)
-        # Resolve custom FILE hashes from actual source files before consulting
-        # global WAD dictionaries, matching Pyntex's local XXH64 lookup.
-        local_file_hash = WADHasher.normalized_path_to_hex(relative_path)
+        # For ordinary paths unify_path() already computed this exact XXH64.
+        # Only hashed filenames need a second hash of the full relative path.
+        basename = relative_path.rsplit("/", 1)[-1].split(".", 1)[0]
+        if WADHasher.is_hash(relative_path) or WADHasher.is_hash(basename):
+            local_file_hash = WADHasher.normalized_path_to_hex(relative_path)
+        else:
+            local_file_hash = key
         self._custom_file_paths.setdefault(local_file_hash, relative_path)
         if relative_path.endswith(".bin") and not is_character_bin(relative_path):
             self.source_bins.setdefault(key, False)
@@ -380,9 +384,14 @@ class Bum:
                 if source_dir in self.source_dirs or not os.path.isdir(_long_path(source_dir)):
                     continue
                 self.source_dirs.append(source_dir)
-                for full_file in lepath.walk(source_dir, lambda filename: True, topdown=False):
-                    short_file = lepath.rel(full_file, source_dir)
-                    self._index_source_file(full_file, short_file)
+                # Stream the directory walk. lepath.walk() materializes every
+                # filename before indexing starts, which wastes memory and delays
+                # progress on large mod folders.
+                for root, _dirs, files in os.walk(source_dir, topdown=False):
+                    for filename in files:
+                        full_file = os.path.join(root, filename)
+                        short_file = lepath.rel(full_file, source_dir)
+                        self._index_source_file(full_file, short_file)
                 self._load_hashed_files_map(source_dir)
                 self._load_custom_file_paths(source_dir)
             # A new folder can satisfy old links or replace an index alias.
@@ -537,7 +546,7 @@ class Bum:
         )
         return self._scan_cache[unify_file][1]
 
-    def scan(self, selected_bins=None):
+    def scan(self, selected_bins=None, keep_hash_cache=False):
         """Return a cached dependency scan for the requested source BINs."""
         with self._scan_lock:
             if selected_bins is None:
@@ -622,7 +631,7 @@ class Bum:
                 ))
                 return self.scanned_tree
             finally:
-                if needs_hashes:
+                if needs_hashes and not keep_hash_cache:
                     hash_helper.Storage.free_all_hashes()
 
     def _resolve_path(self, value, value_type, hashtables):
@@ -797,14 +806,18 @@ class Bum:
 
 
 
-    def _combine_linked(self, seed, linked_bins, bin_outputs):
+    def _combine_linked(self, seed, linked_bins, bin_outputs, parsed_bins=None):
         main_path = bin_outputs.get(seed)
         if not main_path or not os.path.isfile(_long_path(main_path)):
             return 0
         linked_keys = flat_list_linked_bins(seed, linked_bins)
         if not linked_keys:
             return 0
-        main = _read_bin(main_path)
+        main = (
+            parsed_bins.get(seed)
+            if parsed_bins is not None and seed in parsed_bins
+            else _read_bin(main_path)
+        )
         existing = {str(entry.hash).lower() for entry in (main.entries or ())}
         merged_relpaths = set()
         merged_count = 0
@@ -813,7 +826,11 @@ class Bum:
             if not linked_path or not os.path.isfile(_long_path(linked_path)):
                 continue
             try:
-                linked = _read_bin(linked_path)
+                linked = (
+                    parsed_bins.get(linked_key)
+                    if parsed_bins is not None and linked_key in parsed_bins
+                    else _read_bin(linked_path)
+                )
             except Exception as error:
                 print(f"bumpath: Warning: Could not combine {linked_path}: {error}")
                 continue
@@ -847,9 +864,19 @@ class Bum:
         stem = os.path.splitext(os.path.basename(rel_path))[0].lower()
         return re.fullmatch(r"skin[0-9]+", stem) is not None
 
-    def _split_vfx_bin(self, bin_path, output_dir):
+    def _split_vfx_bin(self, bin_path, output_dir, bin_file=None):
+        if (
+            bin_file is not None
+            and not os.path.isfile(_long_path(bin_path))
+        ):
+            print(
+                f"bumpath: Warning: Could not split VFX from {bin_path}: "
+                "output BIN no longer exists."
+            )
+            return None
         try:
-            bin_file = _read_bin(bin_path)
+            if bin_file is None:
+                bin_file = _read_bin(bin_path)
         except Exception as error:
             print(f"bumpath: Warning: Could not split VFX from {bin_path}: {error}")
             return None
@@ -912,7 +939,8 @@ class Bum:
         return new_bin_path
 
     def bum(self, output_dir, ignore_missing=False, combine_linked=False,
-            split_vfx=True, consolidate_assets=True, skip_audio_files=False):
+            split_vfx=True, consolidate_assets=True, skip_audio_files=False,
+            keep_hash_cache=False):
         """Write repathed BINs/assets while preserving each asset's relative hierarchy.
 
         consolidate_assets is retained as an ignored compatibility argument;
@@ -1081,7 +1109,7 @@ class Bum:
                 if combine_linked:
                     for seed in selected:
                         result["combined"] += self._combine_linked(
-                            seed, links_of, bin_outputs
+                            seed, links_of, bin_outputs, parsed_bins=bins
                         )
 
                 split_outputs = {}
@@ -1093,7 +1121,9 @@ class Bum:
                         main_path = bin_outputs.get(seed)
                         if not main_path:
                             continue
-                        split_path = self._split_vfx_bin(main_path, output_dir)
+                        split_path = self._split_vfx_bin(
+                            main_path, output_dir, bin_file=bins.get(seed)
+                        )
                         if split_path:
                             split_outputs[seed] = split_path
                             result["vfx_split"] += 1
@@ -1127,4 +1157,5 @@ class Bum:
                 return result
             finally:
                 self._asset_prefixes = {}
-                hash_helper.Storage.free_all_hashes()
+                if not keep_hash_cache:
+                    hash_helper.Storage.free_all_hashes()

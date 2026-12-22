@@ -626,14 +626,6 @@ def prepare_update(root, repair=False, session=None, progress=None):
             f'Update {release.version}: {len(plan.downloads)} changed file(s) to '
             f'download, {plan.unchanged} already up to date.'
         )
-        # Say which files differ, so "why so many?" can be answered from the log.
-        names = sorted(path for path, _ in plan.downloads)
-        shown = names[:30]
-        if shown:
-            progress('Changed: ' + ', '.join(shown)
-                     + (f' (+{len(names) - 30} more)' if len(names) > 30 else ''))
-        if plan.deletes:
-            progress('Removed: ' + ', '.join(sorted(plan.deletes)[:30]))
     if local_version != release.version and VERSION_FILE not in {p for p, _ in plan.downloads}:
         plan.downloads.append((VERSION_FILE, tree[VERSION_FILE]))
     if plan.is_empty:

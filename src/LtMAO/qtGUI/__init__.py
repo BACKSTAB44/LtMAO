@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
-from . import helper, log, updater_ui, window_state
+from . import helper, log, updater_ui
 
 # The control module imports every tool page's widget classes. Load it only
 # after QApplication exists and main-window construction has started.
@@ -548,13 +548,9 @@ def build_main_window(window: QMainWindow):
     # events
     def changeEvent(event):
         if event.type() == QEvent.Type.WindowStateChange:
-            controller = getattr(qtwidgets, 'window_state', None)
-            if controller is not None:
-                old_state = (
-                    event.oldState() if hasattr(event, 'oldState')
-                    else Qt.WindowState.WindowNoState
-                )
-                controller.on_state_change(old_state)
+            if window.windowState() == Qt.WindowState.WindowNoState and qtwidgets.main_window.remember_maximized_state:
+                qtwidgets.main_window.showMaximized()
+                qtwidgets.main_window.remember_maximized_state = False
             is_maximized = window.isMaximized()
             qtwidgets.maximize_button.setText('❐' if is_maximized else '□')
             qtwidgets.maximize_button.setToolTip(
@@ -804,15 +800,11 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     qtwidgets.tray_icon = tray_icon = QSystemTrayIcon()
     tray_icon.setIcon(QIcon(qtwidgets.theme_paths['appicon']))
 
-    qtwidgets.window_state = window_state.WindowStateController(
-        qtwidgets.main_window,
-        tray_icon,
-        lambda: setting.get('qtGUI.minimize_to_tray', False),
-    )
-
     def show_tray_cmd(reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            qtwidgets.window_state.restore_from_tray()
+            tray_icon.hide()
+            qtwidgets.main_window.show()
+            qtwidgets.main_window.activateWindow()
 
     tray_icon.activated.connect(show_tray_cmd)
 
@@ -821,9 +813,21 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     min_button.setText('−')
     min_button.setToolTip('Minimize')
     min_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    qtwidgets.main_window.remember_maximized_state = False
 
     def min_button_cmd(event=False):
-        qtwidgets.window_state.minimize()
+        if (
+            setting.get('qtGUI.minimize_to_tray', False)
+            and QSystemTrayIcon.isSystemTrayAvailable()
+        ):
+            tray_icon.show()
+            qtwidgets.main_window.hide()
+            return
+
+        if qtwidgets.main_window.windowState() == Qt.WindowState.WindowMaximized:
+            qtwidgets.main_window.showNormal()
+            qtwidgets.main_window.remember_maximized_state = True
+        qtwidgets.main_window.showMinimized()
 
     min_button.clicked.connect(min_button_cmd)
     layout.addWidget(min_button)

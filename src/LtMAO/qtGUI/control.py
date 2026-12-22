@@ -2834,7 +2834,7 @@ def build_setting(widget: QWidget):
     layout2.addWidget(minimize_to_tray_checkbox)
     layout2.addWidget(
         QLabel(
-            'Minimizing LtMAO-nxt (title-bar button or taskbar) hides it in the system tray.'
+            'Use the title-bar minimize button to hide LtMAO-nxt in the system tray.'
         )
     )
     layout2.addStretch()
@@ -2859,7 +2859,7 @@ def build_setting(widget: QWidget):
     auto_update_checkbox.toggled.connect(updater_ui.set_auto_enabled)
     layout2.addWidget(auto_update_checkbox)
     layout2.addWidget(
-        QLabel('Right after LtMAO starts, download a new version and install it automatically (LtMAO restarts once).')
+        QLabel('Download new versions in the background and install them when LtMAO closes.')
     )
     layout2.addStretch()
     layout.addLayout(layout2)

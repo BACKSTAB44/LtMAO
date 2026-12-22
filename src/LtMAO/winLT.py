@@ -30,7 +30,6 @@ class Context:
             'sco2scbdir': True,
             'troygrade_dir_troy': True,
             'troygrade_dir_bin': True,
-            'troygrade_dir_bin_legacy': True,
 
             'modpkgpack': True,
             'dir2bnk': True,
@@ -78,7 +77,6 @@ class Context:
         'troybin': {
             'troygrade_troy': True,
             'troygrade_bin': True,
-            'troygrade_bin_legacy': True,
         },
         'sco': {
             'sco2scb': True,
@@ -201,10 +199,7 @@ class Context:
             'desc': 'Troygrade: Convert to .BIN',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="troygrade_bin" -src="%V"'
         },
-        'troygrade_bin_legacy': {
-            'desc': 'Troygrade: Convert to .BIN (Legacy)',
-            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="troygrade_bin_legacy" -src="%V"'
-        },
+
         'troygrade_dir_troy': {
             'desc': 'Troygrade: Convert All .TROYBIN to .TROY',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="troygrade_dir_troy" -src="%V"'
@@ -213,10 +208,7 @@ class Context:
             'desc': 'Troygrade: Convert All .TROYBIN to .BIN',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="troygrade_dir_bin" -src="%V"'
         },
-        'troygrade_dir_bin_legacy': {
-            'desc': 'Troygrade: Convert All .TROYBIN to .BIN (Legacy)',
-            'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="troygrade_dir_bin_legacy" -src="%V"'
-        },
+
         'modpkgpack': {
             'desc': 'modpkg: Pack Modpkg',
             'value': f'"{os.path.abspath(python_file)}" "{os.path.abspath(cli_file)}" -t="modpkgpack" -src="%V"'

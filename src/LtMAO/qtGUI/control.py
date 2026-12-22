@@ -944,6 +944,7 @@ def build_bumpath(widget: QWidget):
 
     # init
     qtwidgets.bum = bum = bumpath.Bum()
+    bum.default_prefix = edit_line.text().strip() or 'bum'
     scan_bridge = _BumpathScanBridge(widget)
     scan_state = {
         'generation': 0,

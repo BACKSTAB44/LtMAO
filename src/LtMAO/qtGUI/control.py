@@ -1637,7 +1637,7 @@ def build_bumpath(widget: QWidget):
         bum.scanned_tree = {}
         bum.entry_prefix = {}
         bum.entry_name = {}
-        bin_model.clear()
+        bin_model.set_entries([])
         update_dir_layout()
         tree_model.set_tree({})
         start_source_operation('reset', {}, scan_after=False)

@@ -333,5 +333,37 @@ class BumpathRegressionTests(unittest.TestCase):
             write_bin.assert_not_called()
 
 
+    def test_typed_hash_resolution_cache_reuses_successful_and_missing_results(self):
+        path = "assets/characters/rengar/animations/run.anm"
+        cache = {}
+        raw_hash = "0123456789abcdef"
+        with patch.object(
+            bumpath.WADHasher, "hex_to_raw", return_value=path
+        ) as resolver:
+            first = bumpath._resolve_hashed_path(
+                raw_hash, bumpath.BINType.FILE, {}, {}, cache
+            )
+            second = bumpath._resolve_hashed_path(
+                raw_hash, bumpath.BINType.FILE, {}, {}, cache
+            )
+        self.assertEqual(first, path)
+        self.assertEqual(second, path)
+        resolver.assert_called_once()
+
+        missing_hash = "fedcba9876543210"
+        with patch.object(
+            bumpath.WADHasher, "hex_to_raw", return_value=missing_hash
+        ) as resolver:
+            first = bumpath._resolve_hashed_path(
+                missing_hash, bumpath.BINType.FILE, {}, {}, cache
+            )
+            second = bumpath._resolve_hashed_path(
+                missing_hash, bumpath.BINType.FILE, {}, {}, cache
+            )
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        resolver.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

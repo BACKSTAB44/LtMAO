@@ -132,22 +132,32 @@ def _hash_text(value):
     )
 
 
-def _resolve_hashed_path(value, value_type, hashtables, custom_file_paths=None):
+def _resolve_hashed_path(
+    value, value_type, hashtables, custom_file_paths=None, resolved_cache=None
+):
     """Resolve a typed BIN path hash to its original path when known."""
     if not _hash_text(value):
         return None
-    custom_file_paths = custom_file_paths or {}
     key = value.lower()
+    cache_key = (value_type, key)
+    if resolved_cache is not None and cache_key in resolved_cache:
+        return resolved_cache[cache_key]
+
+    custom_file_paths = custom_file_paths or {}
     if value_type == BINType.FILE:
         if key in custom_file_paths:
-            return custom_file_paths[key]
-        resolved = WADHasher.hex_to_raw(hashtables, key)
+            resolved = custom_file_paths[key]
+        else:
+            resolved = WADHasher.hex_to_raw(hashtables, key)
     elif value_type in (BINType.HASH, BINType.LINK):
         resolved = BINHasher.hex_to_raw(hashtables, key)
     else:
-        return None
+        resolved = None
+
     if not isinstance(resolved, str) or _hash_text(resolved):
-        return None
+        resolved = None
+    if resolved_cache is not None:
+        resolved_cache[cache_key] = resolved
     return resolved
 
 
@@ -157,7 +167,7 @@ def _value_field(value):
 
 
 def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
-                      custom_file_paths=None):
+                      custom_file_paths=None, resolved_cache=None):
     """Append (path, kind) tuples found inside a typed BIN value or field."""
     if depth >= MAX_VALUE_DEPTH:
         return
@@ -171,7 +181,7 @@ def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
                 output.append((raw, "string"))
         else:
             path = _resolve_hashed_path(
-                raw, value_type, hashtables, custom_file_paths
+                raw, value_type, hashtables, custom_file_paths, resolved_cache
             )
             if path and _is_asset_string(path):
                 output.append((
@@ -187,44 +197,51 @@ def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
         for item in value.data or ():
             _walk_typed_paths(
                 item, value.value_type, hashtables, output, next_depth,
-                custom_file_paths
+                custom_file_paths, resolved_cache
             )
     elif value_type in (BINType.POINTER, BINType.EMBED):
         for nested_field in value.data or ():
             _walk_typed_paths(
                 nested_field, nested_field.type, hashtables, output,
-                next_depth, custom_file_paths
+                next_depth, custom_file_paths, resolved_cache
             )
     elif value_type == BINType.MAP:
         for key, item in (value.data or {}).items():
             _walk_typed_paths(
                 key, value.key_type, hashtables, output, next_depth,
-                custom_file_paths
+                custom_file_paths, resolved_cache
             )
             _walk_typed_paths(
                 item, value.value_type, hashtables, output, next_depth,
-                custom_file_paths
+                custom_file_paths, resolved_cache
             )
     elif value_type == BINType.OPTION and value.data is not None:
         _walk_typed_paths(
             value.data, value.value_type, hashtables, output, next_depth,
-            custom_file_paths
+            custom_file_paths, resolved_cache
         )
 
 
-def _walk_field_paths(field, hashtables, output, depth=0, custom_file_paths=None):
+def _walk_field_paths(field, hashtables, output, depth=0,
+                      custom_file_paths=None, resolved_cache=None):
     _walk_typed_paths(
-        field, field.type, hashtables, output, depth, custom_file_paths
+        field, field.type, hashtables, output, depth,
+        custom_file_paths, resolved_cache
     )
 
-def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None):
+
+def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None,
+                       resolved_cache=None):
     paths = []
     for entry in bin_file.entries or ():
         for field in entry.data or ():
-            _walk_field_paths(field, hashtables, paths, 0, custom_file_paths)
+            _walk_field_paths(
+                field, hashtables, paths, 0, custom_file_paths, resolved_cache
+            )
     for patch in bin_file.patches or ():
         _walk_typed_paths(
-            patch.data, patch.type, hashtables, paths, 0, custom_file_paths
+            patch.data, patch.type, hashtables, paths, 0,
+            custom_file_paths, resolved_cache
         )
     return paths
 
@@ -309,6 +326,7 @@ class Bum:
         self.linked_bins = {}
         self.default_prefix = DEFAULT_PREFIX
         self._asset_prefixes = {}
+        self._resolved_path_cache = None
 
         self._relative_files = {}
         self._custom_file_paths = {}
@@ -325,6 +343,7 @@ class Bum:
             self.entry_name = {}
             self.linked_bins = {}
             self._asset_prefixes = {}
+            self._resolved_path_cache = None
             self._relative_files = {}
             self._custom_file_paths = {}
             self._scan_cache = {}
@@ -354,6 +373,8 @@ class Bum:
                     path = line.strip().replace("\\", "/")
                     if path and not path.startswith("#"):
                         normalized_path = _relative_path(path)
+                        if normalized_path in self._relative_files:
+                            continue
                         self._custom_file_paths.setdefault(
                             WADHasher.normalized_path_to_hex(normalized_path),
                             normalized_path,
@@ -503,7 +524,7 @@ class Bum:
                 found = []
                 _walk_field_paths(
                     field, hash_helper.Storage.hashtables, found, 0,
-                    self._custom_file_paths
+                    self._custom_file_paths, self._resolved_path_cache
                 )
                 for path, kind in found:
                     if not _is_copyable_asset(path):
@@ -524,7 +545,7 @@ class Bum:
             found = []
             _walk_typed_paths(
                 patch.data, patch.type, hash_helper.Storage.hashtables,
-                found, 0, self._custom_file_paths
+                found, 0, self._custom_file_paths, self._resolved_path_cache
             )
             for path, kind in found:
                 if _is_copyable_asset(path):
@@ -568,6 +589,7 @@ class Bum:
             if not selected:
                 return self.scanned_tree
 
+            self._resolved_path_cache = {}
             needs_hashes = self._scan_requires_hashes(selected)
             if needs_hashes:
                 hash_helper.Storage.read_all_hashes()
@@ -631,12 +653,14 @@ class Bum:
                 ))
                 return self.scanned_tree
             finally:
+                self._resolved_path_cache = None
                 if needs_hashes and not keep_hash_cache:
                     hash_helper.Storage.free_all_hashes()
 
     def _resolve_path(self, value, value_type, hashtables):
         return _resolve_hashed_path(
-            value, value_type, hashtables, self._custom_file_paths
+            value, value_type, hashtables, self._custom_file_paths,
+            self._resolved_path_cache
         )
 
     def _prefix_for_entry(self, entry_hash):
@@ -689,7 +713,8 @@ class Bum:
             for field in entry.data or ():
                 found = []
                 _walk_field_paths(
-                    field, hashtables, found, 0, self._custom_file_paths
+                    field, hashtables, found, 0, self._custom_file_paths,
+                    self._resolved_path_cache
                 )
                 for path, kind in found:
                     if self._skip_audio_reference(path, skip_audio_files):
@@ -700,7 +725,7 @@ class Bum:
             found = []
             _walk_typed_paths(
                 patch.data, patch.type, hashtables, found, 0,
-                self._custom_file_paths
+                self._custom_file_paths, self._resolved_path_cache
             )
             for path, kind in found:
                 if self._skip_audio_reference(path, skip_audio_files):
@@ -959,6 +984,7 @@ class Bum:
 
             output_dir = os.path.abspath(os.fspath(output_dir))
             hash_helper.Storage.read_all_hashes()
+            self._resolved_path_cache = {}
             try:
                 # Discover the selected linked-BIN graph iteratively. Every file is
                 # parsed once in this pass, and the visited set prevents cycles.
@@ -1157,5 +1183,6 @@ class Bum:
                 return result
             finally:
                 self._asset_prefixes = {}
+                self._resolved_path_cache = None
                 if not keep_hash_cache:
                     hash_helper.Storage.free_all_hashes()

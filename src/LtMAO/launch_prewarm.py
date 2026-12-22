@@ -19,7 +19,7 @@ PAGE_MODULES = {
     9: ('texsmart', 'mipmap_stripper'),
     10: ('bnk_tool',),
     11: ('wiwawe',),
-    12: ('sco2scb',),
+    12: ('troygrade',),
     13: ('winLT', 'tex_thumbnail_provider'),
 }
 

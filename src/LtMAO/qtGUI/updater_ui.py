@@ -22,9 +22,16 @@ KEY_DONT_ASK = 'updater.dont_ask_again'  # default: off
 # failing update can never turn into a restart loop.
 KEY_AUTO_TRIED = 'updater.auto_install_tried'
 
-# Worker names that belong to the updater itself; anything else running is the
-# user's work (extraction, packing, conversion...).
-UPDATER_THREADS = ('check_updates', 'update_check', 'update_ltmao')
+# Workers that do not count as "the user is running a task": the updater's own,
+# plus background workers that live for the whole session or only refresh the
+# interface (bnk_tool's auto-play loop is started when the page is built, which
+# now happens at startup). Anything else is user work (extraction, packing,
+# conversion...) and must not be cut off by an automatic restart.
+AMBIENT_THREADS = (
+    'check_updates', 'update_check', 'update_ltmao',
+    'bnk_tool.auto_play', 'tex_thumbnail_provider',
+    'sync_changelog', 'create_launch_shortcut', 'hash_helper_sizes',
+)
 
 qtwidgets = None          # set by qtGUI before use
 _bridge = None
@@ -56,7 +63,7 @@ def busy_with_other_work():
     """True while a tool is running a task; an automatic restart must wait."""
     with helper.SafeThread._lock:
         return any(
-            worker is not None and name not in UPDATER_THREADS
+            worker is not None and name not in AMBIENT_THREADS
             for name, worker in helper.SafeThread.cached.items()
         )
 

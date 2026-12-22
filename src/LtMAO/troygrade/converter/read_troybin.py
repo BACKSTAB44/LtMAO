@@ -369,7 +369,8 @@ def read_troybin(
                         format_value(
                         property_value_part, assigned_property.get("troybinType", ""),
                         default_assets_path, update_file_types,
-                        texture_extension=texture_extension
+                        texture_extension=texture_extension,
+                        modern=values_override is not None
                     ))
 
                     if formatted_value == INVALID and assigned_property.get("simpleValue"):
@@ -380,7 +381,8 @@ def read_troybin(
                                 format_value(
                                     property_value_part, sv_type,
                                     default_assets_path, update_file_types,
-                                    texture_extension=texture_extension
+                                    texture_extension=texture_extension,
+                        modern=values_override is not None
                                 ))
 
                     # Additional fallback: try common format types if still invalid
@@ -392,7 +394,8 @@ def read_troybin(
                                 format_value(
                                 property_value_part, fallback_type,
                                 default_assets_path, update_file_types,
-                                texture_extension=texture_extension
+                                texture_extension=texture_extension,
+                        modern=values_override is not None
                             ))
                             if formatted_value != INVALID:
                                 break

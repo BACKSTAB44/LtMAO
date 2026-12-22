@@ -340,8 +340,7 @@ class _BumpathCheckDelegate(QStyledItemDelegate):
             Qt.CheckState.Unchecked
             if is_checked else Qt.CheckState.Checked
         )
-        # This is the proxy model; setData forwards to the compact source
-        # model, which emits checkedChanged and schedules the debounced scan.
+        # The skin model emits checkedChanged and schedules the debounced scan.
         return bool(
             model.setData(index, next_state, Qt.ItemDataRole.CheckStateRole)
         )

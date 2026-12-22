@@ -347,7 +347,7 @@ class BumpathRegressionTests(unittest.TestCase):
             "assets/bum/characters/rengar/skins/body.skn",
         )
 
-    def test_vfx_split_prunes_unreferenced_linked_bins_and_keeps_used_animation_bin(self):
+    def test_vfx_split_drops_duplicate_linked_bin_providers_in_load_order(self):
         module = bumpath.pyRitoFile.bin
         with tempfile.TemporaryDirectory() as output:
             bin_path = os.path.join(
@@ -357,14 +357,14 @@ class BumpathRegressionTests(unittest.TestCase):
                 type="vfx-class",
                 data=[
                     module.BINField(
-                        hash="22222222",
-                        type=module.BINType.STRING,
-                        data="assets/characters/rengar/vfx/particle.skn",
-                    ),
-                    module.BINField(
                         hash="22222223",
                         type=module.BINType.LINK,
                         data="55555555",
+                    ),
+                    module.BINField(
+                        hash="22222224",
+                        type=module.BINType.LINK,
+                        data="22222222",
                     ),
                 ],
             )
@@ -395,7 +395,12 @@ class BumpathRegressionTests(unittest.TestCase):
                     patches=[],
                 ),
                 "animation": SimpleNamespace(
-                    entries=[SimpleNamespace(hash="11111111")],
+                    # This earlier dependency provides both LINK targets
+                    # otherwise duplicated by old_base_ssw and old_allskins.
+                    entries=[
+                        SimpleNamespace(hash="11111111"),
+                        SimpleNamespace(hash="22222222"),
+                    ],
                     links=[],
                     patches=[],
                 ),
@@ -404,9 +409,11 @@ class BumpathRegressionTests(unittest.TestCase):
                     links=[],
                     patches=[],
                 ),
-                # old_allskins.bin is intentionally unavailable in the source
-                # set; its link should still be dropped because the surviving
-                # LINK target is already provided by the animation BIN.
+                "old-allskins": SimpleNamespace(
+                    entries=[SimpleNamespace(hash="22222222")],
+                    links=[],
+                    patches=[],
+                ),
             }
             source_keys = {
                 "data/characters/rengar/rengar.bin": "character-root",
@@ -439,6 +446,11 @@ class BumpathRegressionTests(unittest.TestCase):
                     output_bin_objects=output_bins,
                 )
 
+                # The full Bumpath export also prunes the dependency lists
+                # within retained linked BINs before doing this reachability pass.
+                self.engine._prune_bin_dependencies(
+                    linked_bins["animation"], linked_bins
+                )
                 reachable = self.engine._reachable_bin_keys(
                     ["root"],
                     {"root": parsed, **linked_bins},
@@ -453,15 +465,9 @@ class BumpathRegressionTests(unittest.TestCase):
                     "DATA/Rengar_vfx_skin0.bin",
                 ],
             )
-            self.assertEqual(
-                output_bins[split_path].links,
-                ["data/characters/rengar/rengar.bin"],
-            )
+            self.assertEqual(output_bins[split_path].links, [])
             self.assertEqual(reachable, {"root", "animation"})
-            self.assertEqual(
-                [entry for entry in parsed.entries],
-                [regular_entry],
-            )
+            self.assertEqual(parsed.entries, [regular_entry])
             self.assertEqual(output_bins[split_path].entries, [vfx_entry])
 
     def test_split_vfx_does_not_split_in_memory_bin_after_output_was_removed(self):

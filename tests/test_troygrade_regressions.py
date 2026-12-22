@@ -139,6 +139,67 @@ SimulateEveryFrame=1
         self.assertIn("objectPath", result)
 
 
+    @staticmethod
+    def _extract_group_block(text, marker):
+        start = text.index(marker)
+        opening = text.index("{", start)
+        depth = 0
+        for index in range(opening, len(text)):
+            if text[index] == "{":
+                depth += 1
+            elif text[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[opening:index + 1]
+        raise AssertionError(f"Unclosed BIN group: {marker}")
+
+    def test_scale_curve_uses_base_scale_and_p_suffixes_are_probability_tables(self):
+        # Regression for Q_Tar: P1/P2 are probability-table values, while
+        # numbered entries are the vector animation's time/value samples.
+        troy_text = """[Q_Tar]
+p-scale=15.0
+p-scale1=0.0 1.0
+p-scale2=0.5 1.0
+p-scale3=1.0 1.0
+p-scaleP1=0.0 0.4
+p-scaleP2=1.0 1.2
+p-quadrot=0.0 0.0 0.0
+p-quadrotP1=0.0 0.25
+p-rotvel=0.0 0.0 0.0
+p-rotvelP1=0.0 0.5
+
+[System]
+GroupPart1="Q_Tar"
+GroupPart1Type="Simple"
+"""
+        result = convert_troy_text(troy_text, "Rengar_Base_Q_Tar.troybin")
+
+        scale = self._extract_group_block(
+            result, "birthScale0: embed = ValueVector3"
+        )
+        self.assertIn("constantValue: vec3 = { 15, 15, 15 }", scale)
+        self.assertIn("keyTimes: list[f32]", scale)
+        self.assertIn("0.4", scale)
+        self.assertIn("1.2", scale)
+        self.assertRegex(
+            scale,
+            r"times: list\\[f32\\] = \\{\\s*0\\s*\\}\\s*"
+            r"values: list\\[vec3\\] = \\{\\s*"
+            r"\\{\\s*15,\\s*15,\\s*15\\s*\\}\\s*\\}",
+        )
+
+        rotation = self._extract_group_block(
+            result, "birthRotation0: embed = ValueVector3"
+        )
+        self.assertIn("keyValues: list[f32]", rotation)
+        self.assertIn("0.25", rotation)
+
+        rotational_velocity = self._extract_group_block(
+            result, "birthRotationalVelocity0: embed = ValueVector3"
+        )
+        self.assertIn("keyValues: list[f32]", rotational_velocity)
+        self.assertIn("0.5", rotational_velocity)
+
     def test_dictionary_and_schema_properties_are_translated(self):
         troy_text = """[Base_Hunter]
 e-life=1

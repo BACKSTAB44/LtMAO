@@ -3,7 +3,7 @@
 The Qt frontend keeps LtMAO's existing workflow.  This module provides the
 Bumpath engine: source indexing, cached/cycle-safe dependency scanning,
 string and hashed-reference repathing, linked BIN combining, VFX splitting,
-and protected VFX-asset consolidation.
+and preserving shared asset paths across linked BINs.
 """
 from LtMAO import lepath, pyRitoFile, hash_helper
 
@@ -863,7 +863,11 @@ class Bum:
 
     def bum(self, output_dir, ignore_missing=False, combine_linked=False,
             split_vfx=True, consolidate_assets=True, skip_audio_files=False):
-        """Write repathed BINs/assets while preserving each asset's relative hierarchy."""
+        """Write repathed BINs/assets while preserving each asset's relative hierarchy.
+
+        consolidate_assets is retained as an ignored compatibility argument;
+        assets are no longer moved into skin-specific folders.
+        """
         with self._scan_lock:
             selected = [
                 key for key, checked in self.source_bins.items()

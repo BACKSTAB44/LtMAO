@@ -621,7 +621,9 @@ class BumpathRegressionTests(unittest.TestCase):
                 key: os.path.exists(output_path(key))
                 for key in ("animation", "old_base", "old_allskins")
             }
-            split_output = os.path.join(output, "data", "Rengar_vfx_skin0.bin")
+            # The physical filename is lowercase; the BIN dependency link
+            # deliberately preserves the engine-facing DATA/ capitalization.
+            split_output = os.path.join(output, "data", "rengar_vfx_skin0.bin")
             vfx_output_exists = os.path.isfile(split_output)
             vfx_count = None
             if vfx_output_exists:

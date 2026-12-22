@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile Bumpath and GUI modules
-        run: python -m compileall -q src/LtMAO/bumpath.py src/LtMAO/bumpath_worker.py src/LtMAO/pyRitoFile/bin.py src/LtMAO/qtGUI/control.py src/gui.py
+        run: python -m compileall -q src/LtMAO/bumpath.py src/LtMAO/bumpath_worker.py src/LtMAO/pyRitoFile/bin.py src/LtMAO/qtGUI/control.py src/LtMAO/qtGUI/log.py src/gui.py
       - name: Run Bumpath regressions
         env:
           PYTHONPATH: src

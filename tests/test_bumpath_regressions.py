@@ -165,13 +165,120 @@ class BumpathRegressionTests(unittest.TestCase):
                 with open(full_path, "wb") as handle:
                     handle.write(b"test")
 
-            count = self.engine._write_files_manifest(output)
+            empty_dir = os.path.join(output, "assets", "empty", "nested")
+            os.makedirs(empty_dir, exist_ok=True)
+            with patch.object(
+                bumpath.os, "walk", wraps=os.walk
+            ) as walk:
+                count = self.engine._write_files_manifest(output)
+
+            self.assertEqual(walk.call_count, 1)
+            self.assertFalse(
+                os.path.exists(os.path.join(output, "assets", "empty"))
+            )
             manifest_path = os.path.join(output, "files.txt")
             with open(manifest_path, "r", encoding="utf-8") as handle:
                 manifest_paths = set(handle.read().splitlines())
 
             self.assertEqual(count, len(expected_paths))
             self.assertEqual(manifest_paths, expected_paths)
+
+
+    def test_source_key_caches_repeated_missing_path_hashes(self):
+        path = "assets/characters/rengar/animations/base_idle.anm"
+        with patch.object(
+            bumpath.WADHasher, "raw_to_hex", return_value="missing-key"
+        ) as hasher:
+            for _ in range(5):
+                self.assertIsNone(self.engine._source_key(path))
+        hasher.assert_called_once_with(path)
+
+    def test_source_key_cache_is_invalidated_when_new_source_is_added(self):
+        relative_path = "assets/characters/rengar/animations/base_idle.anm"
+        with tempfile.TemporaryDirectory() as source:
+            full_path = os.path.join(source, *relative_path.split("/"))
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            with open(full_path, "wb") as handle:
+                handle.write(b"animation")
+
+            with patch.object(
+                bumpath.WADHasher,
+                "raw_to_hex",
+                side_effect=lambda value: "key:" + bumpath._relative_path(value),
+            ):
+                self.assertIsNone(self.engine._source_key(relative_path))
+                self.engine.add_source_dirs([source])
+                self.assertIsNotNone(self.engine._source_key(relative_path))
+
+    def test_repath_cache_reuses_hashed_file_transformations_and_side_effects(self):
+        path = "assets/characters/rengar/animations/base_idle.anm"
+        self.engine._repath_value_cache = {}
+        first_map = {}
+        second_map = {}
+        with (
+            patch.object(self.engine, "_resolve_path", return_value=path) as resolve,
+            patch.object(self.engine, "_source_key", return_value="source-key"),
+            patch.object(
+                bumpath.WADHasher, "raw_to_hex", return_value="fedcba9876543210"
+            ) as encode,
+        ):
+            first = self.engine._repath_typed_value(
+                "0123456789abcdef", bumpath.BINType.FILE, "default", {}, first_map
+            )
+            second = self.engine._repath_typed_value(
+                "0123456789abcdef", bumpath.BINType.FILE, "default", {}, second_map
+            )
+
+        self.assertEqual(first, "fedcba9876543210")
+        self.assertEqual(second, first)
+        self.assertEqual(second_map, first_map)
+        resolve.assert_called_once()
+        encode.assert_called_once()
+
+    def test_bumpath_emits_flushed_start_log_before_hash_loading(self):
+        events = []
+        engine = bumpath.Bum()
+        engine.source_bins = {"selected": True}
+        engine.source_files = {
+            "selected": (
+                "root.bin",
+                "data/characters/rengar/skins/skin0.bin",
+            )
+        }
+
+        def record_print(*args, **kwargs):
+            events.append(("print", args[0], kwargs))
+
+        def record_hash_load():
+            events.append(("hash_load",))
+
+        empty_bin = SimpleNamespace(links=[], entries=[], patches=[])
+        with tempfile.TemporaryDirectory() as output:
+            with (
+                patch("builtins.print", side_effect=record_print),
+                patch.object(
+                    bumpath.hash_helper.Storage,
+                    "read_all_hashes",
+                    side_effect=record_hash_load,
+                ),
+                patch.object(bumpath.hash_helper.Storage, "free_all_hashes"),
+                patch.object(bumpath.hash_helper.Storage, "hashtables", {}),
+                patch.object(bumpath, "_read_bin", return_value=empty_bin),
+                patch.object(bumpath, "_write_bin"),
+                patch.object(engine, "_repath_bin_contents"),
+                patch.object(engine, "_collect_references_for_bin", return_value=set()),
+            ):
+                engine.bum(
+                    output,
+                    split_vfx=False,
+                    keep_hash_cache=True,
+                )
+
+        self.assertGreaterEqual(len(events), 2)
+        self.assertEqual(events[0][0], "print")
+        self.assertIn("bumpath: Start:", events[0][1])
+        self.assertTrue(events[0][2].get("flush"))
+        self.assertEqual(events[1][0], "hash_load")
 
     def test_custom_prefix_lookup_normalizes_bin_entry_hash(self):
         self.engine.entry_prefix["12345678"] = "rengar"

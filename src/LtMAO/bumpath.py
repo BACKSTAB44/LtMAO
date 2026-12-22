@@ -20,6 +20,9 @@ BINType = pyRitoFile.bin.BINType
 BINHasher = pyRitoFile.bin.BINHasher
 WADHasher = pyRitoFile.wad.WADHasher
 MAX_VALUE_DEPTH = 64
+MAX_SOURCE_KEY_CACHE_ENTRIES = 32768
+MAX_REPATH_CACHE_ENTRIES = 32768
+_CACHE_MISS = object()
 DEFAULT_PREFIX = "bum"
 AUDIO_FILE_EXTENSIONS = (".bnk", ".wpk", ".wem", ".ogg", ".wav", ".mp3")
 OPTIONAL_AUDIO_EXTENSIONS = (".bnk", ".wpk")
@@ -334,8 +337,14 @@ def _write_bin(bin_file, path):
     bin_file.write(_long_path(path))
 
 
-def _copy_file(source, destination):
-    os.makedirs(_long_path(os.path.dirname(destination)), exist_ok=True)
+def _copy_file(source, destination, created_dirs=None):
+    parent = os.path.dirname(os.fspath(destination))
+    if parent:
+        cache_key = os.path.normcase(os.path.abspath(parent))
+        if created_dirs is None or cache_key not in created_dirs:
+            os.makedirs(_long_path(parent), exist_ok=True)
+            if created_dirs is not None:
+                created_dirs.add(cache_key)
     shutil.copy2(_long_path(source), _long_path(destination))
 
 
@@ -369,6 +378,8 @@ class Bum:
 
         self._relative_files = {}
         self._custom_file_paths = {}
+        self._source_key_cache = {}
+        self._repath_value_cache = None
         self._scan_cache = {}
         self._scan_lock = threading.RLock()
 
@@ -386,6 +397,8 @@ class Bum:
             self._resolved_path_cache = None
             self._relative_files = {}
             self._custom_file_paths = {}
+            self._source_key_cache = {}
+            self._repath_value_cache = None
             self._scan_cache = {}
 
     def _index_source_file(self, full_path, relative_path):
@@ -464,19 +477,28 @@ class Bum:
             # A new folder can satisfy old links or replace an index alias.
             # Rebuild only metadata; the next scan will parse the new graph once.
             self._scan_cache.clear()
+            self._source_key_cache.clear()
             self.scanned_tree = {}
 
     def _source_key(self, path):
         normalized = _relative_path(path)
-        key = self._relative_files.get(normalized)
-        if key is not None:
-            return key
-        key = unify_path(normalized)
-        if key in self.source_files:
-            return key
-        return None
+        cached = self._source_key_cache.get(normalized, _CACHE_MISS)
+        if cached is not _CACHE_MISS:
+            return cached
 
-    def _copy_unchanged_audio_files(self, output_dir):
+        key = self._relative_files.get(normalized)
+        if key is None:
+            key = unify_path(normalized)
+            if key not in self.source_files:
+                key = None
+
+        # Missing paths are cached too: base-game references often repeat
+        # across many BIN fields, and hashing each one again is unnecessary.
+        if len(self._source_key_cache) < MAX_SOURCE_KEY_CACHE_ENTRIES:
+            self._source_key_cache[normalized] = key
+        return key
+
+    def _copy_unchanged_audio_files(self, output_dir, created_dirs=None):
         """Copy selected audio files byte-for-byte to their original paths."""
         copied = set()
         for source_file, relative_path in self.source_files.values():
@@ -487,28 +509,55 @@ class Bum:
                 continue
             copied.add(output_rel)
             destination = _safe_join(output_dir, output_rel)
-            _copy_file(source_file, destination)
+            _copy_file(source_file, destination, created_dirs=created_dirs)
         return len(copied)
 
     def _write_files_manifest(self, output_dir):
-        """Write every relative file path present in the completed mod folder."""
-        paths = set()
+        """Write the file manifest and remove empty output folders in one walk."""
+        paths = []
         output_root = _long_path(output_dir)
-        for root, dirs, files in os.walk(output_root):
-            dirs.sort()
-            files.sort()
+        empty_directories = set()
+
+        # A bottom-up traversal lets us prune directories after their children
+        # have been visited, avoiding a second full walk of large mod outputs.
+        for root, dirs, files in os.walk(output_root, topdown=False):
             for filename in files:
                 full_path = os.path.join(root, filename)
                 relative_path = _relative_path(
                     os.path.relpath(full_path, output_root)
                 )
                 if relative_path and relative_path != "files.txt":
-                    paths.add(relative_path)
+                    paths.append(relative_path)
 
+            remaining_dirs = []
+            for directory in dirs:
+                child = os.path.join(root, directory)
+                if child in empty_directories:
+                    try:
+                        os.rmdir(_long_path(child))
+                        empty_directories.discard(child)
+                        continue
+                    except OSError:
+                        pass
+                elif os.path.islink(child):
+                    # os.walk does not descend through directory symlinks.
+                    # Preserve the old cleanup behavior for an empty symlink.
+                    try:
+                        if not os.listdir(_long_path(child)):
+                            os.rmdir(_long_path(child))
+                            continue
+                    except OSError:
+                        pass
+                remaining_dirs.append(directory)
+
+            if root != output_root and not files and not remaining_dirs:
+                empty_directories.add(root)
+
+        paths.sort()
         files_txt = os.path.join(output_dir, "files.txt")
         with open(_long_path(files_txt), "w", encoding="utf-8", newline="\n") as handle:
             if paths:
-                handle.write("\n".join(sorted(paths)) + "\n")
+                handle.write("\n".join(paths) + "\n")
         return len(paths)
 
     def _file_signature(self, full_path):
@@ -828,6 +877,21 @@ class Bum:
             is_field = _value_field(value)
             raw = value.data if is_field else value
             updated = raw
+            hash_path = None
+            cache_key = None
+            cache = self._repath_value_cache
+            if cache is not None and isinstance(raw, str):
+                cache_key = (value_type, raw, prefix, bool(skip_audio_files))
+                cached = cache.get(cache_key, _CACHE_MISS)
+                if cached is not _CACHE_MISS:
+                    cached_value, cached_hash_path = cached
+                    if cached_hash_path is not None:
+                        file_hash_paths[cached_value] = cached_hash_path
+                    if is_field:
+                        value.data = cached_value
+                        return value
+                    return cached_value
+
             if value_type == BINType.STRING:
                 if (
                     _is_asset_string(raw)
@@ -858,8 +922,11 @@ class Bum:
                     ):
                         updated = WADHasher.raw_to_hex(bumped)
                         file_hash_paths[updated] = bumped
+                        hash_path = bumped
                     else:
                         updated = BINHasher.raw_to_hex(bumped.lower())
+            if cache_key is not None and len(cache) < MAX_REPATH_CACHE_ENTRIES:
+                cache[cache_key] = (updated, hash_path)
             if is_field:
                 value.data = updated
                 return value
@@ -1246,9 +1313,13 @@ class Bum:
                     "bumpath: Error: No source BIN selected. Select at least one source BIN."
                 )
 
+            # Flush immediately so the GUI can show extraction has started even
+            # while the hash tables and BIN dependency graph are loading.
+            print("bumpath: Start: Extraction.", flush=True)
             output_dir = os.path.abspath(os.fspath(output_dir))
             hash_helper.Storage.read_all_hashes()
             self._resolved_path_cache = {}
+            self._repath_value_cache = {}
             try:
                 # Discover the selected linked-BIN graph iteratively. Every file is
                 # parsed once in this pass, and the visited set prevents cycles.
@@ -1524,7 +1595,11 @@ class Bum:
                     bin_outputs[key] = output_path
                     key_to_rel[key] = _relative_path(relative_path)
                     result["bins_processed"] += 1
-                    print(f"bumpath: Finish: Repath BIN {output_path}")
+
+                if result["bins_processed"]:
+                    print(
+                        f"bumpath: Finish: Repath {result['bins_processed']} BINs."
+                    )
 
                 # Write the VFX-only BINs after applying the same asset
                 # transformations as the remaining skin BIN entries.
@@ -1538,28 +1613,37 @@ class Bum:
 
                 # Copy every referenced file to its prefixed relative path.
                 copied = set()
+                created_copy_dirs = set()
                 for asset, asset_prefix in sorted(references, key=lambda item: (item[0].lower(), item[1])):
                     source_key = self._source_key(asset)
                     if source_key is None:
                         continue
                     source_file = self.source_files[source_key][0]
                     output_rel = _relative_path(bum_path(asset, asset_prefix))
-                    destination = _safe_join(output_dir, output_rel)
                     if output_rel in copied:
                         continue
                     copied.add(output_rel)
-                    _copy_file(source_file, destination)
+                    destination = _safe_join(output_dir, output_rel)
+                    _copy_file(
+                        source_file, destination, created_dirs=created_copy_dirs
+                    )
                     result["assets_copied"] += 1
-                    print(f"bumpath: Finish: Copy {destination}")
 
                 if skip_audio_files:
-                    preserved_audio = self._copy_unchanged_audio_files(output_dir)
+                    preserved_audio = self._copy_unchanged_audio_files(
+                        output_dir, created_dirs=created_copy_dirs
+                    )
                     result["assets_copied"] += preserved_audio
                     if preserved_audio:
                         print(
                             f"bumpath: Finish: Preserved {preserved_audio} audio files "
                             "at their original paths."
                         )
+
+                if result["assets_copied"]:
+                    print(
+                        f"bumpath: Finish: Copy {result['assets_copied']} assets."
+                    )
 
                 if combine_linked:
                     selected_roots = set(selected)
@@ -1626,23 +1710,13 @@ class Bum:
                             bin_outputs.pop(key, None)
 
                 # binToPY reads files.txt as a plain path list. Include every
-                # file now present under assets/ and data/, not only FILE hashes
-                # that happened to be rewritten during this Bumpath operation.
+                # file now present under assets/ and data/. The manifest walk
+                # also removes empty folders left after linked BIN combining.
                 manifest_count = self._write_files_manifest(output_dir)
                 print(
                     f"bumpath: Finish: Write {manifest_count} paths to "
                     f"{os.path.join(output_dir, 'files.txt')}."
                 )
-
-                # Remove empty folders left after combining linked BINs.
-                for root, dirs, files in os.walk(_long_path(output_dir), topdown=False):
-                    for directory in dirs:
-                        child = os.path.join(root, directory)
-                        try:
-                            if not os.listdir(_long_path(child)):
-                                os.rmdir(_long_path(child))
-                        except OSError:
-                            pass
 
                 print(
                     "bumpath: Finish: "
@@ -1655,5 +1729,6 @@ class Bum:
             finally:
                 self._asset_prefixes = {}
                 self._resolved_path_cache = None
+                self._repath_value_cache = None
                 if not keep_hash_cache:
                     hash_helper.Storage.free_all_hashes()

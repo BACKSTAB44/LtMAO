@@ -233,6 +233,12 @@ def read_troybin(
     }
     emitter_index_by_name = {}
     emitter_index_by_order = {}
+    unknown_seen = set()
+
+    def add_unknown(value):
+        if value not in unknown_seen:
+            unknown_seen.add(value)
+            troybin_data["unknown"].append(value)
 
     # Process each entry
     for entry in troybin_entries:
@@ -381,13 +387,11 @@ def read_troybin(
             # Track unknowns
             if not assigned_property.get("binGroup") and not needs_changes and not is_complex:
                 text = property_name if names_only else f"{entry['name']}: {property_name} = {property_value_part}"
-                if text not in troybin_data["unknown"]:
-                    troybin_data["unknown"].append(text)
+                add_unknown(text)
 
             if not entry_found and not is_complex:
                 text = property_name if names_only else f"{entry['name']}: {property_name} = {property_value_part}"
-                if text not in troybin_data["unknown"]:
-                    troybin_data["unknown"].append(text)
+                add_unknown(text)
 
             # Format the value and create property object
             formatted_value = None
@@ -460,8 +464,7 @@ def read_troybin(
                 else:
                     text = (f"{property_name} (unexpected amount of values)" if names_only
                             else f"{entry['name']}: {property_name} = {property_value_part}")
-                    if text not in troybin_data["unknown"]:
-                        troybin_data["unknown"].append(text)
+                    add_unknown(text)
 
         if not is_system:
             emitter_index = len(troybin_data["emitters"])

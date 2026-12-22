@@ -300,6 +300,24 @@ def _safe_join(root, relative):
     return destination
 
 
+def visible_tree_entry_hashes(scanned_tree, missing_only=False):
+    """Return scanned BIN-object rows that should be visible in the tree."""
+    visible = []
+    for entry_hash, references in (scanned_tree or {}).items():
+        if not references:
+            continue
+        if missing_only:
+            reference_values = (
+                references.values()
+                if isinstance(references, dict)
+                else references
+            )
+            if not any(not existed for existed, _path in reference_values):
+                continue
+        visible.append(entry_hash)
+    return visible
+
+
 def _read_bin(path):
     return pyRitoFile.bin.BIN().read(
         _long_path(path),

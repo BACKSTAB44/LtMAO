@@ -195,5 +195,19 @@ GroupPart4Type="complex"
         self.assertNotIn("unable to translate", result.lower())
 
 
+    def test_empty_emitter_placeholders_are_skipped(self):
+        from LtMAO.troygrade.converter.update_emitters import update_emitters
+
+        result = update_emitters([
+            {
+                "name": "EmptyPlaceholder",
+                "properties": [],
+                "order": 0,
+                "isSimple": False,
+            }
+        ])
+        self.assertEqual(result, [])
+
+
 if __name__ == "__main__":
     unittest.main()

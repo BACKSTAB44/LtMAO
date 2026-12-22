@@ -209,7 +209,7 @@ class CLI:
         print(f'sco2scb: {sco2scb.convert_path(src)}')
 
     @staticmethod
-    def troygrade(src, dst=None, output_kind='troy', legacy=False):
+    def troygrade(src, dst=None, output_kind='troy'):
         import os
         from LtMAO import troygrade
 
@@ -240,8 +240,7 @@ class CLI:
         output_root = os.path.abspath(dst) if dst else source_root
         successes = 0
         failures = 0
-        mode = 'legacy' if legacy else 'current'
-        print(f'troygrade: Start: {len(files)} file(s), {output_kind.upper()}, {mode}.')
+        print(f'troygrade: Start: {len(files)} file(s), {output_kind.upper()}.')
         for path in files:
             try:
                 if source_is_dir:
@@ -265,7 +264,6 @@ class CLI:
                 troygrade.convert_file(
                     path,
                     output_path,
-                    legacy=legacy,
                     output_kind=output_kind,
                 )
                 print(f'troygrade: {os.path.basename(path)} -> {output_path}')
@@ -573,10 +571,8 @@ def main():
 
         'troygrade_troy':       lambda src, dst: CLI.troygrade(src, dst, 'troy'),
         'troygrade_bin':        lambda src, dst: CLI.troygrade(src, dst, 'bin'),
-        'troygrade_bin_legacy': lambda src, dst: CLI.troygrade(src, dst, 'bin', True),
         'troygrade_dir_troy':       lambda src, dst: CLI.troygrade(src, dst, 'troy'),
         'troygrade_dir_bin':        lambda src, dst: CLI.troygrade(src, dst, 'bin'),
-        'troygrade_dir_bin_legacy': lambda src, dst: CLI.troygrade(src, dst, 'bin', True),
         'sco2scb':          lambda src, dst: CLI.sco2scb(src, dst),
 
         'uvee':             lambda src, dst: CLI.uvee(src),

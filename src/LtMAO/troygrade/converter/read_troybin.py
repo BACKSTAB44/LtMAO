@@ -360,25 +360,24 @@ def read_troybin(
                     if ov is not None:
                         assigned_property = dict(ov)
                         entry_found = True
-                    elif "MaterialOverride" in property_name and (
-                        "Texture" in property_name or "Priority" in property_name
-                    ):
-                        template_name = (
-                            "MaterialOverrideTexture"
-                            if "Texture" in property_name
-                            else "MaterialOverridePriority"
+                    elif property_name.startswith("MaterialOverride"):
+                        # Numbered material-override fields share the same
+                        # schema template: MaterialOverride1BlendMode maps to
+                        # MaterialOverrideBlendMode, with "1" identifying the
+                        # VfxMaterialOverrideDefinitionData record.
+                        match = re.fullmatch(
+                            r"MaterialOverride(\\d+)([A-Za-z][A-Za-z0-9]*)",
+                            property_name,
                         )
-                        ov = other_index.get(template_name)
-                        if ov is not None:
-                            def_id = (
-                                property_name.replace("MaterialOverride", "")
-                                .replace("Texture", "")
-                                .replace("Priority", "")
-                            )
-                            assigned_property = dict(ov)
-                            assigned_property["definitionId"] = def_id
-                            entry_found = True
-                            needs_changes = True
+                        if match:
+                            definition_id, field_name = match.groups()
+                            template_name = f"MaterialOverride{field_name}"
+                            ov = other_index.get(template_name)
+                            if ov is not None:
+                                assigned_property = dict(ov)
+                                assigned_property["definitionId"] = definition_id
+                                entry_found = True
+                                needs_changes = True
 
             # Check for complex GroupPartType (case insensitive)
             is_complex = ("GroupPart" in property_name and "Type" in property_name and

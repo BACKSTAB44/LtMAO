@@ -54,7 +54,7 @@ def _get_parent_attr(prop, attr, default=""):
     return default
 
 
-def create_bin(troybin, default_file_path):
+def create_bin(troybin, default_file_path, *, modern=False):
     bin_name = troybin["fileName"]
     bin_data = {
         "name": bin_name,
@@ -246,13 +246,17 @@ def create_bin(troybin, default_file_path):
             "binGroupType": "string", "binPropertyName": "", "binPropertyType": "",
             "value": f'"{default_file_path + "/" if default_file_path else ""}{bin_name}"',
         }]},
-        {"name": "objectPath", "members": [{
-            "troybinName": "", "troybinType": "STRING_PATH",
-            "binGroup": {"name": "objectPath", "members": [], "structure": "SimpleProperty", "order": 308},
-            "binGroupType": "hash", "binPropertyName": "", "binPropertyType": "",
-            "value": f'"{default_file_path + "/" if default_file_path else ""}{bin_name}"',
-        }]},
     ]
+
+    if modern:
+        sys_props.append({
+            "name": "objectPath", "members": [{
+                "troybinName": "", "troybinType": "STRING_PATH",
+                "binGroup": {"name": "objectPath", "members": [], "structure": "SimpleProperty", "order": 308},
+                "binGroupType": "hash", "binPropertyName": "", "binPropertyType": "",
+                "value": f'"{default_file_path + "/" if default_file_path else ""}{bin_name}"',
+            }]
+        })
 
     for sp in troybin.get("system", []):
         bg = sp.get("binGroup")

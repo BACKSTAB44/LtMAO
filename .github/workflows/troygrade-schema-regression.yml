@@ -1,0 +1,52 @@
+name: Troygrade schema regression
+
+on:
+  push:
+    branches:
+      - feature/troygrade
+
+jobs:
+  troygrade-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout Old Rengar Rebirth sample assets
+        uses: actions/checkout@v4
+        with:
+          repository: BACKSTAB44/Old-Rengar-Rebirth
+          path: old-rengar-rebirth
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile Troygrade
+        run: python -m compileall -q src/LtMAO/troygrade
+      - name: Run unit regression tests
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+      - name: Decode and convert actual Skin02 R Cas Troybin
+        env:
+          PYTHONPATH: src
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from LtMAO.troygrade import decode_troybin, convert_troy_text
+
+          source = Path(
+              "old-rengar-rebirth/Projects/Season 4, 6 Files/"
+              "S6 Rengar/DATA/Characters/Rengar/Skins/Skin02/"
+              "Particles/Rengar_Skin02_R_Cas.troybin"
+          )
+          raw = source.read_bytes()
+          preview = decode_troybin(raw)
+          output = convert_troy_text(preview, source.name)
+
+          for emitter in ("Stealth_Swirls", "Stealth_Swirls_Add", "Avatar"):
+              assert emitter in preview, f"Missing decoded emitter: {emitter}"
+          assert "VfxEmitterDefinitionData" in output
+          assert "objectPath" in output
+          print(
+              f"Skin02 R Cas: {len(raw)} bytes decoded; "
+              f"{len(preview)} TROY chars; {len(output)} BIN chars."
+          )
+          PY

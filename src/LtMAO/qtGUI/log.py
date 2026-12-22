@@ -33,7 +33,7 @@ class Log(QObject):
 
     def write_log(self, msg):
         # Safe to call from any thread: only queues the line.
-        self._pending.append(f'[{datetime.now().time()}] {msg}')
+        self._pending.append(f'[{datetime.now().strftime("%H:%M:%S")}] {msg}')
 
     def flush(self):
         pending = self._pending

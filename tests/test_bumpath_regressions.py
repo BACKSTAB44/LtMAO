@@ -165,13 +165,71 @@ class BumpathRegressionTests(unittest.TestCase):
                 with open(full_path, "wb") as handle:
                     handle.write(b"test")
 
-            count = self.engine._write_files_manifest(output)
+            empty_dir = os.path.join(output, "assets", "empty", "nested")
+            os.makedirs(empty_dir, exist_ok=True)
+            with patch.object(
+                bumpath.os, "walk", wraps=os.walk
+            ) as walk:
+                count = self.engine._write_files_manifest(output)
+
+            self.assertEqual(walk.call_count, 1)
+            # The manifest writer does not own directory cleanup; Bumpath
+            # performs that as a separate bottom-up pass after writing it.
+            self.assertTrue(
+                os.path.isdir(os.path.join(output, "assets", "empty", "nested"))
+            )
             manifest_path = os.path.join(output, "files.txt")
             with open(manifest_path, "r", encoding="utf-8") as handle:
                 manifest_paths = set(handle.read().splitlines())
 
             self.assertEqual(count, len(expected_paths))
             self.assertEqual(manifest_paths, expected_paths)
+
+
+    def test_bumpath_emits_flushed_start_log_before_hash_loading(self):
+        events = []
+        engine = bumpath.Bum()
+        engine.source_bins = {"selected": True}
+        engine.source_files = {
+            "selected": (
+                "root.bin",
+                "data/characters/rengar/skins/skin0.bin",
+            )
+        }
+
+        def record_print(*args, **kwargs):
+            events.append(("print", args[0], kwargs))
+
+        def record_hash_load():
+            events.append(("hash_load",))
+
+        empty_bin = SimpleNamespace(links=[], entries=[], patches=[])
+        with tempfile.TemporaryDirectory() as output:
+            with (
+                patch("builtins.print", side_effect=record_print),
+                patch.object(
+                    bumpath.hash_helper.Storage,
+                    "read_all_hashes",
+                    side_effect=record_hash_load,
+                ),
+                patch.object(bumpath.hash_helper.Storage, "free_all_hashes"),
+                patch.object(bumpath.hash_helper.Storage, "hashtables", {}),
+                patch.object(bumpath, "_read_bin", return_value=empty_bin),
+                patch.object(bumpath, "_write_bin"),
+                patch.object(engine, "_repath_bin_contents"),
+                patch.object(engine, "_collect_references_for_bin", return_value=set()),
+            ):
+                engine.bum(
+                    output,
+                    split_vfx=False,
+                    keep_hash_cache=True,
+                )
+
+        self.assertGreaterEqual(len(events), 2)
+        self.assertEqual(events[0][0], "print")
+        self.assertIn("bumpath: Start:", events[0][1])
+        self.assertTrue(events[0][2].get("flush"))
+        self.assertEqual(events[1][0], "hash_load")
 
     def test_custom_prefix_lookup_normalizes_bin_entry_hash(self):
         self.engine.entry_prefix["12345678"] = "rengar"
@@ -315,6 +373,419 @@ class BumpathRegressionTests(unittest.TestCase):
             self.assertEqual(parsed.links, ["DATA/Rengar_vfx_skin0.bin"])
             self.assertEqual(len(captured), 2)
             self.assertEqual(captured[0][0].entries, [vfx_entry])
+
+    def test_repath_bin_contents_preserves_dependency_link_paths(self):
+        module = bumpath.pyRitoFile.bin
+        link_paths = [
+            "data/characters/rengar/animations/skin0.bin",
+            "DATA/Rengar_vfx_skin0.bin",
+        ]
+        bin_file = SimpleNamespace(
+            links=list(link_paths),
+            entries=[
+                SimpleNamespace(
+                    hash="11111111",
+                    data=[
+                        module.BINField(
+                            hash="22222222",
+                            type=module.BINType.STRING,
+                            data="assets/characters/rengar/skins/body.skn",
+                        )
+                    ],
+                )
+            ],
+            patches=[],
+        )
+
+        self.engine._repath_bin_contents(bin_file, {}, {})
+
+        self.assertEqual(bin_file.links, link_paths)
+        self.assertEqual(
+            bin_file.entries[0].data[0].data,
+            "assets/bum/characters/rengar/skins/body.skn",
+        )
+
+    def test_vfx_split_moves_linked_vfx_and_support_entries(self):
+        module = bumpath.pyRitoFile.bin
+        with tempfile.TemporaryDirectory() as output:
+            bin_path = os.path.join(
+                output, "data", "characters", "rengar", "skins", "skin0.bin"
+            )
+            root_vfx = SimpleNamespace(
+                hash="00000001",
+                type="vfx-class",
+                data=[],
+            )
+            regular_entry = SimpleNamespace(
+                hash="00000002",
+                type="regular-class",
+                data=[
+                    module.BINField(
+                        hash="00000011",
+                        type=module.BINType.LINK,
+                        data="11111111",
+                    ),
+                    module.BINField(
+                        hash="00000012",
+                        type=module.BINType.LINK,
+                        data="33333333",
+                    ),
+                    module.BINField(
+                        hash="00000013",
+                        type=module.BINType.LINK,
+                        data="44444444",
+                    ),
+                    module.BINField(
+                        hash="00000014",
+                        type=module.BINType.LINK,
+                        data="22222222",
+                    ),
+                ],
+            )
+            parsed = SimpleNamespace(
+                entries=[root_vfx, regular_entry],
+                links=[
+                    "data/characters/rengar/rengar.bin",
+                    "data/characters/rengar/animations/skin0.bin",
+                    "data/characters/rengar/old_base_ssw.bin",
+                    "data/characters/rengar/old_allskins.bin",
+                ],
+                patches=[],
+            )
+            animation_entry = SimpleNamespace(
+                hash="11111111",
+                type="animation-class",
+                data=[],
+            )
+            old_base_vfx = [
+                SimpleNamespace(hash="aaaa0001", type="vfx-class", data=[]),
+                SimpleNamespace(hash="aaaa0002", type="vfx-class", data=[]),
+            ]
+            old_allskins_vfx = [
+                SimpleNamespace(hash="bbbb0001", type="vfx-class", data=[]),
+                SimpleNamespace(hash="bbbb0002", type="vfx-class", data=[]),
+            ]
+            texture_resource = SimpleNamespace(
+                hash="33333333", type="texture-resource", data=[]
+            )
+            contextual_action = SimpleNamespace(
+                hash="44444444", type="contextual-action", data=[]
+            )
+            linked_bins = {
+                "character-root": SimpleNamespace(
+                    entries=[], links=[], patches=[]
+                ),
+                "animation": SimpleNamespace(
+                    entries=[animation_entry], links=[], patches=[]
+                ),
+                "old-base": SimpleNamespace(
+                    entries=list(old_base_vfx), links=[], patches=[]
+                ),
+                "old-allskins": SimpleNamespace(
+                    entries=old_allskins_vfx + [
+                        texture_resource, contextual_action
+                    ],
+                    links=[],
+                    patches=[],
+                ),
+            }
+            source_keys = {
+                "data/characters/rengar/rengar.bin": "character-root",
+                "data/characters/rengar/animations/skin0.bin": "animation",
+                "data/characters/rengar/old_base_ssw.bin": "old-base",
+                "data/characters/rengar/old_allskins.bin": "old-allskins",
+            }
+            output_bins = {}
+
+            with (
+                patch.object(
+                    bumpath.BINHasher,
+                    "raw_to_hex",
+                    return_value="vfx-class",
+                ),
+                patch.object(
+                    self.engine,
+                    "_source_key",
+                    side_effect=lambda path: source_keys.get(
+                        bumpath._relative_path(path)
+                    ),
+                ),
+            ):
+                split_path = self.engine._split_vfx_bin(
+                    bin_path,
+                    output,
+                    bin_file=parsed,
+                    linked_bin_files=linked_bins,
+                    write=False,
+                    output_bin_objects=output_bins,
+                )
+
+                reachable = self.engine._reachable_bin_keys(
+                    ["root"],
+                    {"root": parsed, **linked_bins},
+                    {"root": output_bins[split_path]},
+                )
+
+            self.assertEqual(
+                parsed.links,
+                [
+                    "data/characters/rengar/rengar.bin",
+                    "data/characters/rengar/animations/skin0.bin",
+                    "DATA/Rengar_vfx_skin0.bin",
+                ],
+            )
+            self.assertEqual(
+                parsed.entries,
+                [regular_entry, texture_resource, contextual_action],
+            )
+            self.assertEqual(
+                output_bins[split_path].entries,
+                [root_vfx, *old_base_vfx, *old_allskins_vfx],
+            )
+            self.assertEqual(linked_bins["old-base"].entries, [])
+            self.assertEqual(linked_bins["old-allskins"].entries, [])
+            self.assertEqual(reachable, {"root", "animation"})
+
+    def _build_linked_vfx_fixture(self, source):
+        module = bumpath.pyRitoFile.bin
+        vfx_type = module.BINHasher.raw_to_hex("vfxsystemdefinitiondata")
+        skin_type = module.BINHasher.raw_to_hex("SkinCharacterDataProperties")
+        animation_type = module.BINHasher.raw_to_hex("animationGraphData")
+        texture_type = module.BINHasher.raw_to_hex("TextureResource")
+        contextual_type = module.BINHasher.raw_to_hex("ContextualActionData")
+
+        def entry(entry_hash, entry_type, fields=None):
+            return module.BINEntry(
+                hash=entry_hash,
+                type=entry_type,
+                data=list(fields or ()),
+            )
+
+        def link_field(field_hash, target_hash):
+            return module.BINField(
+                hash=field_hash,
+                type=module.BINType.LINK,
+                data=target_hash,
+            )
+
+        paths = {
+            "root": "data/characters/rengar/skins/skin0.bin",
+            "character": "data/characters/rengar/rengar.bin",
+            "animation": "data/characters/rengar/animations/skin0.bin",
+            "old_base": "data/characters/rengar/old_base_ssw.bin",
+            "old_allskins": "data/characters/rengar/old_allskins.bin",
+        }
+
+        def write_bin(key, links, entries):
+            path = os.path.join(source, *paths[key].split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            module.BIN(
+                signature="PROP",
+                version=3,
+                is_patch=False,
+                links=links,
+                entries=entries,
+                patches=[],
+            ).write(path)
+            return path
+
+        write_bin("character", [], [])
+        write_bin(
+            "animation",
+            [],
+            [entry("11111111", animation_type)],
+        )
+        old_base_entries = [
+            entry(f"aaaa{i:04x}", vfx_type) for i in range(14)
+        ]
+        write_bin("old_base", [], old_base_entries)
+
+        old_allskins_entries = [
+            entry(f"bbbb{i:04x}", vfx_type) for i in range(18)
+        ]
+        old_allskins_entries.extend([
+            entry("33333333", texture_type),
+            entry("44444444", contextual_type),
+        ])
+        write_bin("old_allskins", [], old_allskins_entries)
+
+        root_entries = [
+            entry(
+                "22222222",
+                skin_type,
+                [
+                    link_field("00000011", "11111111"),
+                    link_field("00000012", "33333333"),
+                    link_field("00000013", "44444444"),
+                ],
+            ),
+            entry("22222223", vfx_type),
+        ]
+        write_bin(
+            "root",
+            [
+                paths["character"],
+                paths["animation"],
+                paths["old_base"],
+                paths["old_allskins"],
+            ],
+            root_entries,
+        )
+        return paths, {
+            "vfx_type": vfx_type,
+            "old_base_vfx_count": len(old_base_entries),
+            "old_allskins_vfx_count": 18,
+        }
+
+    def _run_linked_vfx_export(self, combine_linked, split_vfx):
+        module = bumpath.pyRitoFile.bin
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+            paths, expected = self._build_linked_vfx_fixture(source)
+            engine = bumpath.Bum()
+            with patch.object(
+                bumpath.WADHasher,
+                "raw_to_hex",
+                side_effect=lambda value: "key:" + bumpath._relative_path(value),
+            ):
+                engine.add_source_dirs([source])
+            root_key = engine._source_key(paths["root"])
+            engine.source_bins[root_key] = True
+
+            with (
+                patch.object(
+                    bumpath.WADHasher,
+                    "raw_to_hex",
+                    side_effect=lambda value: "key:" + bumpath._relative_path(value),
+                ),
+                patch.object(bumpath.hash_helper.Storage, "read_all_hashes"),
+                patch.object(bumpath.hash_helper.Storage, "free_all_hashes"),
+                patch.object(bumpath.hash_helper.Storage, "hashtables", {
+                    key: {} for key in bumpath.hash_helper.ALL_HASHES
+                }),
+            ):
+                result = engine.bum(
+                    output,
+                    ignore_missing=True,
+                    combine_linked=combine_linked,
+                    split_vfx=split_vfx,
+                    keep_hash_cache=True,
+                )
+
+            def output_path(key):
+                return os.path.join(output, *paths[key].split("/"))
+
+            root_output = module.BIN().read(output_path("root"))
+            child_files = {
+                key: os.path.exists(output_path(key))
+                for key in ("animation", "old_base", "old_allskins")
+            }
+            # The physical filename is lowercase; the BIN dependency link
+            # deliberately preserves the engine-facing DATA/ capitalization.
+            split_output = os.path.join(output, "data", "rengar_vfx_skin0.bin")
+            vfx_output_exists = os.path.isfile(split_output)
+            vfx_count = None
+            if vfx_output_exists:
+                vfx_count = len(module.BIN().read(split_output).entries)
+            return {
+                "result": result,
+                "root_links": root_output.links,
+                "root_entry_count": len(root_output.entries),
+                "root_entry_hashes": {entry.hash for entry in root_output.entries},
+                "child_files": child_files,
+                "vfx_output_exists": vfx_output_exists,
+                "vfx_entry_count": vfx_count,
+                "expected_vfx_count": 1 + expected["old_base_vfx_count"] + expected["old_allskins_vfx_count"],
+            }
+
+    def test_bumpath_split_vfx_extracts_linked_vfx_and_removes_empty_companions_end_to_end(self):
+        result = self._run_linked_vfx_export(
+            combine_linked=False,
+            split_vfx=True,
+        )
+        self.assertEqual(
+            result["root_links"],
+            [
+                "data/characters/rengar/rengar.bin",
+                "data/characters/rengar/animations/skin0.bin",
+                "DATA/Rengar_vfx_skin0.bin",
+            ],
+        )
+        self.assertEqual(
+            result["child_files"],
+            {"animation": True, "old_base": False, "old_allskins": False},
+        )
+        self.assertTrue(result["vfx_output_exists"])
+        self.assertEqual(
+            result["vfx_entry_count"],
+            result["expected_vfx_count"],
+        )
+        self.assertEqual(result["root_entry_count"], 3)
+        self.assertTrue({"33333333", "44444444"}.issubset(result["root_entry_hashes"]))
+
+    def test_bumpath_combine_linked_moves_companions_into_root_and_removes_files_end_to_end(self):
+        result = self._run_linked_vfx_export(
+            combine_linked=True,
+            split_vfx=False,
+        )
+        self.assertEqual(
+            result["root_links"],
+            ["data/characters/rengar/rengar.bin"],
+        )
+        self.assertEqual(
+            result["child_files"],
+            {"animation": False, "old_base": False, "old_allskins": False},
+        )
+        self.assertFalse(result["vfx_output_exists"])
+        self.assertEqual(
+            result["root_entry_count"],
+            1 + 1 + 1 + 14 + 18 + 2,
+        )
+        self.assertEqual(result["result"]["combined"], 3)
+
+    def test_bumpath_combine_and_split_vfx_preserves_working_combined_workflow(self):
+        result = self._run_linked_vfx_export(
+            combine_linked=True,
+            split_vfx=True,
+        )
+        self.assertEqual(
+            result["root_links"],
+            [
+                "data/characters/rengar/rengar.bin",
+                "DATA/Rengar_vfx_skin0.bin",
+            ],
+        )
+        self.assertEqual(
+            result["child_files"],
+            {"animation": False, "old_base": False, "old_allskins": False},
+        )
+        self.assertTrue(result["vfx_output_exists"])
+        self.assertEqual(result["vfx_entry_count"], result["expected_vfx_count"])
+        self.assertEqual(result["root_entry_count"], 4)
+        self.assertEqual(result["result"]["combined"], 3)
+        self.assertEqual(result["result"]["vfx_split"], 1)
+
+    def test_bumpath_without_combine_or_vfx_split_preserves_linked_bins(self):
+        result = self._run_linked_vfx_export(
+            combine_linked=False,
+            split_vfx=False,
+        )
+        self.assertEqual(
+            result["root_links"],
+            [
+                "data/characters/rengar/rengar.bin",
+                "data/characters/rengar/animations/skin0.bin",
+                "data/characters/rengar/old_base_ssw.bin",
+                "data/characters/rengar/old_allskins.bin",
+            ],
+        )
+        self.assertEqual(
+            result["child_files"],
+            {"animation": True, "old_base": True, "old_allskins": True},
+        )
+        self.assertFalse(result["vfx_output_exists"])
+        self.assertEqual(result["root_entry_count"], 2)
+        self.assertEqual(result["result"]["combined"], 0)
+        self.assertEqual(result["result"]["vfx_split"], 0)
 
     def test_split_vfx_does_not_split_in_memory_bin_after_output_was_removed(self):
         with tempfile.TemporaryDirectory() as output:

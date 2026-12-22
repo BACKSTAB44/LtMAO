@@ -360,7 +360,12 @@ class BumpathRegressionTests(unittest.TestCase):
                         hash="22222222",
                         type=module.BINType.STRING,
                         data="assets/characters/rengar/vfx/particle.skn",
-                    )
+                    ),
+                    module.BINField(
+                        hash="22222223",
+                        type=module.BINType.LINK,
+                        data="55555555",
+                    ),
                 ],
             )
             regular_entry = SimpleNamespace(
@@ -384,6 +389,11 @@ class BumpathRegressionTests(unittest.TestCase):
                 patches=[],
             )
             linked_bins = {
+                "character-root": SimpleNamespace(
+                    entries=[SimpleNamespace(hash="55555555")],
+                    links=[],
+                    patches=[],
+                ),
                 "animation": SimpleNamespace(
                     entries=[SimpleNamespace(hash="11111111")],
                     links=[],
@@ -399,6 +409,7 @@ class BumpathRegressionTests(unittest.TestCase):
                 # LINK target is already provided by the animation BIN.
             }
             source_keys = {
+                "data/characters/rengar/rengar.bin": "character-root",
                 "data/characters/rengar/animations/skin0.bin": "animation",
                 "data/characters/rengar/old_base_ssw.bin": "old-base",
                 "data/characters/rengar/old_allskins.bin": "old-allskins",
@@ -442,7 +453,10 @@ class BumpathRegressionTests(unittest.TestCase):
                     "DATA/Rengar_vfx_skin0.bin",
                 ],
             )
-            self.assertEqual(output_bins[split_path].links, [])
+            self.assertEqual(
+                output_bins[split_path].links,
+                ["data/characters/rengar/rengar.bin"],
+            )
             self.assertEqual(reachable, {"root", "animation"})
             self.assertEqual(
                 [entry for entry in parsed.entries],

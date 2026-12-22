@@ -421,20 +421,21 @@ class Bum:
             directory = os.path.join(output_dir, directory_name)
             if not os.path.isdir(_long_path(directory)):
                 continue
+            output_root = _long_path(output_dir)
             for root, dirs, files in os.walk(_long_path(directory)):
                 dirs.sort()
                 files.sort()
                 for filename in files:
                     full_path = os.path.join(root, filename)
-                    relative_path = os.path.relpath(full_path, output_dir)
+                    relative_path = os.path.relpath(full_path, output_root)
                     relative_path = _relative_path(relative_path)
                     if relative_path:
                         paths.add(relative_path)
 
         files_txt = os.path.join(output_dir, "files.txt")
-        with open(_long_path(files_txt), "w", encoding="utf-8", newline="\\n") as handle:
+        with open(_long_path(files_txt), "w", encoding="utf-8", newline="\n") as handle:
             if paths:
-                handle.write("\\n".join(sorted(paths)) + "\\n")
+                handle.write("\n".join(sorted(paths)) + "\n")
         return len(paths)
 
     def _file_signature(self, full_path):

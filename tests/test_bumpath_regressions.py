@@ -73,10 +73,19 @@ class BumpathRegressionTests(unittest.TestCase):
             (path, "bum"),
             (path, "rengar"),
         })
+        self.engine._asset_prefixes = prefix_map
         destination = bumpath.bum_path(
             path,
             prefix_map[bumpath._relative_path(path)],
         )
+        rewritten = self.engine._repath_typed_value(
+            path,
+            bumpath.BINType.STRING,
+            "bum",
+            {},
+            {},
+        )
+        self.assertEqual(rewritten, destination)
         self.assertEqual(
             destination,
             "Assets/rengar/Characters/Rengar/Skins/Base/Particles/"

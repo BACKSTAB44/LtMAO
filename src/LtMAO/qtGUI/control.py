@@ -2196,15 +2196,27 @@ def build_troygrade(widget: QWidget):
 
                     written_path = ""
                     if extract:
-                        target_dir = output_dir
-                        target = troygrade.output_path_for(path, target_dir, "bin")
-                        if os.path.exists(target):
-                            target_dir = os.path.join(
-                                output_dir, Path(path).parent.name or "Troybins"
-                            )
-                            target = troygrade.output_path_for(path, target_dir, "bin")
+                        # Preserve the selected source tree's relative folders so
+                        # same-named Troybins from different folders cannot collide.
+                        source_dirs = [os.path.dirname(job[0]) for job in jobs]
+                        try:
+                            common_root = os.path.commonpath(source_dirs)
+                        except ValueError:
+                            common_root = os.path.dirname(path)
+                        relative_dir = os.path.relpath(
+                            os.path.dirname(path), common_root
+                        )
+                        target_dir = (
+                            os.path.join(output_dir, relative_dir)
+                            if relative_dir != "." else output_dir
+                        )
+                        target = troygrade.output_path_for(
+                            path, target_dir, "bin"
+                        )
                         Path(target).parent.mkdir(parents=True, exist_ok=True)
-                        Path(target).write_text(output, encoding="utf-8", newline="")
+                        Path(target).write_text(
+                            output, encoding="utf-8", newline=""
+                        )
                         written_path = target
 
                     bridge.convert_ready.emit(path, output, written_path)

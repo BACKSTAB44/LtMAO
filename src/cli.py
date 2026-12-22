@@ -211,14 +211,16 @@ class CLI:
     @staticmethod
     def troygrade(src, dst=None, output_kind='troy', legacy=False):
         import os
-        from pathlib import Path
         from LtMAO import troygrade
 
         if not src or not os.path.exists(src):
             raise FileNotFoundError(src or 'No Troybin source selected')
 
         source_is_dir = os.path.isdir(src)
-        source_root = os.path.abspath(src) if source_is_dir else os.path.dirname(os.path.abspath(src))
+        source_root = (
+            os.path.abspath(src)
+            if source_is_dir else os.path.dirname(os.path.abspath(src))
+        )
         if source_is_dir:
             files = []
             for root, dirs, names in os.walk(source_root):
@@ -244,13 +246,22 @@ class CLI:
             try:
                 if source_is_dir:
                     relative = os.path.relpath(os.path.dirname(path), source_root)
-                    out_dir = os.path.join(output_root, relative) if relative != '.' else output_root
-                elif dst and os.path.isdir(dst):
-                    out_dir = output_root
+                    out_dir = (
+                        os.path.join(output_root, relative)
+                        if relative != '.' else output_root
+                    )
+                    output_path = troygrade.output_path_for(
+                        path, out_dir, output_kind
+                    )
+                elif dst and not os.path.isdir(dst):
+                    # An explicit file destination is honored as supplied.
+                    output_path = os.path.abspath(dst)
                 else:
-                    out_dir = os.path.dirname(os.path.abspath(dst)) if dst else output_root
+                    out_dir = output_root
+                    output_path = troygrade.output_path_for(
+                        path, out_dir, output_kind
+                    )
 
-                output_path = troygrade.output_path_for(path, out_dir, output_kind)
                 troygrade.convert_file(
                     path,
                     output_path,

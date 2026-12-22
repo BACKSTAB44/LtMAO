@@ -2099,6 +2099,9 @@ def build_troygrade(widget: QWidget):
             added.append(path)
 
         if added:
+            # Every newly added batch opens on the decoded source preview,
+            # even when the user had previously switched to the BIN tab.
+            preview_tabs.setCurrentIndex(0)
             if file_list.currentItem() is None:
                 first_row = file_list.count() - len(added)
                 file_list.setCurrentRow(

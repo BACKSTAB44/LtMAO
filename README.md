@@ -10,7 +10,7 @@ League modding tools. LtMAO-hai but faster and more up-to-date.
 # Updates
 1. LtMAO-nxt automatically checks for updates when you launch it and notifies you when a new version is available.
 2. Choose **Update now** to download and install the update. LtMAO will restart when the update is ready.
-3. To update automatically without a prompt, enable **Update automatically** in Settings.
+3. To update without a prompt, enable **Update automatically** in Settings: right after LtMAO starts and finds a new version, it downloads it and restarts once to install it. If a task is running at that moment, the update is installed when you close LtMAO instead.
 
 # Documentation
 ## Shortcut

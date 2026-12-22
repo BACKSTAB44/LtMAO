@@ -17,6 +17,14 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
 KEY_CHECK = 'updater.check_updates'      # default: on
 KEY_AUTO = 'updater.auto_update'         # default: off
 KEY_DONT_ASK = 'updater.dont_ask_again'  # default: off
+# Release the last automatic install was started for. If the same release shows
+# up again after a restart, that install did not take; stop auto-restarting so a
+# failing update can never turn into a restart loop.
+KEY_AUTO_TRIED = 'updater.auto_install_tried'
+
+# Worker names that belong to the updater itself; anything else running is the
+# user's work (extraction, packing, conversion...).
+UPDATER_THREADS = ('check_updates', 'update_check', 'update_ltmao')
 
 qtwidgets = None          # set by qtGUI before use
 _bridge = None
@@ -44,6 +52,15 @@ def set_auto_enabled(enabled):
     setting.save()
 
 
+def busy_with_other_work():
+    """True while a tool is running a task; an automatic restart must wait."""
+    with helper.SafeThread._lock:
+        return any(
+            worker is not None and name not in UPDATER_THREADS
+            for name, worker in helper.SafeThread.cached.items()
+        )
+
+
 def update_pending():
     """True when a verified update will be installed as LtMAO closes."""
     return _state['pending'] is not None
@@ -54,6 +71,7 @@ def update_pending():
 class UpdateBridge(QObject):
     available = Signal(str, str)     # current version, new version
     restart_now = Signal()           # staged update is ready: install and restart
+    auto_restart = Signal()          # automatic update is ready: restart if idle
     message = Signal(str, str)       # title, text
     up_to_date = Signal(str)         # version; manual check only
     ask_repair = Signal()            # manual check, nothing new: offer to repair
@@ -64,6 +82,7 @@ class UpdateBridge(QObject):
         queued = Qt.ConnectionType.QueuedConnection
         self.available.connect(self.on_available, queued)
         self.restart_now.connect(self.on_restart_now, queued)
+        self.auto_restart.connect(self.on_auto_restart, queued)
         self.message.connect(self.on_message, queued)
         self.up_to_date.connect(self.on_up_to_date, queued)
         self.ask_repair.connect(self.on_ask_repair, queued)
@@ -90,6 +109,17 @@ class UpdateBridge(QObject):
 
     @Slot()
     def on_restart_now(self):
+        install_and_quit()
+
+    @Slot()
+    def on_auto_restart(self):
+        # Checked again here, on the GUI thread, right before closing: the user
+        # may have started a task while the update was downloading.
+        if busy_with_other_work():
+            _log('A task is running, so the update will be installed when you '
+                 'close LtMAO instead.')
+            self.on_install_hook()
+            return
         install_and_quit()
 
     @Slot(str, str)
@@ -202,8 +232,10 @@ def startup_check():
         _log(f'Could not check for updates: {error}')
         return
     if not remote or remote == local:
-        # An update downloaded earlier (auto-update) may still be waiting.
-        _resume_pending_if_any()
+        # Up to date (or the install just succeeded): forget any failed attempt.
+        if setting.get(KEY_AUTO_TRIED, ''):
+            setting.set(KEY_AUTO_TRIED, '')
+            setting.save()
         return
 
     _log(f'New version available: {remote} (installed: {local}).')
@@ -211,28 +243,42 @@ def startup_check():
         f' LtMAO-nxt V{local} - New version available: {remote}'
     )
     if auto_enabled():
-        try:
-            release, staged = _stage(repair=False)
-        except Exception as error:
-            _log(f'Automatic update failed: {error}')
+        if _auto_install(local):
             return
-        if staged:
-            _log(f'Version {release.version} downloaded. '
-                 'It will be installed when you close LtMAO.')
-            _install_quit_hook()
-        return
     if setting.get(KEY_DONT_ASK, False):
         return
     _bridge.available.emit(local, remote)
 
 
-def _resume_pending_if_any():
-    if not auto_enabled():
-        return
-    found = updater.find_ready_update(ROOT_DIR)
-    if found and found[0].version != updater.read_version(ROOT_DIR):
-        _state['pending'] = found
+def _auto_install(local):
+    """Download the update and restart LtMAO to install it right away.
+
+    Returns True when the automatic path handled it (installing now, or on
+    close). Returns False to fall back to the normal popup.
+    """
+    try:
+        release, staged = _stage(repair=False)
+    except Exception as error:
+        _log(f'Automatic update failed: {error}')
+        return True       # nothing was changed; the next launch tries again
+    if not staged:
+        return True
+    if setting.get(KEY_AUTO_TRIED, '') == release.sha:
+        # This exact release was already installed automatically and we are
+        # still on the old version: do not restart again, let the user decide.
+        _log(f'Automatic install of {release.version} did not complete last '
+             'time. Use "Check for updates" in Settings to try again.')
+        return False
+    if busy_with_other_work():
+        _log(f'Version {release.version} downloaded. A task is running, so it '
+             'will be installed when you close LtMAO.')
         _install_quit_hook()
+        return True
+    setting.set(KEY_AUTO_TRIED, release.sha)
+    setting.save()
+    _log(f'Version {release.version} downloaded. Restarting LtMAO to install it...')
+    _bridge.auto_restart.emit()
+    return True
 
 
 def manual_check():

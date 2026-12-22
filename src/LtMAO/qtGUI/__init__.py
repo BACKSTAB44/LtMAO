@@ -43,6 +43,27 @@ import os.path
 qtwidgets = helper.Keeper()
 
 
+def save_window_geometry():
+    """Persist the normal window rectangle, never a maximized/fullscreen one."""
+    window = getattr(qtwidgets, 'main_window', None)
+    if window is None or window.isFullScreen():
+        return
+
+    if window.isMaximized() or window.isMinimized():
+        geometry = window.normalGeometry()
+    else:
+        geometry = window.geometry()
+
+    if not geometry.isValid():
+        return
+
+    setting.set(
+        'qtGUI.geometry',
+        [geometry.x(), geometry.y(), geometry.width(), geometry.height()],
+    )
+    setting.save()
+
+
 def cleanup_bnk_tool():
     """Stop BNK audio playback and remove its temporary cache on exit."""
     # Stop the autoplay worker without changing the saved user preference.
@@ -548,9 +569,20 @@ def build_main_window(window: QMainWindow):
     # events
     def changeEvent(event):
         if event.type() == QEvent.Type.WindowStateChange:
-            if window.windowState() == Qt.WindowState.WindowNoState and qtwidgets.main_window.remember_maximized_state:
-                qtwidgets.main_window.showMaximized()
-                qtwidgets.main_window.remember_maximized_state = False
+            if (
+                window.isMinimized()
+                and setting.get('qtGUI.minimize_to_tray', False)
+                and QSystemTrayIcon.isSystemTrayAvailable()
+            ):
+                old_state = event.oldState()
+                qtwidgets.restore_maximized_after_tray = bool(
+                    old_state & Qt.WindowState.WindowMaximized
+                )
+                tray_icon = getattr(qtwidgets, 'tray_icon', None)
+                if tray_icon is not None:
+                    tray_icon.show()
+                    QTimer.singleShot(0, window.hide)
+
             is_maximized = window.isMaximized()
             qtwidgets.maximize_button.setText('❐' if is_maximized else '□')
             qtwidgets.maximize_button.setToolTip(
@@ -628,12 +660,7 @@ def build_grips(window: QMainWindow):
         def mouseReleaseEvent(event):
             edge_grip.resize_start_pos = None
             edge_grip.resize_start_geometry = None
-            geometry = window.geometry()
-            setting.set(
-                'qtGUI.geometry',
-                [geometry.x(), geometry.y(), geometry.width(), geometry.height()],
-            )
-            setting.save()
+            save_window_geometry()
             event.accept()
 
         edge_grip.mousePressEvent = mousePressEvent
@@ -803,7 +830,14 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     def show_tray_cmd(reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             tray_icon.hide()
-            qtwidgets.main_window.show()
+            restore_maximized = getattr(
+                qtwidgets, 'restore_maximized_after_tray', False
+            )
+            qtwidgets.restore_maximized_after_tray = False
+            if restore_maximized:
+                qtwidgets.main_window.showMaximized()
+            else:
+                qtwidgets.main_window.showNormal()
             qtwidgets.main_window.activateWindow()
 
     tray_icon.activated.connect(show_tray_cmd)
@@ -813,20 +847,9 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     min_button.setText('−')
     min_button.setToolTip('Minimize')
     min_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    qtwidgets.main_window.remember_maximized_state = False
-
     def min_button_cmd(event=False):
-        if (
-            setting.get('qtGUI.minimize_to_tray', False)
-            and QSystemTrayIcon.isSystemTrayAvailable()
-        ):
-            tray_icon.show()
-            qtwidgets.main_window.hide()
-            return
-
-        if qtwidgets.main_window.windowState() == Qt.WindowState.WindowMaximized:
-            qtwidgets.main_window.showNormal()
-            qtwidgets.main_window.remember_maximized_state = True
+        # The window-state handler handles tray routing for this button and
+        # taskbar/system-menu minimization alike.
         qtwidgets.main_window.showMinimized()
 
     min_button.clicked.connect(min_button_cmd)
@@ -895,9 +918,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     def mouseReleaseEvent(event):
         widget.initial_pos = None
-        geometry = qtwidgets.main_window.geometry()
-        setting.set('qtGUI.geometry', [geometry.x(), geometry.y(), geometry.width(), geometry.height()])
-        setting.save()
+        save_window_geometry()
         event.accept()
     widget.mouseReleaseEvent = mouseReleaseEvent
 

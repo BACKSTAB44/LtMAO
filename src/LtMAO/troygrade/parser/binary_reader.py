@@ -123,13 +123,14 @@ def read_old(stream: BinaryStream):
     data = stream.read_bytes(data_count)
     result = []
 
+    data_length = len(data)
     for idx in offset_indices:
-        o = offsets[idx]
-        s = ""
-        while o < len(data) and data[o] != 0:
-            s += chr(data[o])
-            o += 1
-        result.append({"hash": idx, "value": sanitize_str(s)})
+        offset = offsets[idx]
+        end = data.find(b"\\0", offset)
+        if end == -1:
+            end = data_length
+        value = data[offset:end].decode("latin-1")
+        result.append({"hash": idx, "value": sanitize_str(value)})
 
     return result
 
@@ -154,10 +155,11 @@ def read_numbers(stream: BinaryStream, fmt, count, mul):
     keys = [stream.read_u32() for _ in range(num)]
     result = []
 
+    read_value = getattr(stream, reader_name)
     for j in range(num):
         tmp = []
         for _ in range(count):
-            raw = getattr(stream, reader_name)()
+            raw = read_value()
             value = raw * mul
             if count != 1 or mul != 1:
                 # JS toFixed(1) rounds to 1 decimal place
@@ -178,13 +180,14 @@ def read_strings(stream: BinaryStream, strings_length):
     data = stream.read_bytes(strings_length)
     result = []
 
+    data_length = len(data)
     for entry in offsets:
-        o = int(entry["value"])
-        s = ""
-        while o < len(data) and data[o] != 0:
-            s += chr(data[o])
-            o += 1
-        result.append({"hash": entry["hash"], "value": sanitize_str(s)})
+        offset = int(entry["value"])
+        end = data.find(b"\\0", offset)
+        if end == -1:
+            end = data_length
+        value = data[offset:end].decode("latin-1")
+        result.append({"hash": entry["hash"], "value": sanitize_str(value)})
 
     return result
 

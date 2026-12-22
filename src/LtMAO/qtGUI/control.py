@@ -1966,7 +1966,6 @@ def build_troygrade(widget: QWidget):
         bin_edit.setPlainText(
             (data or {}).get("bin") or (data or {}).get("bin_error") or ""
         )
-        preview_tabs.setCurrentIndex(1 if data and data.get("bin") else 0)
 
     def update_extract_buttons():
         busy = (
@@ -2165,7 +2164,6 @@ def build_troygrade(widget: QWidget):
         set_item_label(path, "  [BIN ready]")
         if current_path() == path:
             refresh_preview()
-            preview_tabs.setCurrentIndex(1)
 
     def on_preview_failed(path, preview, error):
         record = records.get(path)

@@ -151,7 +151,7 @@ def format_value(
             v = f'"{default_assets_path}/{clean}"'
         if update_file_types and texture_extension:
             v = re.sub(
-                r"\\.(?:tga|dds)(?=['\\\"]?$)",
+                r"\.(?:tga|dds)(?=[\"']?$)",
                 texture_extension,
                 v,
                 flags=re.IGNORECASE,

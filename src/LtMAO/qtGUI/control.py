@@ -220,27 +220,50 @@ class _BumpathWorkerClient(QObject):
 
 
 
-class _BumpathSourceBinModel(QAbstractListModel):
-    """Compact checkbox model for Source BIN rows."""
+class _BumpathSkinModel(QAbstractListModel):
+    """One selectable row per SkinN, backed by all matching root BINs."""
 
     checkedChanged = Signal(str, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # Rows are (display label, tuple of source BIN keys, checked).
         self._items = []
 
     def set_entries(self, entries):
         self.beginResetModel()
-        # The worker already sends a list. Retain that allocation instead of
-        # copying thousands of (key, path, checked) tuples on the GUI thread.
         self._items = entries if isinstance(entries, list) else list(entries)
         self.endResetModel()
 
     def checked_keys(self):
-        """Return checked BIN keys in source-list order."""
-        return [
-            key for key, _path, checked in self._items if checked
-        ]
+        """Flatten selected skins into all of their root BIN keys."""
+        selected = []
+        for _label, keys, checked in self._items:
+            if checked:
+                selected.extend(keys)
+        return selected
+
+    def checked_count(self):
+        return sum(1 for _label, _keys, checked in self._items if checked)
+
+    def set_all_checked(self, checked):
+        checked = bool(checked)
+        updated = []
+        changed = False
+        for label, keys, old_checked in self._items:
+            if old_checked != checked:
+                changed = True
+            updated.append((label, keys, checked))
+        if not changed:
+            return
+        self._items = updated
+        if self._items:
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(len(self._items) - 1, 0),
+                [Qt.ItemDataRole.CheckStateRole],
+            )
+        self.checkedChanged.emit("*", checked)
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self._items)
@@ -248,16 +271,16 @@ class _BumpathSourceBinModel(QAbstractListModel):
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid() or not 0 <= index.row() < len(self._items):
             return None
-        key, path, checked = self._items[index.row()]
+        label, keys, checked = self._items[index.row()]
         if role == Qt.ItemDataRole.DisplayRole:
-            return path
+            return label
         if role == Qt.ItemDataRole.CheckStateRole:
             return (
                 Qt.CheckState.Checked if checked
                 else Qt.CheckState.Unchecked
             )
         if role == Qt.ItemDataRole.UserRole:
-            return key
+            return keys
         return None
 
     def flags(self, index):
@@ -276,23 +299,23 @@ class _BumpathSourceBinModel(QAbstractListModel):
             or not 0 <= index.row() < len(self._items)
         ):
             return False
-        key, path, old_checked = self._items[index.row()]
+        label, keys, old_checked = self._items[index.row()]
         try:
             checked = int(value) == int(Qt.CheckState.Checked)
         except (TypeError, ValueError):
             checked = value == Qt.CheckState.Checked
         if checked == old_checked:
             return True
-        self._items[index.row()] = (key, path, checked)
+        self._items[index.row()] = (label, keys, checked)
         self.dataChanged.emit(
             index, index, [Qt.ItemDataRole.CheckStateRole]
         )
-        self.checkedChanged.emit(key, checked)
+        self.checkedChanged.emit(label, checked)
         return True
 
 
 class _BumpathCheckDelegate(QStyledItemDelegate):
-    """Make Source BIN checkbox clicks explicit across Qt styles/proxies."""
+    """Make skin checkbox clicks explicit across Qt styles."""
 
     def editorEvent(self, event, model, option, index):
         event_type = event.type()
@@ -1251,35 +1274,29 @@ def build_bumpath(widget: QWidget):
     dir_widget.setLayout(dir_layout)
     layout4.addWidget(dir_scrollarea, stretch=1)
 
-    # Source BINs use a model/view list instead of one QWidget per file.
+    # Only root SkinN BINs are selectable. Rows can aggregate several
+    # character folders; the worker still indexes every BIN for linked reads.
     layout5 = QVBoxLayout()
     layout3.addLayout(layout5, stretch=5)
     layout8 = QHBoxLayout()
-    layout8.addWidget(QLabel('📝 Source BINs: '))
-    search_line = QLineEdit()
-    search_line.setPlaceholderText('🔎 Filter')
-    layout8.addWidget(search_line)
+    layout8.addWidget(QLabel('🎭 Select Skins: '))
+    select_all_checkbox = QCheckBox('Select All')
+    select_all_checkbox.setTristate(True)
+    layout8.addWidget(select_all_checkbox)
     layout5.addLayout(layout8)
 
-    bin_list_view = QListView()
-    bin_list_view.setUniformItemSizes(True)
-    bin_list_view.setSelectionMode(
+    skin_list_view = QListView()
+    skin_list_view.setUniformItemSizes(True)
+    skin_list_view.setSelectionMode(
         QAbstractItemView.SelectionMode.ExtendedSelection
     )
-    bin_model = _BumpathSourceBinModel(bin_list_view)
-    bin_proxy_model = QSortFilterProxyModel(bin_list_view)
-    bin_proxy_model.setSourceModel(bin_model)
-    bin_proxy_model.setFilterKeyColumn(0)
-    bin_proxy_model.setFilterCaseSensitivity(
-        Qt.CaseSensitivity.CaseInsensitive
-    )
-    bin_proxy_model.setDynamicSortFilter(True)
-    bin_list_view.setModel(bin_proxy_model)
-    bin_list_view.setItemDelegate(_BumpathCheckDelegate(bin_list_view))
-    bin_list_view.setEditTriggers(
+    skin_model = _BumpathSkinModel(skin_list_view)
+    skin_list_view.setModel(skin_model)
+    skin_list_view.setItemDelegate(_BumpathCheckDelegate(skin_list_view))
+    skin_list_view.setEditTriggers(
         QAbstractItemView.EditTrigger.NoEditTriggers
     )
-    layout5.addWidget(bin_list_view, stretch=1)
+    layout5.addWidget(skin_list_view, stretch=1)
 
     # right layout
     layout6 = QVBoxLayout()
@@ -1436,7 +1453,7 @@ def build_bumpath(widget: QWidget):
         )
         # Keep BIN selection interactive during a scan. The running worker
         # receives only the newest debounced selection once it is idle.
-        bin_list_view.setEnabled(
+        skin_list_view.setEnabled(
             not scan_state['importing']
             and not scan_state['exporting']
         )
@@ -1471,10 +1488,9 @@ def build_bumpath(widget: QWidget):
 
     def apply_source_snapshot(data):
         bum.source_dirs = list(data.get('source_dirs') or ())
-        # Keep the worker's compact BIN snapshot directly in the list model.
-        # Avoid constructing two extra GUI-side dictionaries for large mods.
-        bin_model.set_entries(data.get('source_bins') or [])
-        bin_proxy_model.setFilterFixedString(search_line.text())
+        # Each row is one SkinN and carries every matching root BIN key.
+        skin_model.set_entries(data.get('source_skins') or [])
+        update_select_all_state()
         update_dir_layout()
 
     def request_scan():
@@ -1576,17 +1592,31 @@ def build_bumpath(widget: QWidget):
         dir_layout.widgets.append(source_dir_widget)
         dir_control_buttons.extend((up_button, down_button))
 
-    def source_bin_selection_changed(_key, _checked):
+    def update_select_all_state():
+        total = skin_model.rowCount()
+        checked = skin_model.checked_count()
+        if total == 0 or checked == 0:
+            state = Qt.CheckState.Unchecked
+        elif checked == total:
+            state = Qt.CheckState.Checked
+        else:
+            state = Qt.CheckState.PartiallyChecked
+        select_all_checkbox.setEnabled(total > 0)
+        if select_all_checkbox.checkState() != state:
+            select_all_checkbox.setCheckState(state)
+
+    def select_all_cmd(checked):
+        skin_model.set_all_checked(checked)
+
+    select_all_checkbox.clicked.connect(select_all_cmd)
+
+    def skin_selection_changed(_skin, _checked):
         if scan_state['importing'] or scan_state['exporting']:
             return
+        update_select_all_state()
         request_scan()
 
-    bin_model.checkedChanged.connect(source_bin_selection_changed)
-
-    def filter_cmd(text):
-        bin_proxy_model.setFilterFixedString(text)
-
-    search_line.textChanged.connect(filter_cmd)
+    skin_model.checkedChanged.connect(skin_selection_changed)
 
     def update_scan_layout():
         if scan_state['importing'] or scan_state['exporting']:
@@ -1597,7 +1627,7 @@ def build_bumpath(widget: QWidget):
             return
 
         scan_state['pending'] = False
-        selected = bin_model.checked_keys()
+        selected = skin_model.checked_keys()
         if not selected:
             bum.scanned_tree = {'All_BINs': {}}
             tree_model.set_tree({})
@@ -1669,7 +1699,8 @@ def build_bumpath(widget: QWidget):
         bum.scanned_tree = {}
         bum.entry_prefix = {}
         bum.entry_name = {}
-        bin_model.set_entries([])
+        skin_model.set_entries([])
+        update_select_all_state()
         update_dir_layout()
         tree_model.set_tree({})
         start_source_operation('reset', {}, scan_after=False)
@@ -1752,11 +1783,11 @@ def build_bumpath(widget: QWidget):
         ):
             return
 
-        selected = bin_model.checked_keys()
+        selected = skin_model.checked_keys()
         if not selected:
             print(
-                'bumpath: Error: No source BIN selected. '
-                'Select at least one source BIN.'
+                'bumpath: Error: No skin selected. '
+                'Select at least one skin.'
             )
             return
 

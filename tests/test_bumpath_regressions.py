@@ -333,6 +333,146 @@ class BumpathRegressionTests(unittest.TestCase):
             write_bin.assert_not_called()
 
 
+    def test_source_selector_groups_only_root_skin_bins_across_character_folders(self):
+        with tempfile.TemporaryDirectory() as source:
+            included = (
+                "data/characters/rengar/skins/Skin0.bin",
+                "data/characters/rengar_alt/skins/skin0.bin",
+                "data/characters/rengar/skins/Skin2.bin",
+            )
+            indexed_but_not_selectable = (
+                "data/characters/rengar/skins/shared.bin",
+                "data/characters/rengar/rengar.bin",
+                "data/characters/rengar/skins/effects/skin3.bin",
+                "assets/characters/rengar/skins/skin4.bin",
+            )
+            for relative in included + indexed_but_not_selectable:
+                full = os.path.join(source, *relative.split("/"))
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "wb") as handle:
+                    handle.write(b"BIN")
+
+            self.engine.add_source_dirs([source])
+
+            self.assertEqual(set(self.engine.source_skins), {0, 2})
+            skin0_paths = {
+                self.engine.source_files[key][1]
+                for key in self.engine.source_skins[0]
+            }
+            self.assertEqual(skin0_paths, {
+                "data/characters/rengar/skins/skin0.bin",
+                "data/characters/rengar_alt/skins/skin0.bin",
+            })
+            self.assertEqual(
+                self.engine.source_files[self.engine.source_skins[2][0]][1],
+                "data/characters/rengar/skins/skin2.bin",
+            )
+            # Every non-champion-root BIN remains indexed for linked reads.
+            for relative in indexed_but_not_selectable:
+                if relative.endswith(".bin") and not bumpath.is_character_bin(relative):
+                    self.assertIn(bumpath.unify_path(relative), self.engine.source_bins)
+
+    def test_worker_snapshot_exposes_skin_rows_not_every_bin(self):
+        self.engine.source_skins = {
+            0: ["root-skin0-a", "root-skin0-b"],
+            2: ["root-skin2"],
+        }
+        self.engine.source_bins = {
+            "root-skin0-a": False,
+            "root-skin0-b": False,
+            "root-skin2": False,
+            "linked-only": False,
+        }
+        self.engine.source_files = {
+            "root-skin0-a": ("a.bin", "data/characters/a/skins/skin0.bin"),
+            "root-skin0-b": ("b.bin", "data/characters/b/skins/skin0.bin"),
+            "root-skin2": ("c.bin", "data/characters/c/skins/skin2.bin"),
+            "linked-only": ("shared.bin", "data/shared/shared.bin"),
+        }
+        snapshot = bumpath_worker._source_snapshot(self.engine)
+        self.assertEqual(
+            snapshot["source_skins"],
+            [
+                ("Skin0", ("root-skin0-a", "root-skin0-b"), False),
+                ("Skin2", ("root-skin2",), False),
+            ],
+        )
+        self.assertNotIn("source_bins", snapshot)
+
+    def _make_test_bin(self, fields):
+        module = bumpath.pyRitoFile.bin
+        entry = module.BINEntry(
+            hash="87654321",
+            type="12345678",
+            data=fields,
+        )
+        return module.BIN(
+            version=3,
+            links=[],
+            entries=[entry],
+            patches=[],
+        ).write(raw=True)
+
+    def test_bumpath_fast_bin_reader_skips_width_resolver_without_hash_fields(self):
+        module = bumpath.pyRitoFile.bin
+        raw = self._make_test_bin([
+            module.BINField(
+                hash="11111111",
+                type=module.BINType.STRING,
+                data="assets/characters/rengar/skins/body.skn",
+            ),
+            module.BINField(
+                hash="22222222",
+                type=module.BINType.FILE,
+                data="0123456789abcdef",
+            ),
+        ])
+        with patch.object(
+            module,
+            "resolve_object_body_hash_widths",
+            side_effect=AssertionError("narrow object should not need width inference"),
+        ):
+            parsed = module.BIN().read(
+                raw, raw=True, skip_ambiguous_entries=True,
+                fast_hash_width=True,
+            )
+        self.assertEqual(len(parsed.entries), 1)
+        self.assertEqual(
+            parsed.entries[0].data[0].data,
+            "assets/characters/rengar/skins/body.skn",
+        )
+        self.assertEqual(
+            parsed.entries[0].data[1].data,
+            "0123456789abcdef",
+        )
+
+    def test_bumpath_fast_bin_reader_falls_back_for_wide_hash_fields(self):
+        module = bumpath.pyRitoFile.bin
+        raw = self._make_test_bin([
+            module.BINField(
+                hash="11111111",
+                type=module.BINType.MAP,
+                key_type=module.BINType.STRING,
+                value_type=module.BINType.HASH,
+                data={"wide-hash": "0123456789abcdef"},
+            ),
+        ])
+        original_resolver = module.resolve_object_body_hash_widths
+        with patch.object(
+            module,
+            "resolve_object_body_hash_widths",
+            wraps=original_resolver,
+        ) as resolver:
+            parsed = module.BIN().read(
+                raw, raw=True, skip_ambiguous_entries=True,
+                fast_hash_width=True,
+            )
+        resolver.assert_called_once()
+        self.assertEqual(
+            parsed.entries[0].data[0].data["wide-hash"],
+            "0123456789abcdef",
+        )
+
     def test_typed_hash_resolution_cache_reuses_successful_and_missing_results(self):
         path = "assets/characters/rengar/animations/run.anm"
         cache = {}

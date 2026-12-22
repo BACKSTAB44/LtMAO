@@ -6,6 +6,7 @@ on:
       - feature/bumpath-performance
     paths:
       - "src/LtMAO/bumpath.py"
+      - "src/LtMAO/pyRitoFile/bin.py"
       - "src/LtMAO/bumpath_worker.py"
       - "src/LtMAO/qtGUI/control.py"
       - "src/gui.py"

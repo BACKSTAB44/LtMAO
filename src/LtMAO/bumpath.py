@@ -53,6 +53,20 @@ def unify_path(path):
     return WADHasher.raw_to_hex(value)
 
 
+def root_skin_index(path):
+    """Return the SkinN index for data/characters/<folder>/skins/SkinN.bin."""
+    parts = _relative_path(path).split("/")
+    if (
+        len(parts) != 5
+        or parts[0] != "data"
+        or parts[1] != "characters"
+        or parts[3] != "skins"
+    ):
+        return None
+    match = re.fullmatch(r"skin(\d+)\.bin", parts[4])
+    return int(match.group(1)) if match else None
+
+
 def is_character_bin(path):
     """True for a champion root BIN (characters/name/name.bin)."""
     value = _normalize(path)
@@ -287,7 +301,9 @@ def _safe_join(root, relative):
 
 def _read_bin(path):
     return pyRitoFile.bin.BIN().read(
-        _long_path(path), skip_ambiguous_entries=True
+        _long_path(path),
+        skip_ambiguous_entries=True,
+        fast_hash_width=True,
     )
 
 
@@ -319,7 +335,10 @@ class Bum:
     def __init__(self):
         self.source_dirs = []
         self.source_files = {}
+        # All non-champion-root BINs remain indexed for linked dependency reads.
         self.source_bins = {}
+        # Numeric SkinN -> all matching root BIN keys across character folders.
+        self.source_skins = {}
         self.scanned_tree = {}
         self.entry_prefix = {}
         self.entry_name = {}
@@ -338,6 +357,7 @@ class Bum:
             self.source_dirs = []
             self.source_files = {}
             self.source_bins = {}
+            self.source_skins = {}
             self.scanned_tree = {}
             self.entry_prefix = {}
             self.entry_name = {}
@@ -364,6 +384,12 @@ class Bum:
         self._custom_file_paths.setdefault(local_file_hash, relative_path)
         if relative_path.endswith(".bin") and not is_character_bin(relative_path):
             self.source_bins.setdefault(key, False)
+
+        skin_index = root_skin_index(relative_path)
+        if skin_index is not None:
+            skin_keys = self.source_skins.setdefault(skin_index, [])
+            if key not in skin_keys:
+                skin_keys.append(key)
 
     def _load_custom_file_paths(self, source_dir):
         files_txt = os.path.join(source_dir, "files.txt")

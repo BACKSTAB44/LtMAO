@@ -101,13 +101,20 @@ def _refresh_hash_configuration(engine, setting, hash_helper, state):
 
 
 def _source_snapshot(engine):
-    """Return only the source BIN metadata needed to populate the GUI list."""
+    """Return one selector row per skin index.
+
+    A row may contain multiple root BIN keys when a champion has multiple
+    character folders. All other indexed BINs remain worker-side dependencies.
+    """
     return {
         "source_dirs": list(engine.source_dirs),
-        "source_bins": [
-            (key, engine.source_files[key][1], bool(checked))
-            for key, checked in engine.source_bins.items()
-            if key in engine.source_files
+        "source_skins": [
+            (
+                f"Skin{skin_index}",
+                tuple(keys),
+                any(engine.source_bins.get(key, False) for key in keys),
+            )
+            for skin_index, keys in sorted(engine.source_skins.items())
         ],
     }
 

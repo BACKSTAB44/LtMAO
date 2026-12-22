@@ -333,6 +333,94 @@ class BumpathRegressionTests(unittest.TestCase):
             write_bin.assert_not_called()
 
 
+    def test_fast_copyable_path_walker_matches_existing_walker(self):
+        BINField = bumpath.pyRitoFile.bin.BINField
+        BINType = bumpath.BINType
+        custom_paths = {
+            "0123456789abcdef": "assets/characters/rengar/skins/rengar.skn",
+        }
+        fields = [
+            BINField(
+                type=BINType.STRING,
+                data="Assets/Characters/Rengar/Skins/Rengar.skn",
+            ),
+            BINField(
+                type=BINType.LIST,
+                value_type=BINType.STRING,
+                data=[
+                    "assets/characters/rengar/skins/rengar.skn",
+                    "assets/characters/rengar/particles/rengar.dds",
+                    "data/characters/rengar/skins/skin1.bin",
+                    "unrelated/readme.txt",
+                ],
+            ),
+            BINField(
+                type=BINType.EMBED,
+                hash_type="12345678",
+                data=[
+                    BINField(
+                        type=BINType.FILE,
+                        data="0123456789abcdef",
+                    ),
+                    BINField(
+                        type=BINType.OPTION,
+                        value_type=BINType.STRING,
+                        data="data/characters/rengar/skins/skin1.bin",
+                    ),
+                ],
+            ),
+            BINField(
+                type=BINType.MAP,
+                key_type=BINType.STRING,
+                value_type=BINType.STRING,
+                data={
+                    "assets/characters/rengar/materials/body.bin":
+                        "assets/characters/rengar/materials/body.bin",
+                    "assets/characters/rengar/textures/body.tex":
+                        "assets/characters/rengar/textures/body.tex",
+                },
+            ),
+        ]
+
+        expected = []
+        expected_seen = set()
+        for field in fields:
+            found = []
+            bumpath._walk_field_paths(
+                field, {}, found, 0, custom_paths, {}
+            )
+            for path, _kind in found:
+                if bumpath._is_copyable_asset(path):
+                    key = bumpath._relative_path(path)
+                    if key not in expected_seen:
+                        expected_seen.add(key)
+                        expected.append(path)
+
+        actual = []
+        actual_seen = set()
+        for field in fields:
+            bumpath._walk_copyable_paths(
+                field, field.type, {}, actual, 0,
+                custom_paths, {}, actual_seen
+            )
+
+        self.assertEqual(actual, expected)
+
+    def test_source_lookup_caches_positive_and_negative_hash_lookups(self):
+        self.engine._source_resolution_cache = {}
+        path = "Assets/Characters/Rengar/Skins/Missing.skn"
+        with patch.object(
+            bumpath, "unify_path", return_value="0123456789abcdef"
+        ) as hasher:
+            first = self.engine._source_lookup(path)
+            second = self.engine._source_lookup(path)
+
+        self.assertEqual(first, (None, "0123456789abcdef"))
+        self.assertEqual(second, first)
+        hasher.assert_called_once_with(
+            "assets/characters/rengar/skins/missing.skn"
+        )
+
     def test_typed_hash_resolution_cache_reuses_successful_and_missing_results(self):
         path = "assets/characters/rengar/animations/run.anm"
         cache = {}

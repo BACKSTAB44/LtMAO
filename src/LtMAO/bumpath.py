@@ -230,6 +230,71 @@ def _walk_field_paths(field, hashtables, output, depth=0,
     )
 
 
+def _walk_copyable_paths(value, value_type, hashtables, output, depth=0,
+                         custom_file_paths=None, resolved_cache=None,
+                         seen=None):
+    """Collect only copyable asset paths without per-field temporary lists.
+
+    This hot-path variant preserves _walk_typed_paths' depth limit and
+    traversal order, while filtering non-copyable values immediately and
+    deduplicating directly into the entry result when a set is supplied.
+    """
+    if depth >= MAX_VALUE_DEPTH:
+        return
+
+    if value_type in (BINType.STRING, BINType.FILE, BINType.HASH, BINType.LINK):
+        raw = value.data if _value_field(value) else value
+        if value_type == BINType.STRING:
+            path = raw if _is_copyable_asset(raw) else None
+        else:
+            path = _resolve_hashed_path(
+                raw, value_type, hashtables, custom_file_paths, resolved_cache
+            )
+            if path is not None and not _is_copyable_asset(path):
+                path = None
+
+        if path is not None:
+            if seen is not None:
+                path_key = _relative_path(path)
+                if path_key in seen:
+                    return
+                seen.add(path_key)
+            output.append(path)
+        return
+
+    if not _value_field(value):
+        return
+
+    next_depth = depth + 1
+    if value_type in (BINType.LIST, BINType.LIST2):
+        for item in value.data or ():
+            _walk_copyable_paths(
+                item, value.value_type, hashtables, output, next_depth,
+                custom_file_paths, resolved_cache, seen
+            )
+    elif value_type in (BINType.POINTER, BINType.EMBED):
+        for nested_field in value.data or ():
+            _walk_copyable_paths(
+                nested_field, nested_field.type, hashtables, output,
+                next_depth, custom_file_paths, resolved_cache, seen
+            )
+    elif value_type == BINType.MAP:
+        for key, item in (value.data or {}).items():
+            _walk_copyable_paths(
+                key, value.key_type, hashtables, output, next_depth,
+                custom_file_paths, resolved_cache, seen
+            )
+            _walk_copyable_paths(
+                item, value.value_type, hashtables, output, next_depth,
+                custom_file_paths, resolved_cache, seen
+            )
+    elif value_type == BINType.OPTION and value.data is not None:
+        _walk_copyable_paths(
+            value.data, value.value_type, hashtables, output, next_depth,
+            custom_file_paths, resolved_cache, seen
+        )
+
+
 def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None,
                        resolved_cache=None):
     paths = []
@@ -331,6 +396,8 @@ class Bum:
         self._relative_files = {}
         self._custom_file_paths = {}
         self._scan_cache = {}
+        # Enabled only during scan(); avoids rehashing repeated missing references.
+        self._source_resolution_cache = None
         self._scan_lock = threading.RLock()
 
     def reset(self):
@@ -347,6 +414,7 @@ class Bum:
             self._relative_files = {}
             self._custom_file_paths = {}
             self._scan_cache = {}
+            self._source_resolution_cache = None
 
     def _index_source_file(self, full_path, relative_path):
         relative_path = _relative_path(relative_path)
@@ -420,15 +488,29 @@ class Bum:
             self._scan_cache.clear()
             self.scanned_tree = {}
 
-    def _source_key(self, path):
+    def _source_lookup(self, path):
+        """Resolve a reference once to both its source key and display key."""
         normalized = _relative_path(path)
+        cache = self._source_resolution_cache
+        if cache is not None:
+            cached = cache.get(normalized)
+            if cached is not None:
+                return cached
+
         key = self._relative_files.get(normalized)
         if key is not None:
-            return key
-        key = unify_path(normalized)
-        if key in self.source_files:
-            return key
-        return None
+            result = (key, key)
+        else:
+            path_hash = unify_path(normalized)
+            key = path_hash if path_hash in self.source_files else None
+            result = (key, key or path_hash)
+
+        if cache is not None:
+            cache[normalized] = result
+        return result
+
+    def _source_key(self, path):
+        return self._source_lookup(path)[0]
 
     def _copy_unchanged_audio_files(self, output_dir):
         """Copy selected audio files byte-for-byte to their original paths."""
@@ -521,18 +603,11 @@ class Bum:
             refs = []
             seen_refs = set()
             for field in entry.data or ():
-                found = []
-                _walk_field_paths(
-                    field, hash_helper.Storage.hashtables, found, 0,
-                    self._custom_file_paths, self._resolved_path_cache
+                _walk_copyable_paths(
+                    field, field.type, hash_helper.Storage.hashtables, refs, 0,
+                    self._custom_file_paths, self._resolved_path_cache,
+                    seen_refs
                 )
-                for path, kind in found:
-                    if not _is_copyable_asset(path):
-                        continue
-                    ref_key = _relative_path(path)
-                    if ref_key not in seen_refs:
-                        seen_refs.add(ref_key)
-                        refs.append(path)
             entries.append({
                 "hash": entry_hash,
                 "name": str(entry_name),
@@ -540,21 +615,19 @@ class Bum:
             })
 
         # PTCH records belong to the BIN, not to each object entry.
-        patch_refs = {}
+        patch_refs = []
+        patch_seen = set()
         for patch in bin_file.patches or ():
-            found = []
-            _walk_typed_paths(
+            _walk_copyable_paths(
                 patch.data, patch.type, hash_helper.Storage.hashtables,
-                found, 0, self._custom_file_paths, self._resolved_path_cache
+                patch_refs, 0, self._custom_file_paths,
+                self._resolved_path_cache, patch_seen
             )
-            for path, kind in found:
-                if _is_copyable_asset(path):
-                    patch_refs.setdefault(_relative_path(path), path)
         if patch_refs:
             entries.append({
                 "hash": "__patches__",
                 "name": "BIN patch references",
-                "references": list(patch_refs.values()),
+                "references": patch_refs,
             })
 
         self._scan_cache[unify_file] = (
@@ -590,6 +663,7 @@ class Bum:
                 return self.scanned_tree
 
             self._resolved_path_cache = {}
+            self._source_resolution_cache = {}
             needs_hashes = self._scan_requires_hashes(selected)
             if needs_hashes:
                 hash_helper.Storage.read_all_hashes()
@@ -625,8 +699,7 @@ class Bum:
                     for link in metadata["links"]:
                         if is_character_bin(link):
                             continue
-                        linked_key = self._source_key(link)
-                        display_key = linked_key or unify_path(link)
+                        linked_key, display_key = self._source_lookup(link)
                         exists = linked_key is not None
                         all_bins[display_key] = (exists, link)
                         if exists:
@@ -643,8 +716,7 @@ class Bum:
                         )
                         entry_refs = self.scanned_tree.setdefault(entry_hash, {})
                         for path in item["references"]:
-                            key = self._source_key(path)
-                            unify_ref = key or unify_path(path)
+                            key, unify_ref = self._source_lookup(path)
                             entry_refs[unify_ref] = (key is not None, path)
 
                 self.scanned_tree = dict(sorted(
@@ -654,6 +726,7 @@ class Bum:
                 return self.scanned_tree
             finally:
                 self._resolved_path_cache = None
+                self._source_resolution_cache = None
                 if needs_hashes and not keep_hash_cache:
                     hash_helper.Storage.free_all_hashes()
 

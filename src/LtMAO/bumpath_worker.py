@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 import traceback
+from time import monotonic
 
 
 class _PipeWriter:
@@ -190,15 +191,17 @@ def _worker_main(connection):
     idle_timeout = 60
     operation_lock = threading.RLock()
     preindex_state_lock = threading.Lock()
-    preindex_state = {"generation": 0}
+    preindex_state = {"generation": 0, "completed_at": None}
 
     def invalidate_preindex():
         with preindex_state_lock:
             preindex_state["generation"] += 1
+            preindex_state["completed_at"] = None
 
     def start_background_preindex():
         with preindex_state_lock:
             preindex_state["generation"] += 1
+            preindex_state["completed_at"] = None
             generation = preindex_state["generation"]
 
         def run_preindex():
@@ -209,7 +212,14 @@ def _worker_main(connection):
                     with preindex_state_lock:
                         if generation != preindex_state["generation"]:
                             return
-                    _preindex_all_bins(engine, hash_helper)
+                    try:
+                        _preindex_all_bins(engine, hash_helper)
+                    finally:
+                        # Start the idle-release window after pre-indexing
+                        # finishes, not when the source-folder request began.
+                        with preindex_state_lock:
+                            if generation == preindex_state["generation"]:
+                                preindex_state["completed_at"] = monotonic()
             except Exception:
                 # Pre-indexing is opportunistic. A later normal scan/export
                 # remains responsible for reporting any real input-file errors.
@@ -224,9 +234,18 @@ def _worker_main(connection):
     while True:
         try:
             if not connection.poll(idle_timeout):
-                # Do not unload tables in the middle of a background pre-index.
+                # Do not unload tables in the middle of a background pre-index,
+                # or immediately after it finishes. Leave a full idle window
+                # for the user to select skins and start the first export.
                 with operation_lock:
-                    hash_helper.Storage.free_all_hashes()
+                    with preindex_state_lock:
+                        warmup_recent = (
+                            preindex_state["completed_at"] is not None
+                            and monotonic() - preindex_state["completed_at"]
+                            < idle_timeout
+                        )
+                    if not warmup_recent:
+                        hash_helper.Storage.free_all_hashes()
                 continue
 
             message = connection.recv()

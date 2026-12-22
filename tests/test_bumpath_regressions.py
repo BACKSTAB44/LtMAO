@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -50,6 +52,121 @@ class BumpathRegressionTests(unittest.TestCase):
                     )
                 self.assertEqual(result, raw_hash)
                 self.assertEqual(file_hash_paths, {})
+
+    def test_custom_file_hash_resolves_from_current_source_folder(self):
+        path = "Assets/Characters/Rengar/Animations/Run.anm"
+        file_hash = "1234567890abcdef"
+        # Pyntex builds this local XXH64 index before consulting global tables.
+        with (
+            patch.object(
+                bumpath.WADHasher,
+                "raw_to_hex",
+                return_value="11223344",
+            ),
+            patch.object(
+                bumpath.WADHasher,
+                "normalized_path_to_hex",
+                return_value=file_hash,
+            ),
+        ):
+            self.engine._index_source_file(
+                "source/Assets/Characters/Rengar/Animations/Run.anm",
+                path,
+            )
+
+        self.assertEqual(
+            self.engine._resolve_path(file_hash, bumpath.BINType.FILE, {}),
+            "assets/characters/rengar/animations/run.anm",
+        )
+        found = []
+        bumpath._walk_typed_paths(
+            file_hash,
+            bumpath.BINType.FILE,
+            {},
+            found,
+            custom_file_paths=self.engine._custom_file_paths,
+        )
+        self.assertEqual(
+            found,
+            [("assets/characters/rengar/animations/run.anm", "file")],
+        )
+
+    def test_unresolved_file_hash_is_left_unchanged(self):
+        raw_hash = "fedcba9876543210"
+        file_hash_paths = {}
+        result = self.engine._repath_typed_value(
+            raw_hash,
+            bumpath.BINType.FILE,
+            "custom",
+            {},
+            file_hash_paths,
+        )
+        self.assertEqual(result, raw_hash)
+        self.assertEqual(file_hash_paths, {})
+
+    def test_resolved_file_hash_without_local_payload_is_left_unchanged(self):
+        raw_hash = "fedcba9876543210"
+        file_hash_paths = {}
+        with patch.object(
+            self.engine,
+            "_resolve_path",
+            return_value="assets/characters/rengar/animations/run.anm",
+        ), patch.object(self.engine, "_source_key", return_value=None):
+            result = self.engine._repath_typed_value(
+                raw_hash,
+                bumpath.BINType.FILE,
+                "custom",
+                {},
+                file_hash_paths,
+            )
+        self.assertEqual(result, raw_hash)
+        self.assertEqual(file_hash_paths, {})
+
+    def test_skip_audio_copies_bnk_and_wpk_unchanged_to_original_paths(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+            source_files = {}
+            expected = {}
+            for relative_path, data in (
+                ("assets/characters/rengar/audio/rengar.bnk", b"BNK DATA"),
+                ("assets/characters/rengar/audio/rengar.wpk", b"WPK DATA"),
+            ):
+                full_path = os.path.join(source, *relative_path.split("/"))
+                os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                with open(full_path, "wb") as handle:
+                    handle.write(data)
+                source_files[relative_path] = (full_path, relative_path)
+                expected[relative_path] = data
+
+            self.engine.source_files = source_files
+            copied = self.engine._copy_unchanged_audio_files(output)
+
+            self.assertEqual(copied, 2)
+            for relative_path, data in expected.items():
+                output_path = os.path.join(output, *relative_path.split("/"))
+                with open(output_path, "rb") as handle:
+                    self.assertEqual(handle.read(), data)
+
+    def test_files_txt_contains_every_asset_and_data_path(self):
+        with tempfile.TemporaryDirectory() as output:
+            expected_paths = {
+                "assets/bum/characters/rengar/animations/run.anm",
+                "assets/bum/loadscreen/rengar.dds",
+                "assets/bum/characters/rengar/audio/rengar.bnk",
+                "data/characters/rengar/skins/skin2.bin",
+            }
+            for relative_path in expected_paths | {"other/readme.txt"}:
+                full_path = os.path.join(output, *relative_path.split("/"))
+                os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                with open(full_path, "wb") as handle:
+                    handle.write(b"test")
+
+            count = self.engine._write_files_manifest(output)
+            manifest_path = os.path.join(output, "files.txt")
+            with open(manifest_path, "r", encoding="utf-8") as handle:
+                manifest_paths = set(handle.read().splitlines())
+
+            self.assertEqual(count, len(expected_paths))
+            self.assertEqual(manifest_paths, expected_paths)
 
     def test_custom_prefix_lookup_normalizes_bin_entry_hash(self):
         self.engine.entry_prefix["12345678"] = "rengar"

@@ -335,6 +335,10 @@ class Bum:
         if key not in self.source_files:
             self.source_files[key] = (full_path, relative_path)
         self._relative_files.setdefault(relative_path, key)
+        # Resolve custom FILE hashes from actual source files before consulting
+        # global WAD dictionaries, matching Pyntex's local XXH64 lookup.
+        local_file_hash = WADHasher.normalized_path_to_hex(relative_path)
+        self._custom_file_paths.setdefault(local_file_hash, relative_path)
         if relative_path.endswith(".bin") and not is_character_bin(relative_path):
             self.source_bins.setdefault(key, False)
 
@@ -345,9 +349,11 @@ class Bum:
                 for line in handle:
                     path = line.strip().replace("\\", "/")
                     if path and not path.startswith("#"):
-                        self._custom_file_paths[
-                            WADHasher.raw_to_hex(path).lower()
-                        ] = path
+                        normalized_path = _relative_path(path)
+                        self._custom_file_paths.setdefault(
+                            WADHasher.normalized_path_to_hex(normalized_path),
+                            normalized_path,
+                        )
         except (OSError, UnicodeError):
             pass
 
@@ -393,6 +399,43 @@ class Bum:
         if key in self.source_files:
             return key
         return None
+
+    def _copy_unchanged_audio_files(self, output_dir):
+        """Copy selected audio files byte-for-byte to their original paths."""
+        copied = set()
+        for source_file, relative_path in self.source_files.values():
+            if not _is_audio_file(relative_path):
+                continue
+            output_rel = _relative_path(relative_path)
+            if output_rel in copied:
+                continue
+            copied.add(output_rel)
+            destination = _safe_join(output_dir, output_rel)
+            _copy_file(source_file, destination)
+        return len(copied)
+
+    def _write_files_manifest(self, output_dir):
+        """Write every path present under the mod's assets/ and data/ roots."""
+        paths = set()
+        for directory_name in ("assets", "data"):
+            directory = os.path.join(output_dir, directory_name)
+            if not os.path.isdir(_long_path(directory)):
+                continue
+            for root, dirs, files in os.walk(_long_path(directory)):
+                dirs.sort()
+                files.sort()
+                for filename in files:
+                    full_path = os.path.join(root, filename)
+                    relative_path = os.path.relpath(full_path, output_dir)
+                    relative_path = _relative_path(relative_path)
+                    if relative_path:
+                        paths.add(relative_path)
+
+        files_txt = os.path.join(output_dir, "files.txt")
+        with open(_long_path(files_txt), "w", encoding="utf-8", newline="\\n") as handle:
+            if paths:
+                handle.write("\\n".join(sorted(paths)) + "\\n")
+        return len(paths)
 
     def _file_signature(self, full_path):
         try:
@@ -680,6 +723,15 @@ class Bum:
                     updated = bum_path(raw, path_prefix)
             else:
                 path = self._resolve_path(raw, value_type, hashtables)
+                if (
+                    value_type == BINType.FILE
+                    and path
+                    and self._source_key(path) is None
+                ):
+                    # A dictionary may know a path that is not present in the
+                    # selected source folders. Keep its original hash so it
+                    # cannot become a dangling prefixed FILE reference.
+                    path = None
                 if (
                     path
                     and _is_repathable_path(path)
@@ -1019,6 +1071,15 @@ class Bum:
                     result["assets_copied"] += 1
                     print(f"bumpath: Finish: Copy {destination}")
 
+                if skip_audio_files:
+                    preserved_audio = self._copy_unchanged_audio_files(output_dir)
+                    result["assets_copied"] += preserved_audio
+                    if preserved_audio:
+                        print(
+                            f"bumpath: Finish: Preserved {preserved_audio} audio files "
+                            "at their original paths."
+                        )
+
                 if combine_linked:
                     for seed in selected:
                         result["combined"] += self._combine_linked(
@@ -1039,11 +1100,14 @@ class Bum:
                             split_outputs[seed] = split_path
                             result["vfx_split"] += 1
 
-                # Keep the File(xxh64) paths resolvable for downstream tools.
-                if file_hash_paths:
-                    files_txt = os.path.join(output_dir, "files.txt")
-                    with open(_long_path(files_txt), "w", encoding="utf-8", newline="\n") as handle:
-                        handle.write("\n".join(sorted(set(file_hash_paths.values()))))
+                # binToPY reads files.txt as a plain path list. Include every
+                # file now present under assets/ and data/, not only FILE hashes
+                # that happened to be rewritten during this Bumpath operation.
+                manifest_count = self._write_files_manifest(output_dir)
+                print(
+                    f"bumpath: Finish: Write {manifest_count} paths to "
+                    f"{os.path.join(output_dir, 'files.txt')}."
+                )
 
                 # Remove empty folders left after combining linked BINs.
                 for root, dirs, files in os.walk(_long_path(output_dir), topdown=False):

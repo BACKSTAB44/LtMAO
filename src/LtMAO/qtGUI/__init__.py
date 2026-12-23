@@ -191,7 +191,7 @@ def native_hit_test_code(
     maximized=False, on_interactive=False,
 ):
     """Map a client point to standard Win32 titlebar/resize hit-test codes."""
-    if on_interactive:
+    if on_interactive or not (0 <= x < width and 0 <= y < height):
         return None
 
     if not maximized:
@@ -229,8 +229,18 @@ def _native_windows_window_state(window):
     try:
         import ctypes
 
-        user32 = ctypes.WinDLL('user32', use_last_error=True)
-        hwnd = ctypes.c_void_p(int(window.winId()))
+        user32 = getattr(qtwidgets, 'windows_user32', None)
+        hwnd = getattr(qtwidgets, 'windows_hwnd', None)
+        if user32 is None or hwnd is None:
+            user32 = ctypes.WinDLL('user32', use_last_error=True)
+            hwnd = ctypes.c_void_p(int(window.winId()))
+            user32.IsIconic.argtypes = (ctypes.c_void_p,)
+            user32.IsIconic.restype = ctypes.c_int
+            user32.IsZoomed.argtypes = (ctypes.c_void_p,)
+            user32.IsZoomed.restype = ctypes.c_int
+            qtwidgets.windows_user32 = user32
+            qtwidgets.windows_hwnd = hwnd
+
         if user32.IsIconic(hwnd):
             return Qt.WindowState.WindowMinimized
         if user32.IsZoomed(hwnd):
@@ -253,12 +263,22 @@ def enable_windows_snap(window):
     try:
         import ctypes
 
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        get_window_long = getattr(
-            user32, "GetWindowLongPtrW", user32.GetWindowLongW
+        user32 = getattr(qtwidgets, "windows_user32", None)
+        if user32 is None:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.IsIconic.argtypes = (ctypes.c_void_p,)
+            user32.IsIconic.restype = ctypes.c_int
+            user32.IsZoomed.argtypes = (ctypes.c_void_p,)
+            user32.IsZoomed.restype = ctypes.c_int
+            qtwidgets.windows_user32 = user32
+
+        get_window_long = (
+            getattr(user32, "GetWindowLongPtrW", None)
+            or user32.GetWindowLongW
         )
-        set_window_long = getattr(
-            user32, "SetWindowLongPtrW", user32.SetWindowLongW
+        set_window_long = (
+            getattr(user32, "SetWindowLongPtrW", None)
+            or user32.SetWindowLongW
         )
         get_window_long.argtypes = (ctypes.c_void_p, ctypes.c_int)
         get_window_long.restype = ctypes.c_ssize_t
@@ -268,6 +288,7 @@ def enable_windows_snap(window):
         set_window_long.restype = ctypes.c_ssize_t
 
         hwnd = ctypes.c_void_p(int(window.winId()))
+        qtwidgets.windows_hwnd = hwnd
         gwl_style = -16
         ws_thickframe = 0x00040000
         ws_maximizebox = 0x00010000
@@ -1242,8 +1263,8 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
     layout.addWidget(icon_label, stretch=3)
 
-    # Title labels pass mouse gestures to the parent titlebar, which starts a
-    # native system move so Windows handles drag-to-restore and top-edge snap.
+    # Transparent title labels leave blank titlebar space available to
+    # Windows' native WM_NCHITTEST handler for caption dragging and Snap.
     version = qtwidgets.local_version
     title = f' LtMAO-nxt V{version}' if version else ' LtMAO-nxt'
     qtwidgets.title_label = title_label = QLabel(title)

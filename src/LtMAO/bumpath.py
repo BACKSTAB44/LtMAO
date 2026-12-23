@@ -261,6 +261,60 @@ def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None,
     return paths
 
 
+def _collect_link_targets(value, value_type, output, depth=0):
+    """Collect entry hashes referenced by typed LINK values."""
+    if depth >= MAX_VALUE_DEPTH:
+        return
+    if value_type == BINType.LINK:
+        raw = value.data if _value_field(value) else value
+        if isinstance(raw, str):
+            raw = raw.strip().lower()
+            if raw:
+                output.add(raw)
+        elif isinstance(raw, int) and not isinstance(raw, bool):
+            output.add(format(raw, "x"))
+        return
+
+    if not _value_field(value):
+        return
+    next_depth = depth + 1
+    if value_type in (BINType.LIST, BINType.LIST2):
+        for item in value.data or ():
+            _collect_link_targets(item, value.value_type, output, next_depth)
+    elif value_type in (BINType.POINTER, BINType.EMBED):
+        for nested_field in value.data or ():
+            _collect_link_targets(
+                nested_field, nested_field.type, output, next_depth
+            )
+    elif value_type == BINType.MAP:
+        for key, item in (value.data or {}).items():
+            _collect_link_targets(key, value.key_type, output, next_depth)
+            _collect_link_targets(item, value.value_type, output, next_depth)
+    elif value_type == BINType.OPTION and value.data is not None:
+        _collect_link_targets(
+            value.data, value.value_type, output, next_depth
+        )
+
+
+def _collect_linked_entry_hashes(bin_file):
+    """Collect link targets declared by BIN entries and patches."""
+    output = set()
+    for entry in bin_file.entries or ():
+        for field in entry.data or ():
+            _collect_link_targets(field, field.type, output)
+    for patch in bin_file.patches or ():
+        _collect_link_targets(patch.data, patch.type, output)
+    return output
+
+
+def _collect_entry_linked_hashes(entry):
+    """Collect link targets declared by one entry."""
+    output = set()
+    for field in entry.data or ():
+        _collect_link_targets(field, field.type, output)
+    return output
+
+
 def flat_list_linked_bins(source_unify_file, linked_bins):
     """Flatten a linked-BIN graph once, with cycle protection."""
     result = []
@@ -1072,9 +1126,10 @@ class Bum:
             pending_links.extend(reversed(linked_bin.links or ()))
 
         # Move VFX objects from every reachable linked BIN into this skin's
-        # dedicated VFX BIN. Keep the other entries from those companion BINs
-        # with the skin BIN so links such as mContextualActionData continue to
-        # resolve without retaining an otherwise VFX-only dependency file.
+        # dedicated VFX BIN. Also port referenced ContextualActionData and
+        # TextureResource entries even when they live in separate non-VFX
+        # companions. Other linked entries (notably animation graphs) remain
+        # in their original BINs.
         linked_vfx_keys = set()
         for linked_key in linked_order:
             if linked_key in protected_linked_bin_keys:
@@ -1101,31 +1156,62 @@ class Bum:
             key: list(linked_bin_files[key].links or ())
             for key in linked_order
         }
+        linked_entry_hashes = _collect_linked_entry_hashes(bin_file)
+        support_entry_types = {
+            str(BINHasher.raw_to_hex("ContextualActionData")).lower(),
+            str(BINHasher.raw_to_hex("TextureResource")).lower(),
+        }
+        modified_linked_keys = set()
 
         for linked_key in linked_order:
-            if linked_key not in linked_vfx_keys:
+            if linked_key in protected_linked_bin_keys:
                 continue
             linked_bin = linked_bin_files[linked_key]
+            is_vfx_bin = linked_key in linked_vfx_keys
+            if not (linked_bin.entries or ()):
+                continue
+
+            retained_entries = []
+            removed_entries = False
             for entry in linked_bin.entries or ():
                 entry_hash = str(getattr(entry, "hash", "")).lower()
-                if str(entry.type).lower() == vfx_class.lower():
+                entry_type = str(getattr(entry, "type", "")).lower()
+                is_vfx_entry = entry_type == vfx_class.lower()
+                is_referenced_support = (
+                    entry_hash in linked_entry_hashes
+                    and entry_type in support_entry_types
+                )
+
+                if is_vfx_bin and is_vfx_entry:
                     if entry_hash not in main_hashes and entry_hash not in vfx_hashes:
                         vfx_entries.append(entry)
                         vfx_hashes.add(entry_hash)
-                elif entry_hash not in main_hashes and entry_hash not in vfx_hashes:
-                    # Companion VFX BINs can also carry support objects such as
-                    # TextureResource or ContextualActionData. Move them to the
-                    # skin BIN rather than leaving the companion file linked.
-                    remaining.append(entry)
-                    main_hashes.add(entry_hash)
-            linked_bin.entries = []
+                    linked_entry_hashes.update(
+                        _collect_entry_linked_hashes(entry)
+                    )
+                    removed_entries = True
+                elif is_vfx_bin or is_referenced_support:
+                    if entry_hash not in main_hashes and entry_hash not in vfx_hashes:
+                        remaining.append(entry)
+                        main_hashes.add(entry_hash)
+                    linked_entry_hashes.update(
+                        _collect_entry_linked_hashes(entry)
+                    )
+                    removed_entries = True
+                else:
+                    retained_entries.append(entry)
+
+            if removed_entries:
+                linked_bin.entries = retained_entries
+                modified_linked_keys.add(linked_key)
 
         # Removing a VFX-bearing companion BIN must not lose dependencies it
         # declared itself. Expand those links into each surviving parent in the
         # same order, recursively replacing other emptied VFX companion BINs.
         removable_linked_keys = {
-            key for key in linked_vfx_keys
-            if not (linked_bin_files[key].patches or ())
+            key for key in modified_linked_keys
+            if not (linked_bin_files[key].entries or ())
+            and not (linked_bin_files[key].patches or ())
         }
 
         def expand_dependency_links(links, active=None):

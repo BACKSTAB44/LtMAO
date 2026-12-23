@@ -314,8 +314,8 @@ class BumpathRegressionTests(unittest.TestCase):
         )
         payloads = (b"ANIMATION PAYLOAD", b"TEXTURE PAYLOAD")
         new_hashes = {
-            "ASSETS/bum/hashed/hashed_01.anm": "1234567890abcdef",
-            "ASSETS/bum/hashed/hashed_02.tex": "fedcba0987654321",
+            "assets/bum/hashed/hashed_01.anm": "1234567890abcdef",
+            "assets/bum/hashed/hashed_02.tex": "fedcba0987654321",
         }
 
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
@@ -370,8 +370,8 @@ class BumpathRegressionTests(unittest.TestCase):
             self.assertEqual(
                 self.engine._hashed_asset_paths,
                 {
-                    source_names[0]: "ASSETS/bum/hashed/hashed_01.anm",
-                    source_names[1]: "ASSETS/bum/hashed/hashed_02.tex",
+                    source_names[0]: "assets/bum/hashed/hashed_01.anm",
+                    source_names[1]: "assets/bum/hashed/hashed_02.tex",
                 },
             )
             self.assertFalse(
@@ -400,8 +400,8 @@ class BumpathRegressionTests(unittest.TestCase):
             self.assertEqual(
                 file_hash_paths,
                 {
-                    "1234567890abcdef": "ASSETS/bum/hashed/hashed_01.anm",
-                    "fedcba0987654321": "ASSETS/bum/hashed/hashed_02.tex",
+                    "1234567890abcdef": "assets/bum/hashed/hashed_01.anm",
+                    "fedcba0987654321": "assets/bum/hashed/hashed_02.tex",
                 },
             )
 
@@ -411,7 +411,7 @@ class BumpathRegressionTests(unittest.TestCase):
                 extension = os.path.splitext(source_names[index - 1])[1]
                 output_path = os.path.join(
                     output,
-                    "ASSETS",
+                    "assets",
                     "bum",
                     "hashed",
                     f"hashed_{index:02d}{extension}",

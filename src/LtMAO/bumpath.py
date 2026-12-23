@@ -300,7 +300,7 @@ def _collect_linked_entry_hashes(bin_file):
     """Collect link targets declared by BIN entries and patches."""
     output = set()
     for entry in bin_file.entries or ():
-        for field in entry.data or ():
+        for field in getattr(entry, "data", ()) or ():
             _collect_link_targets(field, field.type, output)
     for patch in bin_file.patches or ():
         _collect_link_targets(patch.data, patch.type, output)
@@ -310,7 +310,7 @@ def _collect_linked_entry_hashes(bin_file):
 def _collect_entry_linked_hashes(entry):
     """Collect link targets declared by one entry."""
     output = set()
-    for field in entry.data or ():
+    for field in getattr(entry, "data", ()) or ():
         _collect_link_targets(field, field.type, output)
     return output
 

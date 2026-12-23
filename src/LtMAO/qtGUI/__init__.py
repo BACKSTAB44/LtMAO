@@ -1388,7 +1388,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
                 )
                 current = window.geometry()
                 if normal_geometry is not None:
-                    normal_x, normal_y, normal_width, normal_height = normal_geometry
+                    _, _, normal_width, normal_height = normal_geometry
                     ratio = (
                         (press_pos.x() - current.x()) / max(current.width(), 1)
                     )

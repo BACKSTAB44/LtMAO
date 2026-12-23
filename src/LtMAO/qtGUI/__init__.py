@@ -44,13 +44,51 @@ qtwidgets = helper.Keeper()
 
 
 class LtMAOMainWindow(QMainWindow):
-    """Main window with a reliable Qt window-state event hook."""
+    """Frameless main window with native Windows move/snap behavior."""
 
     def changeEvent(self, event):
         super().changeEvent(event)
         handler = getattr(self, 'window_state_change_handler', None)
         if handler is not None:
             handler(event)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        # Native system moves do not always deliver a titlebar mouse-release
+        # event to the frameless widget. Debounce geometry persistence from
+        # the window's actual move events instead.
+        timer = getattr(qtwidgets, 'window_geometry_save_timer', None)
+        if (
+            timer is not None
+            and self.windowState() == Qt.WindowState.WindowNoState
+            and getattr(
+                qtwidgets,
+                'last_non_minimized_window_state',
+                Qt.WindowState.WindowNoState,
+            ) == Qt.WindowState.WindowNoState
+        ):
+            timer.start()
+
+
+def start_native_window_move(window):
+    """Ask the platform window manager to move/restore/snap this window."""
+    handle = window.windowHandle()
+    return bool(handle is not None and handle.startSystemMove())
+
+
+def _window_display_state(window):
+    """Use the live window state, consulting saved state only while minimized."""
+    state = window.windowState()
+    if state & Qt.WindowState.WindowMinimized:
+        saved = getattr(qtwidgets, 'restore_state_after_minimize', None)
+        if saved is not None:
+            return saved
+        return getattr(
+            qtwidgets,
+            'last_non_minimized_window_state',
+            Qt.WindowState.WindowNoState,
+        )
+    return state
 
 
 def update_maximize_button():
@@ -59,8 +97,10 @@ def update_maximize_button():
     if button is None:
         return
 
-    state = getattr(qtwidgets, 'restore_state_after_minimize', None)
-    if state is None:
+    window = getattr(qtwidgets, 'main_window', None)
+    if window is not None:
+        state = _window_display_state(window)
+    else:
         state = getattr(
             qtwidgets,
             'last_non_minimized_window_state',
@@ -75,8 +115,8 @@ def update_maximize_button():
 
 
 def toggle_window_maximize(window):
-    """Toggle between the tracked expanded state and the cached normal rect."""
-    state = qtwidgets.last_non_minimized_window_state
+    """Toggle using the live state so OS-initiated drag restores stay in sync."""
+    state = _window_display_state(window)
     is_expanded = bool(
         state & Qt.WindowState.WindowMaximized
         or state & Qt.WindowState.WindowFullScreen
@@ -91,7 +131,11 @@ def toggle_window_maximize(window):
             window.setGeometry(*normal_geometry)
     else:
         geometry = window.geometry()
-        if geometry.isValid() and window.windowState() == Qt.WindowState.WindowNoState:
+        if (
+            geometry.isValid()
+            and not (window.windowState() & Qt.WindowState.WindowMinimized)
+            and window.windowState() == Qt.WindowState.WindowNoState
+        ):
             qtwidgets.normal_window_geometry = (
                 geometry.x(),
                 geometry.y(),
@@ -690,6 +734,10 @@ def build_main_window(window: QMainWindow):
         initial_geometry.width(),
         initial_geometry.height(),
     )
+    qtwidgets.window_geometry_save_timer = QTimer(window)
+    qtwidgets.window_geometry_save_timer.setSingleShot(True)
+    qtwidgets.window_geometry_save_timer.setInterval(250)
+    qtwidgets.window_geometry_save_timer.timeout.connect(save_window_geometry)
 
     # events
     def changeEvent(event):
@@ -745,6 +793,10 @@ def build_main_window(window: QMainWindow):
                     qtwidgets.last_non_minimized_window_state = (
                         Qt.WindowState.WindowNoState
                     )
+                    # Native drag-to-restore can transition a frameless
+                    # maximized window back to normal without our titlebar
+                    # receiving the initiating mouse events.
+                    QTimer.singleShot(0, save_window_geometry)
 
             update_maximize_button()
         event.accept()
@@ -932,13 +984,16 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     # icon
     pixmap = QPixmap(qtwidgets.theme_paths['titlebaricon']).scaled(118, 40, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
     qtwidgets.icon_label = icon_label = QLabel(pixmap=pixmap)
+    icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
     layout.addWidget(icon_label, stretch=3)
 
-    # icon
+    # Title labels pass mouse gestures to the parent titlebar, which starts a
+    # native system move so Windows handles drag-to-restore and top-edge snap.
     version = qtwidgets.local_version
     title = f' LtMAO-nxt V{version}' if version else ' LtMAO-nxt'
     qtwidgets.title_label = title_label = QLabel(title)
     title_label.setStyleSheet('background-color: rgba(0, 0, 0, 127)')
+    title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
     layout.addWidget(title_label, stretch=100)
 
     # buttons
@@ -1054,12 +1109,18 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     # events
     def mousePressEvent(event):
         if event.button() == Qt.MouseButton.LeftButton:
-            widget.initial_pos = event.position().toPoint()
+            widget.initial_pos = None
+            if not start_native_window_move(widget.window()):
+                # Keep a fallback for window managers without native moves.
+                widget.initial_pos = event.position().toPoint()
         event.accept()
     widget.mousePressEvent = mousePressEvent
-    
+
     def mouseMoveEvent(event):
-        if widget.initial_pos is not None:
+        if (
+            widget.initial_pos is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+        ):
             delta = event.position().toPoint() - widget.initial_pos
             widget.window().move(
                 widget.window().x() + delta.x(),

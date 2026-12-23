@@ -125,6 +125,19 @@ def _is_copyable_asset(value):
     return _is_repathable_path(value) and not _normalize(value).endswith(".bin")
 
 
+def _is_hashed_non_bin_path(value):
+    """Recognize root-level WAD-hash filenames such as 0x<hash>.anm."""
+    normalized = _relative_path(value)
+    if "/" in normalized:
+        return False
+    stem, extension = os.path.splitext(normalized)
+    if not extension or extension.lower() == ".bin":
+        return False
+    if stem.startswith("0x"):
+        stem = stem[2:]
+    return WADHasher.is_hash(stem)
+
+
 def _is_audio_file(value):
     """Recognize standalone audio/bank payloads referenced by BINs."""
     return (
@@ -198,7 +211,9 @@ def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
             path = _resolve_hashed_path(
                 raw, value_type, hashtables, custom_file_paths, resolved_cache
             )
-            if path and _is_asset_string(path):
+            if path and (
+                _is_asset_string(path) or _is_hashed_non_bin_path(path)
+            ):
                 output.append((
                     path,
                     "file" if value_type == BINType.FILE else "hash"
@@ -418,6 +433,7 @@ class Bum:
         self.linked_bins = {}
         self.default_prefix = DEFAULT_PREFIX
         self._asset_prefixes = {}
+        self._hashed_asset_paths = {}
         self._resolved_path_cache = None
 
         self._relative_files = {}
@@ -436,6 +452,7 @@ class Bum:
             self.entry_name = {}
             self.linked_bins = {}
             self._asset_prefixes = {}
+            self._hashed_asset_paths = {}
             self._resolved_path_cache = None
             self._relative_files = {}
             self._custom_file_paths = {}
@@ -626,7 +643,7 @@ class Bum:
                     self._custom_file_paths, self._resolved_path_cache
                 )
                 for path, kind in found:
-                    if not _is_copyable_asset(path):
+                    if not self._is_copyable_reference(path):
                         continue
                     ref_key = _relative_path(path)
                     if ref_key not in seen_refs:
@@ -647,7 +664,7 @@ class Bum:
                 found, 0, self._custom_file_paths, self._resolved_path_cache
             )
             for path, kind in found:
-                if _is_copyable_asset(path):
+                if self._is_copyable_reference(path):
                     patch_refs.setdefault(_relative_path(path), path)
         if patch_refs:
             entries.append({
@@ -804,6 +821,60 @@ class Bum:
             return True
         return _is_optional_audio_file(path) and self._source_key(path) is None
 
+    def _is_copyable_reference(self, path):
+        """Return whether a resolved BIN reference has a local copyable payload."""
+        if _is_copyable_asset(path):
+            return True
+        return (
+            _is_hashed_non_bin_path(path)
+            and self._source_key(path) is not None
+        )
+
+    def _build_hashed_asset_paths(self, references):
+        """Assign stable output paths to referenced root-level hashed payloads."""
+        paths = sorted(
+            {
+                _relative_path(path)
+                for path, _prefix in references
+                if (
+                    _is_hashed_non_bin_path(path)
+                    and self._source_key(path) is not None
+                )
+            },
+            key=lambda path: (path.casefold(), path),
+        )
+        return {
+            path: (
+                f"ASSETS/bum/hashed/hashed_{index:02d}"
+                f"{os.path.splitext(path)[1].lower()}"
+            )
+            for index, path in enumerate(paths, 1)
+        }
+
+    def _copy_referenced_assets(self, output_dir, references):
+        """Copy ordinary and hash-named payloads to their repathed destinations."""
+        copied = set()
+        for asset, asset_prefix in sorted(
+            references, key=lambda item: (item[0].lower(), item[1])
+        ):
+            source_key = self._source_key(asset)
+            if source_key is None:
+                continue
+            source_file = self.source_files[source_key][0]
+            hashed_destination = self._hashed_asset_paths.get(
+                _relative_path(asset)
+            )
+            output_rel = (
+                hashed_destination
+                if hashed_destination is not None
+                else _relative_path(bum_path(asset, asset_prefix))
+            )
+            if output_rel in copied:
+                continue
+            copied.add(output_rel)
+            _copy_file(source_file, _safe_join(output_dir, output_rel))
+        return len(copied)
+
     def _collect_references_for_bin(self, bin_file, hashtables,
                                     skip_audio_files=False):
         references = set()
@@ -818,7 +889,7 @@ class Bum:
                 for path, kind in found:
                     if self._skip_audio_reference(path, skip_audio_files):
                         continue
-                    if _is_copyable_asset(path):
+                    if self._is_copyable_reference(path):
                         references.add((path, prefix))
         for patch in bin_file.patches or ():
             found = []
@@ -829,7 +900,7 @@ class Bum:
             for path, kind in found:
                 if self._skip_audio_reference(path, skip_audio_files):
                     continue
-                if _is_copyable_asset(path):
+                if self._is_copyable_reference(path):
                     references.add((path, self._prefix_for_entry("__patches__")))
         return references
 
@@ -865,18 +936,28 @@ class Bum:
                     path = None
                 if (
                     path
-                    and _is_repathable_path(path)
                     and not self._skip_audio_reference(path, skip_audio_files)
                 ):
-                    path_prefix = self._asset_prefixes.get(_relative_path(path), prefix)
-                    bumped = bum_path(path, path_prefix)
-                    if value_type == BINType.FILE or (
-                        value_type == BINType.HASH and len(str(raw)) == 16
-                    ):
-                        updated = WADHasher.raw_to_hex(bumped)
-                        file_hash_paths[updated] = bumped
-                    else:
-                        updated = BINHasher.raw_to_hex(bumped.lower())
+                    hashed_destination = self._hashed_asset_paths.get(
+                        _relative_path(path)
+                    )
+                    if hashed_destination is not None:
+                        # FILE/HASH stores the WAD path hash, not the filename.
+                        # Rewrite that hash to the stable relocated payload path.
+                        updated = WADHasher.raw_to_hex(hashed_destination)
+                        file_hash_paths[updated] = hashed_destination
+                    elif _is_repathable_path(path):
+                        path_prefix = self._asset_prefixes.get(
+                            _relative_path(path), prefix
+                        )
+                        bumped = bum_path(path, path_prefix)
+                        if value_type == BINType.FILE or (
+                            value_type == BINType.HASH and len(str(raw)) == 16
+                        ):
+                            updated = WADHasher.raw_to_hex(bumped)
+                            file_hash_paths[updated] = bumped
+                        else:
+                            updated = BINHasher.raw_to_hex(bumped.lower())
             if is_field:
                 value.data = updated
                 return value
@@ -1591,6 +1672,9 @@ class Bum:
                         )
                     )
 
+                self._hashed_asset_paths = self._build_hashed_asset_paths(
+                    references
+                )
                 asset_prefixes = self._build_asset_prefix_map(references)
                 self._asset_prefixes = asset_prefixes
                 references = {
@@ -1659,20 +1743,12 @@ class Bum:
                     _write_bin(split_bin, split_path)
                     print(f"bumpath: Finish: Write VFX BIN {split_path}")
 
-                # Copy every referenced file to its prefixed relative path.
-                copied = set()
-                for asset, asset_prefix in sorted(references, key=lambda item: (item[0].lower(), item[1])):
-                    source_key = self._source_key(asset)
-                    if source_key is None:
-                        continue
-                    source_file = self.source_files[source_key][0]
-                    output_rel = _relative_path(bum_path(asset, asset_prefix))
-                    if output_rel in copied:
-                        continue
-                    copied.add(output_rel)
-                    destination = _safe_join(output_dir, output_rel)
-                    _copy_file(source_file, destination)
-                    result["assets_copied"] += 1
+                # Copy every referenced file. Hashed non-BIN payloads use
+                # ASSETS/bum/hashed/hashed_NN.<ext>; ordinary assets retain
+                # their selected prefix and original relative hierarchy.
+                result["assets_copied"] += self._copy_referenced_assets(
+                    output_dir, references
+                )
 
                 if skip_audio_files:
                     preserved_audio = self._copy_unchanged_audio_files(output_dir)
@@ -1781,6 +1857,7 @@ class Bum:
                 return result
             finally:
                 self._asset_prefixes = {}
+                self._hashed_asset_paths = {}
                 self._resolved_path_cache = None
                 if not keep_hash_cache:
                     hash_helper.Storage.free_all_hashes()

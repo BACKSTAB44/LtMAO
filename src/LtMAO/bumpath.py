@@ -928,8 +928,9 @@ class Bum:
             link for link in (main.links or ())
             if is_character_bin(link)
             or (
-                self._source_key(link) not in merged_linked_keys
-                and self._source_key(_strip_prefix_segment(link))
+                self._relative_files.get(_relative_path(link))
+                not in merged_linked_keys
+                and self._relative_files.get(_strip_prefix_segment(link))
                 not in merged_linked_keys
             )
         ]

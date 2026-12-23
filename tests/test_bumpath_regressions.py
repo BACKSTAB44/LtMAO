@@ -503,6 +503,9 @@ class BumpathRegressionTests(unittest.TestCase):
                     "data/characters/rengar/skins/skin1.bin",
                 )
             }
+            self.engine._relative_files = {
+                "data/characters/rengar/skins/skin1.bin": "linked"
+            }
 
             with (
                 patch.object(

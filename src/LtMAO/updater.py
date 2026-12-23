@@ -570,6 +570,9 @@ def build_helper_script(root, directory, pid, version):
         'copy /Y "%STAGE%\\manifest.json" "%ROOT%\\pref\\update_manifest.json" >nul',
         'if exist "%STAGE%\\version.new" copy /Y "%STAGE%\\version.new" "%ROOT%\\version" >nul',
         'if errorlevel 1 goto fail',
+        # Save a one-time notice for the relaunched GUI. Repair-only runs do
+        # not contain version.new and therefore do not create this notice.
+        'if exist "%STAGE%\\version.new" copy /Y "%STAGE%\\version.new" "%ROOT%\\pref\\update_completed.txt" >nul 2>&1',
         'rmdir /S /Q "%STAGE%" >nul 2>&1',
         'cd /d "%ROOT%"',
         'start "" "%ROOT%\\cpy\\pythonw.exe" "%ROOT%\\src\\gui.py"',

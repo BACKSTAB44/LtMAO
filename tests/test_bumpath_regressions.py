@@ -12,7 +12,12 @@ class BumpathRegressionTests(unittest.TestCase):
         self.engine = bumpath.Bum()
 
     def test_titlebar_move_uses_native_window_manager_operation(self):
-        from LtMAO.qtGUI import start_native_window_move
+        try:
+            from LtMAO.qtGUI import start_native_window_move
+        except ModuleNotFoundError as error:
+            if error.name == "PySide6":
+                self.skipTest("PySide6 is unavailable in the regression environment")
+            raise
 
         native_handle = SimpleNamespace(
             startSystemMove=Mock(return_value=True)

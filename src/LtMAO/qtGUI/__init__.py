@@ -1284,11 +1284,16 @@ def build_app(on_shown=None):
             # FramelessWindowHint removes the Win32 resize/maximize styles.
             # Restore the styles Windows needs for drag-to-edge Snap behavior.
             enable_windows_snap(window)
-            qtwidgets.native_window_events_enabled = True
             window.activateWindow()
             after_window_shown()
             if on_shown is not None:
                 on_shown()
+            # Activate custom hit testing only after the window, shortcut
+            # worker, and startup callbacks have all been initialized.
+            QTimer.singleShot(
+                0,
+                lambda: setattr(qtwidgets, 'native_window_events_enabled', True),
+            )
         except Exception as error:
             import traceback
 

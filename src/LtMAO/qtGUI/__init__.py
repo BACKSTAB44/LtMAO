@@ -138,7 +138,7 @@ class LtMAOMainWindow(QMainWindow):
             on_interactive=on_interactive,
         )
 
-    def _titlebar_button_at(self, screen_x, screen_y, padding=10):
+    def _titlebar_button_at(self, screen_x, screen_y, padding=16):
         """Find a titlebar control, preferring its real rect over padded neighbors."""
         padded_candidate = None
         candidate_distance = None
@@ -611,7 +611,7 @@ def update_maximize_button():
 
 
 def toggle_window_maximize(window):
-    """Toggle between the saved normal rectangle and a screen-sized resizable window."""
+    """Toggle between the saved normal rectangle and true maximization."""
     state = _window_display_state(window)
     is_expanded = bool(
         state & Qt.WindowState.WindowMaximized
@@ -1608,8 +1608,9 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
         close_button,
     )
 
-    # Blank titlebar space remains native HTCAPTION. Windows handles both
-    # top-edge Snap and drag-to-restore for the actual maximized state.
+    # In the normal state, blank titlebar space is native HTCAPTION so Windows
+    # can perform top-edge Snap. In the maximized state it is HTCLIENT, allowing
+    # the handler below to restore the saved size and move the window together.
     def mousePressEvent(event):
         if event.button() == Qt.MouseButton.LeftButton:
             window = widget.window()

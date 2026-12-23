@@ -492,8 +492,7 @@ class Context:
 class Shortcut:
     @staticmethod
     def create_shortcut(path, icon_file):
-        # Shortcut creation runs in a background worker during startup.
-        # COM must be initialized separately on every thread that uses it.
+        # COM must be initialized separately on every thread that creates a shortcut.
         import pywin32_bootstrap
         import pythoncom
 
@@ -513,46 +512,15 @@ class Shortcut:
             pythoncom.CoUninitialize()
 
     @staticmethod
-    def _migrate_legacy_shortcut(legacy_file, new_file):
-        # Rename shortcuts from the previous LtMAO branding instead of leaving
-        # duplicate old/new entries after the application updates itself.
-        if not os.path.exists(legacy_file):
-            return
-        if os.path.exists(new_file):
-            os.remove(legacy_file)
-        else:
-            os.replace(legacy_file, new_file)
-
-    @staticmethod
     def create_desktop(icon_file):
         import userpaths
         desktop_dir = userpaths.get_desktop()
-        desktop_file = f'{desktop_dir}/LtMAO.lnk'.replace('\\', '/')
-        legacy_file = f'{desktop_dir}/LtMAO-nxt.lnk'.replace('\\', '/')
-        Shortcut._migrate_legacy_shortcut(legacy_file, desktop_file)
+        desktop_file = os.path.join(desktop_dir, 'LtMAO.lnk')
         Shortcut.create_shortcut(desktop_file, icon_file)
         print(f'winLT: Finish: Create Desktop Shortcut: {desktop_file}')
 
     @staticmethod
     def create_launch(icon_file):
         launch_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
-        legacy_file = os.path.join(ROOT_DIR, 'LtMAO-nxt.lnk')
-        Shortcut._migrate_legacy_shortcut(legacy_file, launch_file)
-        if not os.path.exists(launch_file):
-            Shortcut.create_shortcut(launch_file, icon_file)
-            print(f'winLT: Finish: Create Launch Shortcut: {launch_file}')
-
-    @staticmethod
-    def update_shortcuts(icon_file):
-        import userpaths
-        desktop_dir = userpaths.get_desktop()
-        desktop_file = f'{desktop_dir}/LtMAO.lnk'.replace('\\', '/')
-        legacy_file = f'{desktop_dir}/LtMAO-nxt.lnk'.replace('\\', '/')
-        Shortcut._migrate_legacy_shortcut(legacy_file, desktop_file)
-        if os.path.exists(desktop_file):
-            Shortcut.create_shortcut(desktop_file, icon_file)
-        launch_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
-        legacy_file = os.path.join(ROOT_DIR, 'LtMAO-nxt.lnk')
-        Shortcut._migrate_legacy_shortcut(legacy_file, launch_file)
-        if os.path.exists(launch_file):
-            Shortcut.create_shortcut(launch_file, icon_file)
+        Shortcut.create_shortcut(launch_file, icon_file)
+        print(f'winLT: Finish: Create Launch Shortcut: {launch_file}')

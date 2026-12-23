@@ -545,48 +545,7 @@ def after_window_shown():
     updater_ui.init(qtwidgets)
     helper.SafeThread.start('check_updates', updater_ui.startup_check)
 
-    def create_launch_shortcut():
-        # Avoid importing win32com on normal launches, but migrate shortcuts
-        # created by the temporary LtMAO-nxt filename back to LtMAO.
-        root_dir = os.path.dirname(
-            os.path.dirname(
-                os.path.dirname(
-                    os.path.dirname(os.path.abspath(__file__))
-                )
-            )
-        )
-        launch_file = os.path.join(root_dir, 'LtMAO.lnk')
-        needs_migration = os.path.exists(os.path.join(root_dir, 'LtMAO-nxt.lnk'))
-        try:
-            import userpaths
-            desktop_dir = userpaths.get_desktop()
-            needs_migration = needs_migration or os.path.exists(
-                os.path.join(desktop_dir, 'LtMAO-nxt.lnk')
-            )
-        except Exception:
-            pass
 
-        if os.path.exists(launch_file) and not needs_migration:
-            return
-
-        from .. import winLT
-        try:
-            # The repository-folder shortcut is the primary launcher. Create
-            # it before attempting Desktop migration/update so a missing or
-            # unavailable Desktop folder cannot prevent LtMAO.lnk being made.
-            winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
-            winLT.Shortcut.update_shortcuts(qtwidgets.theme_paths['appicon'])
-        except Exception:
-            import traceback
-            log_file = './pref/shortcut_error.log'
-            try:
-                os.makedirs(os.path.dirname(log_file), exist_ok=True)
-                with open(log_file, 'w', encoding='utf-8') as output:
-                    output.write(traceback.format_exc())
-            except OSError:
-                pass
-
-    helper.SafeThread.start('create_launch_shortcut', create_launch_shortcut)
 
 
 # builds

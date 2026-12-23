@@ -7,6 +7,7 @@ and preserving shared asset paths across linked BINs.
 """
 from LtMAO import lepath, pyRitoFile, hash_helper
 
+import copy
 import json
 import os
 from collections import deque
@@ -51,6 +52,20 @@ def unify_path(path):
     if WADHasher.is_hash(basename):
         return basename
     return WADHasher.raw_to_hex(value)
+
+
+def root_skin_index(path):
+    """Return the SkinN index for data/characters/<folder>/skins/SkinN.bin."""
+    parts = _relative_path(path).split("/")
+    if (
+        len(parts) != 5
+        or parts[0] != "data"
+        or parts[1] != "characters"
+        or parts[3] != "skins"
+    ):
+        return None
+    match = re.fullmatch(r"skin(\d+)\.bin", parts[4])
+    return int(match.group(1)) if match else None
 
 
 def is_character_bin(path):
@@ -110,6 +125,19 @@ def _is_copyable_asset(value):
     return _is_repathable_path(value) and not _normalize(value).endswith(".bin")
 
 
+def _is_hashed_non_bin_path(value):
+    """Recognize root-level WAD-hash filenames such as 0x<hash>.anm."""
+    normalized = _relative_path(value)
+    if "/" in normalized:
+        return False
+    stem, extension = os.path.splitext(normalized)
+    if not extension or extension.lower() == ".bin":
+        return False
+    if stem.startswith("0x"):
+        stem = stem[2:]
+    return WADHasher.is_hash(stem)
+
+
 def _is_audio_file(value):
     """Recognize standalone audio/bank payloads referenced by BINs."""
     return (
@@ -132,22 +160,32 @@ def _hash_text(value):
     )
 
 
-def _resolve_hashed_path(value, value_type, hashtables, custom_file_paths=None):
+def _resolve_hashed_path(
+    value, value_type, hashtables, custom_file_paths=None, resolved_cache=None
+):
     """Resolve a typed BIN path hash to its original path when known."""
     if not _hash_text(value):
         return None
-    custom_file_paths = custom_file_paths or {}
     key = value.lower()
+    cache_key = (value_type, key)
+    if resolved_cache is not None and cache_key in resolved_cache:
+        return resolved_cache[cache_key]
+
+    custom_file_paths = custom_file_paths or {}
     if value_type == BINType.FILE:
         if key in custom_file_paths:
-            return custom_file_paths[key]
-        resolved = WADHasher.hex_to_raw(hashtables, key)
+            resolved = custom_file_paths[key]
+        else:
+            resolved = WADHasher.hex_to_raw(hashtables, key)
     elif value_type in (BINType.HASH, BINType.LINK):
         resolved = BINHasher.hex_to_raw(hashtables, key)
     else:
-        return None
+        resolved = None
+
     if not isinstance(resolved, str) or _hash_text(resolved):
-        return None
+        resolved = None
+    if resolved_cache is not None:
+        resolved_cache[cache_key] = resolved
     return resolved
 
 
@@ -157,7 +195,7 @@ def _value_field(value):
 
 
 def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
-                      custom_file_paths=None):
+                      custom_file_paths=None, resolved_cache=None):
     """Append (path, kind) tuples found inside a typed BIN value or field."""
     if depth >= MAX_VALUE_DEPTH:
         return
@@ -171,9 +209,11 @@ def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
                 output.append((raw, "string"))
         else:
             path = _resolve_hashed_path(
-                raw, value_type, hashtables, custom_file_paths
+                raw, value_type, hashtables, custom_file_paths, resolved_cache
             )
-            if path and _is_asset_string(path):
+            if path and (
+                _is_asset_string(path) or _is_hashed_non_bin_path(path)
+            ):
                 output.append((
                     path,
                     "file" if value_type == BINType.FILE else "hash"
@@ -187,46 +227,107 @@ def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
         for item in value.data or ():
             _walk_typed_paths(
                 item, value.value_type, hashtables, output, next_depth,
-                custom_file_paths
+                custom_file_paths, resolved_cache
             )
     elif value_type in (BINType.POINTER, BINType.EMBED):
         for nested_field in value.data or ():
             _walk_typed_paths(
                 nested_field, nested_field.type, hashtables, output,
-                next_depth, custom_file_paths
+                next_depth, custom_file_paths, resolved_cache
             )
     elif value_type == BINType.MAP:
         for key, item in (value.data or {}).items():
             _walk_typed_paths(
                 key, value.key_type, hashtables, output, next_depth,
-                custom_file_paths
+                custom_file_paths, resolved_cache
             )
             _walk_typed_paths(
                 item, value.value_type, hashtables, output, next_depth,
-                custom_file_paths
+                custom_file_paths, resolved_cache
             )
     elif value_type == BINType.OPTION and value.data is not None:
         _walk_typed_paths(
             value.data, value.value_type, hashtables, output, next_depth,
-            custom_file_paths
+            custom_file_paths, resolved_cache
         )
 
 
-def _walk_field_paths(field, hashtables, output, depth=0, custom_file_paths=None):
+def _walk_field_paths(field, hashtables, output, depth=0,
+                      custom_file_paths=None, resolved_cache=None):
     _walk_typed_paths(
-        field, field.type, hashtables, output, depth, custom_file_paths
+        field, field.type, hashtables, output, depth,
+        custom_file_paths, resolved_cache
     )
 
-def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None):
+
+def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None,
+                       resolved_cache=None):
     paths = []
     for entry in bin_file.entries or ():
         for field in entry.data or ():
-            _walk_field_paths(field, hashtables, paths, 0, custom_file_paths)
+            _walk_field_paths(
+                field, hashtables, paths, 0, custom_file_paths, resolved_cache
+            )
     for patch in bin_file.patches or ():
         _walk_typed_paths(
-            patch.data, patch.type, hashtables, paths, 0, custom_file_paths
+            patch.data, patch.type, hashtables, paths, 0,
+            custom_file_paths, resolved_cache
         )
     return paths
+
+
+def _collect_link_targets(value, value_type, output, depth=0):
+    """Collect entry hashes referenced by typed LINK values."""
+    if depth >= MAX_VALUE_DEPTH:
+        return
+    if value_type == BINType.LINK:
+        raw = value.data if _value_field(value) else value
+        if isinstance(raw, str):
+            raw = raw.strip().lower()
+            if raw:
+                output.add(raw)
+        elif isinstance(raw, int) and not isinstance(raw, bool):
+            output.add(format(raw, "x"))
+        return
+
+    if not _value_field(value):
+        return
+    next_depth = depth + 1
+    if value_type in (BINType.LIST, BINType.LIST2):
+        for item in value.data or ():
+            _collect_link_targets(item, value.value_type, output, next_depth)
+    elif value_type in (BINType.POINTER, BINType.EMBED):
+        for nested_field in value.data or ():
+            _collect_link_targets(
+                nested_field, nested_field.type, output, next_depth
+            )
+    elif value_type == BINType.MAP:
+        for key, item in (value.data or {}).items():
+            _collect_link_targets(key, value.key_type, output, next_depth)
+            _collect_link_targets(item, value.value_type, output, next_depth)
+    elif value_type == BINType.OPTION and value.data is not None:
+        _collect_link_targets(
+            value.data, value.value_type, output, next_depth
+        )
+
+
+def _collect_linked_entry_hashes(bin_file):
+    """Collect link targets declared by BIN entries and patches."""
+    output = set()
+    for entry in bin_file.entries or ():
+        for field in getattr(entry, "data", ()) or ():
+            _collect_link_targets(field, field.type, output)
+    for patch in getattr(bin_file, "patches", ()) or ():
+        _collect_link_targets(patch.data, patch.type, output)
+    return output
+
+
+def _collect_entry_linked_hashes(entry):
+    """Collect link targets declared by one entry."""
+    output = set()
+    for field in getattr(entry, "data", ()) or ():
+        _collect_link_targets(field, field.type, output)
+    return output
 
 
 def flat_list_linked_bins(source_unify_file, linked_bins):
@@ -268,9 +369,29 @@ def _safe_join(root, relative):
     return destination
 
 
+def visible_tree_entry_hashes(scanned_tree, missing_only=False):
+    """Return scanned BIN-object rows that should be visible in the tree."""
+    visible = []
+    for entry_hash, references in (scanned_tree or {}).items():
+        if not references:
+            continue
+        if missing_only:
+            reference_values = (
+                references.values()
+                if isinstance(references, dict)
+                else references
+            )
+            if not any(not existed for existed, _path in reference_values):
+                continue
+        visible.append(entry_hash)
+    return visible
+
+
 def _read_bin(path):
     return pyRitoFile.bin.BIN().read(
-        _long_path(path), skip_ambiguous_entries=True
+        _long_path(path),
+        skip_ambiguous_entries=True,
+        fast_hash_width=True,
     )
 
 
@@ -302,13 +423,18 @@ class Bum:
     def __init__(self):
         self.source_dirs = []
         self.source_files = {}
+        # All non-champion-root BINs remain indexed for linked dependency reads.
         self.source_bins = {}
+        # Numeric SkinN -> all matching root BIN keys across character folders.
+        self.source_skins = {}
         self.scanned_tree = {}
         self.entry_prefix = {}
         self.entry_name = {}
         self.linked_bins = {}
         self.default_prefix = DEFAULT_PREFIX
         self._asset_prefixes = {}
+        self._hashed_asset_paths = {}
+        self._resolved_path_cache = None
 
         self._relative_files = {}
         self._custom_file_paths = {}
@@ -320,11 +446,14 @@ class Bum:
             self.source_dirs = []
             self.source_files = {}
             self.source_bins = {}
+            self.source_skins = {}
             self.scanned_tree = {}
             self.entry_prefix = {}
             self.entry_name = {}
             self.linked_bins = {}
             self._asset_prefixes = {}
+            self._hashed_asset_paths = {}
+            self._resolved_path_cache = None
             self._relative_files = {}
             self._custom_file_paths = {}
             self._scan_cache = {}
@@ -335,12 +464,24 @@ class Bum:
         if key not in self.source_files:
             self.source_files[key] = (full_path, relative_path)
         self._relative_files.setdefault(relative_path, key)
-        # Resolve custom FILE hashes from actual source files before consulting
-        # global WAD dictionaries, matching Pyntex's local XXH64 lookup.
-        local_file_hash = WADHasher.normalized_path_to_hex(relative_path)
+        # A WAD-dumped payload is commonly named 0x<16-digit-hash>.<ext>.
+        # BIN FILE stores that bare 16-digit hash. Hashing the literal filename
+        # produces an unrelated key, so index the embedded hash directly.
+        basename = relative_path.rsplit("/", 1)[-1].split(".", 1)[0]
+        if basename.startswith("0x"):
+            basename = basename[2:]
+        local_file_hash = (
+            basename if WADHasher.is_hash(basename) else key
+        )
         self._custom_file_paths.setdefault(local_file_hash, relative_path)
         if relative_path.endswith(".bin") and not is_character_bin(relative_path):
             self.source_bins.setdefault(key, False)
+
+        skin_index = root_skin_index(relative_path)
+        if skin_index is not None:
+            skin_keys = self.source_skins.setdefault(skin_index, [])
+            if key not in skin_keys:
+                skin_keys.append(key)
 
     def _load_custom_file_paths(self, source_dir):
         files_txt = os.path.join(source_dir, "files.txt")
@@ -350,6 +491,8 @@ class Bum:
                     path = line.strip().replace("\\", "/")
                     if path and not path.startswith("#"):
                         normalized_path = _relative_path(path)
+                        if normalized_path in self._relative_files:
+                            continue
                         self._custom_file_paths.setdefault(
                             WADHasher.normalized_path_to_hex(normalized_path),
                             normalized_path,
@@ -380,9 +523,14 @@ class Bum:
                 if source_dir in self.source_dirs or not os.path.isdir(_long_path(source_dir)):
                     continue
                 self.source_dirs.append(source_dir)
-                for full_file in lepath.walk(source_dir, lambda filename: True, topdown=False):
-                    short_file = lepath.rel(full_file, source_dir)
-                    self._index_source_file(full_file, short_file)
+                # Stream the directory walk. lepath.walk() materializes every
+                # filename before indexing starts, which wastes memory and delays
+                # progress on large mod folders.
+                for root, _dirs, files in os.walk(source_dir, topdown=False):
+                    for filename in files:
+                        full_file = os.path.join(root, filename)
+                        short_file = lepath.rel(full_file, source_dir)
+                        self._index_source_file(full_file, short_file)
                 self._load_hashed_files_map(source_dir)
                 self._load_custom_file_paths(source_dir)
             # A new folder can satisfy old links or replace an index alias.
@@ -494,10 +642,10 @@ class Bum:
                 found = []
                 _walk_field_paths(
                     field, hash_helper.Storage.hashtables, found, 0,
-                    self._custom_file_paths
+                    self._custom_file_paths, self._resolved_path_cache
                 )
                 for path, kind in found:
-                    if not _is_copyable_asset(path):
+                    if not self._is_copyable_reference(path):
                         continue
                     ref_key = _relative_path(path)
                     if ref_key not in seen_refs:
@@ -515,10 +663,10 @@ class Bum:
             found = []
             _walk_typed_paths(
                 patch.data, patch.type, hash_helper.Storage.hashtables,
-                found, 0, self._custom_file_paths
+                found, 0, self._custom_file_paths, self._resolved_path_cache
             )
             for path, kind in found:
-                if _is_copyable_asset(path):
+                if self._is_copyable_reference(path):
                     patch_refs.setdefault(_relative_path(path), path)
         if patch_refs:
             entries.append({
@@ -537,7 +685,7 @@ class Bum:
         )
         return self._scan_cache[unify_file][1]
 
-    def scan(self, selected_bins=None):
+    def scan(self, selected_bins=None, keep_hash_cache=False):
         """Return a cached dependency scan for the requested source BINs."""
         with self._scan_lock:
             if selected_bins is None:
@@ -559,6 +707,7 @@ class Bum:
             if not selected:
                 return self.scanned_tree
 
+            self._resolved_path_cache = {}
             needs_hashes = self._scan_requires_hashes(selected)
             if needs_hashes:
                 hash_helper.Storage.read_all_hashes()
@@ -622,12 +771,14 @@ class Bum:
                 ))
                 return self.scanned_tree
             finally:
-                if needs_hashes:
+                self._resolved_path_cache = None
+                if needs_hashes and not keep_hash_cache:
                     hash_helper.Storage.free_all_hashes()
 
     def _resolve_path(self, value, value_type, hashtables):
         return _resolve_hashed_path(
-            value, value_type, hashtables, self._custom_file_paths
+            value, value_type, hashtables, self._custom_file_paths,
+            self._resolved_path_cache
         )
 
     def _prefix_for_entry(self, entry_hash):
@@ -672,6 +823,60 @@ class Bum:
             return True
         return _is_optional_audio_file(path) and self._source_key(path) is None
 
+    def _is_copyable_reference(self, path):
+        """Return whether a resolved BIN reference has a local copyable payload."""
+        if _is_copyable_asset(path):
+            return True
+        return (
+            _is_hashed_non_bin_path(path)
+            and self._source_key(path) is not None
+        )
+
+    def _build_hashed_asset_paths(self, references):
+        """Assign stable output paths to referenced root-level hashed payloads."""
+        paths = sorted(
+            {
+                _relative_path(path)
+                for path, _prefix in references
+                if (
+                    _is_hashed_non_bin_path(path)
+                    and self._source_key(path) is not None
+                )
+            },
+            key=lambda path: (path.casefold(), path),
+        )
+        return {
+            path: (
+                f"assets/bum/hashed/hashed_{index:02d}"
+                f"{os.path.splitext(path)[1].lower()}"
+            )
+            for index, path in enumerate(paths, 1)
+        }
+
+    def _copy_referenced_assets(self, output_dir, references):
+        """Copy ordinary and hash-named payloads to their repathed destinations."""
+        copied = set()
+        for asset, asset_prefix in sorted(
+            references, key=lambda item: (item[0].lower(), item[1])
+        ):
+            source_key = self._source_key(asset)
+            if source_key is None:
+                continue
+            source_file = self.source_files[source_key][0]
+            hashed_destination = self._hashed_asset_paths.get(
+                _relative_path(asset)
+            )
+            output_rel = (
+                hashed_destination
+                if hashed_destination is not None
+                else _relative_path(bum_path(asset, asset_prefix))
+            )
+            if output_rel in copied:
+                continue
+            copied.add(output_rel)
+            _copy_file(source_file, _safe_join(output_dir, output_rel))
+        return len(copied)
+
     def _collect_references_for_bin(self, bin_file, hashtables,
                                     skip_audio_files=False):
         references = set()
@@ -680,23 +885,24 @@ class Bum:
             for field in entry.data or ():
                 found = []
                 _walk_field_paths(
-                    field, hashtables, found, 0, self._custom_file_paths
+                    field, hashtables, found, 0, self._custom_file_paths,
+                    self._resolved_path_cache
                 )
                 for path, kind in found:
                     if self._skip_audio_reference(path, skip_audio_files):
                         continue
-                    if _is_copyable_asset(path):
+                    if self._is_copyable_reference(path):
                         references.add((path, prefix))
         for patch in bin_file.patches or ():
             found = []
             _walk_typed_paths(
                 patch.data, patch.type, hashtables, found, 0,
-                self._custom_file_paths
+                self._custom_file_paths, self._resolved_path_cache
             )
             for path, kind in found:
                 if self._skip_audio_reference(path, skip_audio_files):
                     continue
-                if _is_copyable_asset(path):
+                if self._is_copyable_reference(path):
                     references.add((path, self._prefix_for_entry("__patches__")))
         return references
 
@@ -732,18 +938,28 @@ class Bum:
                     path = None
                 if (
                     path
-                    and _is_repathable_path(path)
                     and not self._skip_audio_reference(path, skip_audio_files)
                 ):
-                    path_prefix = self._asset_prefixes.get(_relative_path(path), prefix)
-                    bumped = bum_path(path, path_prefix)
-                    if value_type == BINType.FILE or (
-                        value_type == BINType.HASH and len(str(raw)) == 16
-                    ):
-                        updated = WADHasher.raw_to_hex(bumped)
-                        file_hash_paths[updated] = bumped
-                    else:
-                        updated = BINHasher.raw_to_hex(bumped.lower())
+                    hashed_destination = self._hashed_asset_paths.get(
+                        _relative_path(path)
+                    )
+                    if hashed_destination is not None:
+                        # FILE/HASH stores the WAD path hash, not the filename.
+                        # Rewrite that hash to the stable relocated payload path.
+                        updated = WADHasher.raw_to_hex(hashed_destination)
+                        file_hash_paths[updated] = hashed_destination
+                    elif _is_repathable_path(path):
+                        path_prefix = self._asset_prefixes.get(
+                            _relative_path(path), prefix
+                        )
+                        bumped = bum_path(path, path_prefix)
+                        if value_type == BINType.FILE or (
+                            value_type == BINType.HASH and len(str(raw)) == 16
+                        ):
+                            updated = WADHasher.raw_to_hex(bumped)
+                            file_hash_paths[updated] = bumped
+                        else:
+                            updated = BINHasher.raw_to_hex(bumped.lower())
             if is_field:
                 value.data = updated
                 return value
@@ -797,23 +1013,36 @@ class Bum:
 
 
 
-    def _combine_linked(self, seed, linked_bins, bin_outputs):
+    def _combine_linked(self, seed, linked_bins, bin_outputs, parsed_bins=None,
+                        protected_bins=None, delete_linked_files=True):
         main_path = bin_outputs.get(seed)
         if not main_path or not os.path.isfile(_long_path(main_path)):
             return 0
-        linked_keys = flat_list_linked_bins(seed, linked_bins)
+        protected_bins = set(protected_bins or ())
+        linked_keys = [
+            key for key in flat_list_linked_bins(seed, linked_bins)
+            if key not in protected_bins
+        ]
         if not linked_keys:
             return 0
-        main = _read_bin(main_path)
+        main = (
+            parsed_bins.get(seed)
+            if parsed_bins is not None and seed in parsed_bins
+            else _read_bin(main_path)
+        )
         existing = {str(entry.hash).lower() for entry in (main.entries or ())}
-        merged_relpaths = set()
+        merged_linked_keys = set()
         merged_count = 0
         for linked_key in linked_keys:
             linked_path = bin_outputs.get(linked_key)
             if not linked_path or not os.path.isfile(_long_path(linked_path)):
                 continue
             try:
-                linked = _read_bin(linked_path)
+                linked = (
+                    parsed_bins.get(linked_key)
+                    if parsed_bins is not None and linked_key in parsed_bins
+                    else _read_bin(linked_path)
+                )
             except Exception as error:
                 print(f"bumpath: Warning: Could not combine {linked_path}: {error}")
                 continue
@@ -822,103 +1051,390 @@ class Bum:
                 if entry_hash not in existing:
                     main.entries.append(entry)
                     existing.add(entry_hash)
-            source = self.source_files.get(linked_key)
-            if source:
-                merged_relpaths.add(_relative_path(source[1]))
-            try:
-                os.remove(_long_path(linked_path))
-            except OSError:
-                pass
+            # Track the resolved BIN identity rather than comparing the
+            # physical hashed filename with the logical path in BIN.links.
+            merged_linked_keys.add(linked_key)
+            if delete_linked_files:
+                try:
+                    os.remove(_long_path(linked_path))
+                except OSError:
+                    pass
             merged_count += 1
 
         main.links = [
             link for link in (main.links or ())
             if is_character_bin(link)
             or (
-                _relative_path(link) not in merged_relpaths
-                and _strip_prefix_segment(link) not in merged_relpaths
+                self._relative_files.get(_relative_path(link))
+                not in merged_linked_keys
+                and self._relative_files.get(_strip_prefix_segment(link))
+                not in merged_linked_keys
             )
         ]
         _write_bin(main, main_path)
         print(f"bumpath: Finish: Combined {merged_count} linked BINs into {main_path}.")
         return merged_count
-
     def _is_skin_bin(self, rel_path):
         stem = os.path.splitext(os.path.basename(rel_path))[0].lower()
         return re.fullmatch(r"skin[0-9]+", stem) is not None
 
-    def _split_vfx_bin(self, bin_path, output_dir):
+    def _reachable_bin_keys(self, selected, bins, split_bins_by_seed=None):
+        """Return source BINs reachable from selected roots after link edits."""
+        split_bins_by_seed = split_bins_by_seed or {}
+        queue = deque(selected)
+        visited = set()
+        while queue:
+            key = queue.popleft()
+            if key in visited or key not in bins:
+                continue
+            visited.add(key)
+            bin_file = bins[key]
+            links = list(bin_file.links or ())
+            split_bin = split_bins_by_seed.get(key)
+            if split_bin is not None:
+                links.extend(split_bin.links or ())
+            for link in links:
+                if is_character_bin(link):
+                    continue
+                linked_key = self._source_key(link)
+                if linked_key in bins and linked_key not in visited:
+                    queue.append(linked_key)
+        return visited
+
+    def _repath_bin_contents(self, bin_file, hashtables, file_hash_paths,
+                             skip_audio_files=False):
+        """Repath asset references without changing BIN dependency link paths."""
+        for entry in bin_file.entries or ():
+            prefix = self._prefix_for_entry(entry.hash)
+            for field in entry.data or ():
+                self._repath_field(
+                    field, prefix, hashtables, file_hash_paths, 0,
+                    skip_audio_files=skip_audio_files
+                )
+        for patch in bin_file.patches or ():
+            patch.data = self._repath_typed_value(
+                patch.data, patch.type, self._prefix_for_entry("__patches__"),
+                hashtables, file_hash_paths, 0,
+                skip_audio_files=skip_audio_files
+            )
+
+    def _split_vfx_bin(self, bin_path, output_dir, bin_file=None,
+                       linked_bin_files=None, write=True,
+                       output_bin_objects=None,
+                       protected_linked_bin_keys=None):
+        if (
+            write
+            and bin_file is not None
+            and not os.path.isfile(_long_path(bin_path))
+        ):
+            print(
+                f"bumpath: Warning: Could not split VFX from {bin_path}: "
+                "output BIN no longer exists."
+            )
+            return None
         try:
-            bin_file = _read_bin(bin_path)
+            if bin_file is None:
+                bin_file = _read_bin(bin_path)
         except Exception as error:
             print(f"bumpath: Warning: Could not split VFX from {bin_path}: {error}")
             return None
-        if not bin_file.entries:
-            return None
-        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata")
-        if all(str(entry.type).lower() == vfx_class.lower() for entry in bin_file.entries):
-            return None
 
+        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata")
         vfx_entries = []
         remaining = []
-        for entry in bin_file.entries:
+        for entry in bin_file.entries or ():
             if str(entry.type).lower() == vfx_class.lower():
                 vfx_entries.append(entry)
             else:
                 remaining.append(entry)
-        if not vfx_entries:
-            return None
 
         normalized = _normalize(bin_path)
-        champ = None
+        champion = None
         if "characters/" in normalized:
             parts = normalized.split("characters/", 1)[1].split("/")
             if parts and parts[0]:
-                champ = parts[0]
+                champion = parts[0]
         stem = os.path.splitext(os.path.basename(bin_path))[0].lower()
         if not self._is_skin_bin(stem + ".bin"):
             return None
-        if champ:
-            file_name = f"{champ}_vfx_{stem}.bin"
-            link_name = f"{champ[:1].upper() + champ[1:]}_vfx_{stem}.bin"
+
+        if champion:
+            champion_name = champion[:1].upper() + champion[1:]
+            file_name = f"{champion}_vfx_{stem}.bin"
+            link_name = f"{champion_name}_vfx_{stem}.bin"
+            # SkinN BINs live in data/characters/<champion>/skins/.
+            # Keep the generated VFX BIN beside the champion's other BINs.
+            champion_dir = os.path.dirname(
+                os.path.dirname(os.path.abspath(bin_path))
+            )
+            new_bin_path = os.path.join(champion_dir, file_name)
+            link_string = f"DATA/Characters/{champion_name}/{link_name}"
         else:
             file_name = f"{stem}_vfx.bin"
             link_name = f"{stem[:1].upper() + stem[1:]}_vfx.bin"
+            current = os.path.dirname(os.path.abspath(bin_path))
+            data_root = None
+            while current and current != os.path.dirname(current):
+                if os.path.basename(current).lower() == "data":
+                    data_root = os.path.dirname(current)
+                    break
+                current = os.path.dirname(current)
+            if data_root is None:
+                data_root = os.path.dirname(os.path.abspath(bin_path))
+            new_bin_path = os.path.join(data_root, "data", file_name)
+            link_string = "DATA/" + link_name
 
-        current = os.path.dirname(os.path.abspath(bin_path))
-        data_root = None
-        while current and current != os.path.dirname(current):
-            if os.path.basename(current).lower() == "data":
-                data_root = os.path.dirname(current)
-                break
-            current = os.path.dirname(current)
-        if data_root is None:
-            data_root = os.path.dirname(os.path.abspath(bin_path))
-        data_dir = os.path.join(data_root, "data")
-        new_bin_path = os.path.join(data_dir, file_name)
+        linked_bin_files = linked_bin_files or {}
+        protected_linked_bin_keys = set(protected_linked_bin_keys or ())
+
+        # Follow the selected skin's linked-BIN graph in load order. Keep the
+        # logical link names as well as source-index paths so hashed WAD names
+        # still retain their real directory semantics.
+        linked_order = []
+        linked_paths = {}
+        visited_linked = set()
+        pending_links = list(reversed(bin_file.links or ()))
+        while pending_links:
+            link = pending_links.pop()
+            if is_character_bin(link):
+                continue
+            linked_key = self._source_key(link)
+            if (
+                linked_key is None
+                or linked_key in visited_linked
+                or linked_key not in linked_bin_files
+            ):
+                continue
+            linked_paths.setdefault(linked_key, []).append(link)
+            visited_linked.add(linked_key)
+            linked_bin = linked_bin_files[linked_key]
+            if linked_bin is bin_file:
+                continue
+            linked_order.append(linked_key)
+            pending_links.extend(reversed(linked_bin.links or ()))
+
+        def is_animation_bin(linked_key):
+            paths = list(linked_paths.get(linked_key, ()))
+            source = self.source_files.get(linked_key)
+            if source is not None:
+                paths.append(source[1])
+            return any(
+                "animations" in _relative_path(path).split("/")
+                for path in paths
+            )
+
+        linked_vfx_keys = set()
+        for linked_key in linked_order:
+            if linked_key in protected_linked_bin_keys:
+                continue
+            linked_bin = linked_bin_files[linked_key]
+            if any(
+                str(entry.type).lower() == vfx_class.lower()
+                for entry in (linked_bin.entries or ())
+            ):
+                linked_vfx_keys.add(linked_key)
+
+        if not vfx_entries and not linked_vfx_keys:
+            return None
+
+        # A linked VFX BIN owns all of its entries. Include its linked companion
+        # BINs too, then follow any arbitrary entry LINKs into other BINs. When
+        # one entry in a linked BIN is required by the VFX graph, that complete
+        # BIN follows it; no entry-class allow-list is needed.
+        vfx_related_keys = set(linked_vfx_keys)
+        vfx_dependencies = set()
+        for entry in vfx_entries:
+            vfx_dependencies.update(_collect_entry_linked_hashes(entry))
+        changed = True
+        while changed:
+            changed = False
+
+            for linked_key in tuple(vfx_related_keys):
+                linked_bin = linked_bin_files[linked_key]
+                previous_count = len(vfx_dependencies)
+                vfx_dependencies.update(
+                    _collect_linked_entry_hashes(linked_bin)
+                )
+                if len(vfx_dependencies) != previous_count:
+                    changed = True
+
+                for link in linked_bin.links or ():
+                    if is_character_bin(link):
+                        continue
+                    child_key = self._source_key(link)
+                    if child_key is None or child_key not in linked_bin_files:
+                        continue
+                    linked_paths.setdefault(child_key, []).append(link)
+                    if (
+                        child_key in protected_linked_bin_keys
+                        or child_key in vfx_related_keys
+                        or (
+                            is_animation_bin(child_key)
+                            and child_key not in linked_vfx_keys
+                        )
+                    ):
+                        continue
+                    vfx_related_keys.add(child_key)
+                    changed = True
+
+            for linked_key in linked_order:
+                if (
+                    linked_key in protected_linked_bin_keys
+                    or linked_key in vfx_related_keys
+                    or is_animation_bin(linked_key)
+                ):
+                    continue
+                linked_bin = linked_bin_files[linked_key]
+                if any(
+                    str(getattr(entry, "hash", "")).lower() in vfx_dependencies
+                    for entry in (linked_bin.entries or ())
+                ):
+                    vfx_related_keys.add(linked_key)
+                    changed = True
+
+        main_hashes = {
+            str(getattr(entry, "hash", "")).lower()
+            for entry in remaining
+            if getattr(entry, "hash", None) is not None
+        }
+        vfx_hashes = {
+            str(getattr(entry, "hash", "")).lower()
+            for entry in vfx_entries
+            if getattr(entry, "hash", None) is not None
+        }
+
+        original_link_lists = {
+            key: list(linked_bin_files[key].links or ())
+            for key in linked_order
+        }
+        processed_linked_keys = set()
+
+        # Every non-animation companion is consumed. VFX-related companions
+        # go into the VFX BIN; other linked companions go into the skin BIN.
+        # This includes all entries in each file, including unknown future
+        # classes, not only entries recognized by this version of LtMAO.
+        for linked_key in linked_order:
+            if linked_key in protected_linked_bin_keys:
+                continue
+            if (
+                is_animation_bin(linked_key)
+                and linked_key not in vfx_related_keys
+            ):
+                continue
+
+            linked_bin = linked_bin_files[linked_key]
+            move_to_vfx = linked_key in vfx_related_keys
+            for entry in linked_bin.entries or ():
+                entry_hash = str(getattr(entry, "hash", "")).lower()
+                if move_to_vfx:
+                    if (
+                        not entry_hash
+                        or (
+                            entry_hash not in main_hashes
+                            and entry_hash not in vfx_hashes
+                        )
+                    ):
+                        vfx_entries.append(entry)
+                        if entry_hash:
+                            vfx_hashes.add(entry_hash)
+                else:
+                    if (
+                        not entry_hash
+                        or (
+                            entry_hash not in main_hashes
+                            and entry_hash not in vfx_hashes
+                        )
+                    ):
+                        remaining.append(entry)
+                        if entry_hash:
+                            main_hashes.add(entry_hash)
+
+            linked_bin.entries = []
+            processed_linked_keys.add(linked_key)
+
+        # Removing emptied companion BINs must not lose dependencies they
+        # declared themselves. Expand those links into each surviving parent
+        # in their original order.
+        removable_linked_keys = {
+            key for key in processed_linked_keys
+            if not (linked_bin_files[key].entries or ())
+            and not (getattr(linked_bin_files[key], "patches", ()) or ())
+        }
+
+        def expand_dependency_links(links, active=None):
+            active = set(active or ())
+            expanded = []
+            seen_paths = set()
+            for link in links or ():
+                linked_key = self._source_key(link)
+                if linked_key in removable_linked_keys:
+                    if linked_key in active:
+                        continue
+                    nested = original_link_lists.get(
+                        linked_key,
+                        list(linked_bin_files[linked_key].links or ()),
+                    )
+                    replacements = expand_dependency_links(
+                        nested, active | {linked_key}
+                    )
+                    for replacement in replacements:
+                        replacement_key = _relative_path(replacement)
+                        if replacement_key not in seen_paths:
+                            seen_paths.add(replacement_key)
+                            expanded.append(replacement)
+                    continue
+                normalized_link = _relative_path(link)
+                if normalized_link not in seen_paths:
+                    seen_paths.add(normalized_link)
+                    expanded.append(link)
+            return expanded
+
+        bin_file.links = expand_dependency_links(bin_file.links)
+        for linked_key in linked_order:
+            if linked_key in removable_linked_keys:
+                linked_bin_files[linked_key].links = []
+            else:
+                linked_bin_files[linked_key].links = expand_dependency_links(
+                    original_link_lists.get(
+                        linked_key, linked_bin_files[linked_key].links or ()
+                    )
+                )
+
+        for linked_key in removable_linked_keys:
+            linked_bin_files[linked_key].entries = []
+            linked_bin_files[linked_key].links = []
+
+        bin_file.entries = remaining
         new_bin = pyRitoFile.bin.BIN(
             signature="PROP", version=3, is_patch=False,
             links=[], entries=vfx_entries, patches=[]
         )
-        _write_bin(new_bin, new_bin_path)
-
-        bin_file.entries = remaining
-        bin_file.links = list(bin_file.links or ())
-        link_string = "DATA/" + link_name
         if not any(link.lower() == link_string.lower() for link in bin_file.links):
             bin_file.links.append(link_string)
-        _write_bin(bin_file, bin_path)
-        print(f"bumpath: Finish: Split {len(vfx_entries)} VFX entries to {new_bin_path}.")
+
+        if output_bin_objects is not None:
+            output_bin_objects[new_bin_path] = new_bin
+        if write:
+            _write_bin(new_bin, new_bin_path)
+            _write_bin(bin_file, bin_path)
+            print(
+                f"bumpath: Finish: Split {len(vfx_entries)} entries "
+                f"to {new_bin_path}."
+            )
         return new_bin_path
 
     def bum(self, output_dir, ignore_missing=False, combine_linked=False,
-            split_vfx=True, consolidate_assets=True, skip_audio_files=False):
+            split_vfx=None, consolidate_assets=True, skip_audio_files=False,
+            keep_hash_cache=False):
         """Write repathed BINs/assets while preserving each asset's relative hierarchy.
 
         consolidate_assets is retained as an ignored compatibility argument;
         assets are no longer moved into skin-specific folders.
         """
         with self._scan_lock:
+            # Keep the old keyword for compatibility, but VFX splitting is
+            # now automatic: only Combine Linked BINs disables it.
+            split_vfx = not bool(combine_linked)
             selected = [
                 key for key, checked in self.source_bins.items()
                 if checked and key in self.source_files
@@ -929,8 +1445,12 @@ class Bum:
                     "bumpath: Error: No source BIN selected. Select at least one source BIN."
                 )
 
+            # Flush immediately so the GUI can show extraction has started even
+            # while the hash tables and BIN dependency graph are loading.
+            print("bumpath: Start: Extraction.", flush=True)
             output_dir = os.path.abspath(os.fspath(output_dir))
             hash_helper.Storage.read_all_hashes()
+            self._resolved_path_cache = {}
             try:
                 # Discover the selected linked-BIN graph iteratively. Every file is
                 # parsed once in this pass, and the visited set prevents cycles.
@@ -971,17 +1491,192 @@ class Bum:
                                 queue.append(linked_key)
                     links_of[key] = linked_keys
 
+                # With the default non-combined workflow, split VFX in memory
+                # before collecting references. This lets the dependency graph
+                # discard BINs that are no longer linked by either resulting BIN.
+                pre_split_vfx = bool(split_vfx and not combine_linked)
+                split_bin_objects = {}
+                split_bins_by_seed = {}
+                split_linked_bin_files = dict(bins)
+                shared_linked_bin_owners = {}
+                shared_linked_bin_keys = set()
+                if pre_split_vfx and len(selected) > 1:
+                    for seed in selected:
+                        owner_keys = self._reachable_bin_keys([seed], bins)
+                        owner_keys.discard(seed)
+                        for linked_key in owner_keys:
+                            shared_linked_bin_owners.setdefault(
+                                linked_key, set()
+                            ).add(seed)
+                    shared_linked_bin_keys = {
+                        key for key, owners in shared_linked_bin_owners.items()
+                        if len(owners) > 1
+                    }
+
+                if split_vfx:
+                    # Character-root BINs remain outside the selected/exported
+                    # dependency graph, but their entry hashes can satisfy LINK
+                    # references shared by skin BINs.
+                    for source_bin in bins.values():
+                        for link in source_bin.links or ():
+                            if not is_character_bin(link):
+                                continue
+                            linked_key = self._source_key(link)
+                            if (
+                                linked_key is None
+                                or linked_key in split_linked_bin_files
+                            ):
+                                continue
+                            linked_source = self.source_files.get(linked_key)
+                            if linked_source is None:
+                                continue
+                            try:
+                                split_linked_bin_files[linked_key] = _read_bin(
+                                    linked_source[0]
+                                )
+                            except Exception:
+                                # Keep unknown link targets conservative below.
+                                pass
+
+                if pre_split_vfx:
+                    # Shared linked BINs are copied per selected skin root.
+                    # This prevents one skin's VFX extraction from emptying a
+                    # companion BIN before another selected skin can consume it.
+                    split_link_templates = dict(split_linked_bin_files)
+                    shared_linked_bin_states = {}
+                    protected_root_keys = set(selected)
+
+                    for seed in selected:
+                        source = self.source_files.get(seed)
+                        if not source or not self._is_skin_bin(source[1]):
+                            continue
+
+                        seed_reachable = self._reachable_bin_keys(
+                            [seed], split_link_templates
+                        )
+                        seed_reachable.discard(seed)
+                        seed_shared_keys = (
+                            seed_reachable & shared_linked_bin_keys
+                        )
+                        seed_linked_files = dict(split_link_templates)
+                        for linked_key in seed_shared_keys:
+                            linked_bin = split_link_templates.get(linked_key)
+                            if linked_bin is not None:
+                                seed_linked_files[linked_key] = copy.deepcopy(
+                                    linked_bin
+                                )
+
+                        main_path = _safe_join(
+                            output_dir, _relative_path(source[1])
+                        )
+                        split_path = self._split_vfx_bin(
+                            main_path,
+                            output_dir,
+                            bin_file=bins.get(seed),
+                            linked_bin_files=seed_linked_files,
+                            write=False,
+                            output_bin_objects=split_bin_objects,
+                            protected_linked_bin_keys=protected_root_keys,
+                        )
+                        if not split_path:
+                            continue
+
+                        split_bins_by_seed[seed] = split_bin_objects[split_path]
+                        for linked_key in seed_shared_keys:
+                            linked_copy = seed_linked_files.get(linked_key)
+                            if linked_copy is None:
+                                continue
+                            shared_linked_bin_states.setdefault(
+                                linked_key, []
+                            ).append({
+                                "links": list(linked_copy.links or ()),
+                                "emptied": (
+                                    not (linked_copy.entries or ())
+                                    and not (linked_copy.patches or ())
+                                ),
+                            })
+
+                    # Commit shared dependency link changes only after every
+                    # selected owner has had an independent chance to extract
+                    # its VFX. A shared BIN is emptied globally only when all
+                    # selected roots that depend on it successfully consumed it.
+                    for linked_key, owners in shared_linked_bin_owners.items():
+                        states = shared_linked_bin_states.get(linked_key, ())
+                        if len(states) != len(owners):
+                            continue
+                        linked_bin = bins.get(linked_key)
+                        if linked_bin is None:
+                            continue
+                        merged_links = []
+                        seen_links = set()
+                        for state in states:
+                            for link in state["links"]:
+                                normalized = _relative_path(link)
+                                if normalized not in seen_links:
+                                    seen_links.add(normalized)
+                                    merged_links.append(link)
+                        linked_bin.links = merged_links
+                        if all(state["emptied"] for state in states):
+                            linked_bin.entries = []
+
+                    if split_bins_by_seed:
+                        original_bin_keys = set(bins)
+                        reachable = self._reachable_bin_keys(
+                            selected, bins, split_bins_by_seed
+                        )
+                        # Remove pruned BINs from an existing output directory
+                        # too; otherwise a previous export can leave orphan
+                        # companion BINs behind even though this run no longer
+                        # writes them.
+                        for stale_key in original_bin_keys - reachable:
+                            stale_source = self.source_files.get(stale_key)
+                            if stale_source is None:
+                                continue
+                            stale_output = _safe_join(
+                                output_dir, _relative_path(stale_source[1])
+                            )
+                            try:
+                                os.remove(_long_path(stale_output))
+                            except OSError:
+                                pass
+                        bins = {
+                            key: bin_file for key, bin_file in bins.items()
+                            if key in reachable
+                        }
+                        # Rebuild the dependency lookup after stale links have
+                        # been removed from the selected skin BINs.
+                        links_of = {}
+                        for key, bin_file in bins.items():
+                            linked_keys = []
+                            for link in bin_file.links or ():
+                                if is_character_bin(link):
+                                    continue
+                                linked_key = self._source_key(link)
+                                if linked_key in bins:
+                                    linked_keys.append(linked_key)
+                            links_of[key] = linked_keys
+
                 # Collect every referenced payload before writing. This lets
                 # missing-file validation stop the operation before partial output.
                 references = set()
-                for key, bin_file in bins.items():
+                for bin_file in bins.values():
                     references.update(
                         self._collect_references_for_bin(
                             bin_file, hash_helper.Storage.hashtables,
                             skip_audio_files=skip_audio_files
                         )
                     )
+                for split_bin in split_bin_objects.values():
+                    references.update(
+                        self._collect_references_for_bin(
+                            split_bin, hash_helper.Storage.hashtables,
+                            skip_audio_files=skip_audio_files
+                        )
+                    )
 
+                self._hashed_asset_paths = self._build_hashed_asset_paths(
+                    references
+                )
                 asset_prefixes = self._build_asset_prefix_map(references)
                 self._asset_prefixes = asset_prefixes
                 references = {
@@ -1015,59 +1710,47 @@ class Bum:
                     "assets_copied": 0,
                     "missing": len(set(missing)),
                     "combined": 0,
-                    "vfx_split": 0,
+                    "vfx_split": len(split_bins_by_seed),
                     "assets_consolidated": 0,
                 }
 
                 for key, bin_file in bins.items():
                     source = self.source_files[key]
                     relative_path = source[1]
-                    # Linked paths are repathed just like string references, but
-                    # champion-root links remain untouched.
-                    for index, link in enumerate(bin_file.links or ()):
-                        if (
-                            not is_character_bin(link)
-                            and _is_repathable_path(link)
-                            and not self._skip_audio_reference(link, skip_audio_files)
-                        ):
-                            bin_file.links[index] = bum_path(link, self.default_prefix)
-                    for entry in bin_file.entries or ():
-                        prefix = self._prefix_for_entry(entry.hash)
-                        for field in entry.data or ():
-                            self._repath_field(
-                                field, prefix, hash_helper.Storage.hashtables,
-                                file_hash_paths, 0,
-                                skip_audio_files=skip_audio_files
-                            )
-                    for patch in bin_file.patches or ():
-                        patch.data = self._repath_typed_value(
-                            patch.data, patch.type, self._prefix_for_entry("__patches__"),
-                            hash_helper.Storage.hashtables, file_hash_paths, 0,
-                            skip_audio_files=skip_audio_files
-                        )
+                    # BIN.links are dependency paths, not asset paths. Keep
+                    # them verbatim; only values inside the BIN are repathed.
+                    self._repath_bin_contents(
+                        bin_file, hash_helper.Storage.hashtables,
+                        file_hash_paths, skip_audio_files=skip_audio_files
+                    )
 
                     output_path = _safe_join(output_dir, _relative_path(relative_path))
                     _write_bin(bin_file, output_path)
                     bin_outputs[key] = output_path
                     key_to_rel[key] = _relative_path(relative_path)
                     result["bins_processed"] += 1
-                    print(f"bumpath: Finish: Repath BIN {output_path}")
 
-                # Copy every referenced file to its prefixed relative path.
-                copied = set()
-                for asset, asset_prefix in sorted(references, key=lambda item: (item[0].lower(), item[1])):
-                    source_key = self._source_key(asset)
-                    if source_key is None:
-                        continue
-                    source_file = self.source_files[source_key][0]
-                    output_rel = _relative_path(bum_path(asset, asset_prefix))
-                    destination = _safe_join(output_dir, output_rel)
-                    if output_rel in copied:
-                        continue
-                    copied.add(output_rel)
-                    _copy_file(source_file, destination)
-                    result["assets_copied"] += 1
-                    print(f"bumpath: Finish: Copy {destination}")
+                if result["bins_processed"]:
+                    print(
+                        f"bumpath: Finish: Repath {result['bins_processed']} BINs."
+                    )
+
+                # Write the VFX-only BINs after applying the same asset
+                # transformations as the remaining skin BIN entries.
+                for split_path, split_bin in split_bin_objects.items():
+                    self._repath_bin_contents(
+                        split_bin, hash_helper.Storage.hashtables,
+                        file_hash_paths, skip_audio_files=skip_audio_files
+                    )
+                    _write_bin(split_bin, split_path)
+                    print(f"bumpath: Finish: Write VFX BIN {split_path}")
+
+                # Copy every referenced file. Hashed non-BIN payloads use
+                # assets/bum/hashed/hashed_NN.<ext>; ordinary assets retain
+                # their selected prefix and original relative hierarchy.
+                result["assets_copied"] += self._copy_referenced_assets(
+                    output_dir, references
+                )
 
                 if skip_audio_files:
                     preserved_audio = self._copy_unchanged_audio_files(output_dir)
@@ -1078,14 +1761,43 @@ class Bum:
                             "at their original paths."
                         )
 
+                if result["assets_copied"]:
+                    print(
+                        f"bumpath: Finish: Copy {result['assets_copied']} assets."
+                    )
+
                 if combine_linked:
+                    selected_roots = set(selected)
+                    combined_linked_keys = set()
                     for seed in selected:
-                        result["combined"] += self._combine_linked(
-                            seed, links_of, bin_outputs
+                        combined_linked_keys.update(
+                            key for key in flat_list_linked_bins(seed, links_of)
+                            if key not in selected_roots
                         )
+                        result["combined"] += self._combine_linked(
+                            seed,
+                            links_of,
+                            bin_outputs,
+                            parsed_bins=bins,
+                            protected_bins=selected_roots,
+                            delete_linked_files=False,
+                        )
+                    # Shared linked BINs must remain on disk until every
+                    # selected root has merged their entries. Delete once all
+                    # roots have consumed the shared parsed objects.
+                    for linked_key in combined_linked_keys:
+                        linked_path = bin_outputs.get(linked_key)
+                        if not linked_path:
+                            continue
+                        try:
+                            os.remove(_long_path(linked_path))
+                        except OSError:
+                            pass
 
                 split_outputs = {}
-                if split_vfx:
+                if split_vfx and not pre_split_vfx:
+                    late_split_bins = {}
+                    late_split_bins_by_seed = {}
                     for seed in selected:
                         source = self.source_files.get(seed)
                         if not source or not self._is_skin_bin(source[1]):
@@ -1093,10 +1805,30 @@ class Bum:
                         main_path = bin_outputs.get(seed)
                         if not main_path:
                             continue
-                        split_path = self._split_vfx_bin(main_path, output_dir)
+                        split_path = self._split_vfx_bin(
+                            main_path,
+                            output_dir,
+                            bin_file=bins.get(seed),
+                            linked_bin_files=split_linked_bin_files,
+                            output_bin_objects=late_split_bins,
+                        )
                         if split_path:
                             split_outputs[seed] = split_path
+                            late_split_bins_by_seed[seed] = late_split_bins[split_path]
                             result["vfx_split"] += 1
+
+                    if late_split_bins_by_seed:
+                        reachable = self._reachable_bin_keys(
+                            selected, bins, late_split_bins_by_seed
+                        )
+                        for key, output_path in list(bin_outputs.items()):
+                            if key in reachable:
+                                continue
+                            try:
+                                os.remove(_long_path(output_path))
+                            except OSError:
+                                pass
+                            bin_outputs.pop(key, None)
 
                 # binToPY reads files.txt as a plain path list. Include every
                 # file now present under assets/ and data/, not only FILE hashes
@@ -1127,4 +1859,7 @@ class Bum:
                 return result
             finally:
                 self._asset_prefixes = {}
-                hash_helper.Storage.free_all_hashes()
+                self._hashed_asset_paths = {}
+                self._resolved_path_cache = None
+                if not keep_hash_cache:
+                    hash_helper.Storage.free_all_hashes()

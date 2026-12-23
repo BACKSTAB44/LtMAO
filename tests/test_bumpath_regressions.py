@@ -11,24 +11,28 @@ class BumpathRegressionTests(unittest.TestCase):
     def setUp(self):
         self.engine = bumpath.Bum()
 
-    def test_titlebar_move_uses_native_window_manager_operation(self):
+    def test_native_window_hit_testing_uses_standard_caption_and_resize_regions(self):
         try:
-            from LtMAO.qtGUI import start_native_window_move
+            from LtMAO.qtGUI import native_hit_test_code
         except ModuleNotFoundError as error:
             if error.name == "PySide6":
                 self.skipTest("PySide6 is unavailable in the regression environment")
             raise
 
-        native_handle = SimpleNamespace(
-            startSystemMove=Mock(return_value=True)
+        self.assertEqual(native_hit_test_code(300, 20, 800, 600), 2)
+        self.assertEqual(native_hit_test_code(300, 2, 800, 600), 12)
+        self.assertEqual(native_hit_test_code(2, 300, 800, 600), 10)
+        self.assertEqual(native_hit_test_code(2, 2, 800, 600), 13)
+        self.assertIsNone(
+            native_hit_test_code(790, 20, 800, 600, on_interactive=True)
         )
-        window = SimpleNamespace(windowHandle=lambda: native_handle)
-
-        self.assertTrue(start_native_window_move(window))
-        native_handle.startSystemMove.assert_called_once_with()
-
-        unavailable_window = SimpleNamespace(windowHandle=lambda: None)
-        self.assertFalse(start_native_window_move(unavailable_window))
+        self.assertEqual(
+            native_hit_test_code(300, 20, 800, 600, maximized=True),
+            2,
+        )
+        self.assertIsNone(
+            native_hit_test_code(300, 2, 800, 600, maximized=True)
+        )
 
     def test_missing_only_tree_filter_hides_objects_without_missing_references(self):
         tree = {
@@ -314,8 +318,8 @@ class BumpathRegressionTests(unittest.TestCase):
         )
         payloads = (b"ANIMATION PAYLOAD", b"TEXTURE PAYLOAD")
         new_hashes = {
-            "ASSETS/bum/hashed/hashed_01.anm": "1234567890abcdef",
-            "ASSETS/bum/hashed/hashed_02.tex": "fedcba0987654321",
+            "assets/bum/hashed/hashed_01.anm": "1234567890abcdef",
+            "assets/bum/hashed/hashed_02.tex": "fedcba0987654321",
         }
 
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
@@ -370,8 +374,8 @@ class BumpathRegressionTests(unittest.TestCase):
             self.assertEqual(
                 self.engine._hashed_asset_paths,
                 {
-                    source_names[0]: "ASSETS/bum/hashed/hashed_01.anm",
-                    source_names[1]: "ASSETS/bum/hashed/hashed_02.tex",
+                    source_names[0]: "assets/bum/hashed/hashed_01.anm",
+                    source_names[1]: "assets/bum/hashed/hashed_02.tex",
                 },
             )
             self.assertFalse(
@@ -400,8 +404,8 @@ class BumpathRegressionTests(unittest.TestCase):
             self.assertEqual(
                 file_hash_paths,
                 {
-                    "1234567890abcdef": "ASSETS/bum/hashed/hashed_01.anm",
-                    "fedcba0987654321": "ASSETS/bum/hashed/hashed_02.tex",
+                    "1234567890abcdef": "assets/bum/hashed/hashed_01.anm",
+                    "fedcba0987654321": "assets/bum/hashed/hashed_02.tex",
                 },
             )
 
@@ -411,7 +415,7 @@ class BumpathRegressionTests(unittest.TestCase):
                 extension = os.path.splitext(source_names[index - 1])[1]
                 output_path = os.path.join(
                     output,
-                    "ASSETS",
+                    "assets",
                     "bum",
                     "hashed",
                     f"hashed_{index:02d}{extension}",

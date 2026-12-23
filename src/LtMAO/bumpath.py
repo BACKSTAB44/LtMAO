@@ -847,7 +847,7 @@ class Bum:
         )
         return {
             path: (
-                f"ASSETS/bum/hashed/hashed_{index:02d}"
+                f"assets/bum/hashed/hashed_{index:02d}"
                 f"{os.path.splitext(path)[1].lower()}"
             )
             for index, path in enumerate(paths, 1)
@@ -1746,7 +1746,7 @@ class Bum:
                     print(f"bumpath: Finish: Write VFX BIN {split_path}")
 
                 # Copy every referenced file. Hashed non-BIN payloads use
-                # ASSETS/bum/hashed/hashed_NN.<ext>; ordinary assets retain
+                # assets/bum/hashed/hashed_NN.<ext>; ordinary assets retain
                 # their selected prefix and original relative hierarchy.
                 result["assets_copied"] += self._copy_referenced_assets(
                     output_dir, references

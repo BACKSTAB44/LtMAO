@@ -1,6 +1,7 @@
 from PySide6.QtCore import (
     Qt, 
     QEvent,
+    QPoint,
     QTimer,
     QObject,
     Signal,
@@ -44,7 +45,7 @@ qtwidgets = helper.Keeper()
 
 
 class LtMAOMainWindow(QMainWindow):
-    """Frameless main window with native Windows move/snap behavior."""
+    """Frameless main window using Windows' native move, resize, and Snap handling."""
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -54,9 +55,6 @@ class LtMAOMainWindow(QMainWindow):
 
     def moveEvent(self, event):
         super().moveEvent(event)
-        # Native system moves do not always deliver a titlebar mouse-release
-        # event to the frameless widget. Debounce geometry persistence from
-        # the window's actual move events instead.
         timer = getattr(qtwidgets, 'window_geometry_save_timer', None)
         if (
             timer is not None
@@ -69,6 +67,177 @@ class LtMAOMainWindow(QMainWindow):
         ):
             timer.start()
 
+    def _native_titlebar_hit_test(self, screen_x, screen_y):
+        """Return a Win32 hit-test code for our custom titlebar and resize edges."""
+        local = self.mapFromGlobal(QPoint(screen_x, screen_y))
+        width = self.width()
+        height = self.height()
+
+        titlebar = getattr(qtwidgets, 'title_bar_widget', None)
+        titlebar_height = (
+            titlebar.height()
+            if titlebar is not None and titlebar.isVisible()
+            else 0
+        )
+        on_titlebar = False
+        on_interactive = False
+
+        if titlebar is not None and titlebar.isVisible():
+            origin = titlebar.mapToGlobal(QPoint(0, 0))
+            title_x = screen_x - origin.x()
+            title_y = screen_y - origin.y()
+            on_titlebar = (
+                0 <= title_x < titlebar.width()
+                and 0 <= title_y < titlebar.height()
+            )
+            if on_titlebar:
+                for child in getattr(
+                    qtwidgets, 'titlebar_interactive_widgets', ()
+                ):
+                    if not child.isVisible():
+                        continue
+                    child_origin = child.mapToGlobal(QPoint(0, 0))
+                    if (
+                        child_origin.x() <= screen_x < child_origin.x() + child.width()
+                        and child_origin.y() <= screen_y < child_origin.y() + child.height()
+                    ):
+                        on_interactive = True
+                        break
+
+        native_state = _native_windows_window_state(self)
+        maximized = bool(
+            native_state is not None
+            and native_state & Qt.WindowState.WindowMaximized
+        )
+        return native_hit_test_code(
+            local.x(),
+            local.y(),
+            width,
+            height,
+            titlebar_height=titlebar_height,
+            maximized=maximized,
+            on_interactive=on_interactive,
+        )
+
+    def sync_native_window_state(self):
+        """Synchronize Qt's controls with the actual Win32 maximized state."""
+        native_state = _native_windows_window_state(self)
+        if native_state is None or native_state & Qt.WindowState.WindowMinimized:
+            return
+
+        if self.windowState() & Qt.WindowState.WindowFullScreen:
+            state = Qt.WindowState.WindowFullScreen
+        else:
+            state = native_state
+
+        qtwidgets.last_non_minimized_window_state = state
+        qtwidgets.restore_state_after_minimize = None
+        if state == Qt.WindowState.WindowNoState:
+            timer = getattr(qtwidgets, 'window_geometry_save_timer', None)
+            if timer is not None:
+                timer.start()
+        update_maximize_button()
+
+    def nativeEvent(self, event_type, message):
+        if os.name == 'nt':
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                class NativeMessage(ctypes.Structure):
+                    _fields_ = (
+                        ('hwnd', wintypes.HWND),
+                        ('message', wintypes.UINT),
+                        ('wParam', wintypes.WPARAM),
+                        ('lParam', wintypes.LPARAM),
+                        ('time', wintypes.DWORD),
+                        ('pt', wintypes.POINT),
+                        ('lPrivate', wintypes.DWORD),
+                    )
+
+                native_message = ctypes.cast(
+                    ctypes.c_void_p(int(message)),
+                    ctypes.POINTER(NativeMessage),
+                ).contents
+
+                # Keep WS_THICKFRAME for Windows Snap, but make the entire
+                # client area frameless so DWM does not paint a white NC edge.
+                if native_message.message == 0x0083 and native_message.wParam:
+                    return True, 0  # WM_NCCALCSIZE
+
+                if native_message.message == 0x0084:
+                    packed = int(native_message.lParam) & 0xFFFFFFFF
+                    screen_x = ctypes.c_short(packed & 0xFFFF).value
+                    screen_y = ctypes.c_short((packed >> 16) & 0xFFFF).value
+                    hit = self._native_titlebar_hit_test(screen_x, screen_y)
+                    if hit is not None:
+                        return True, hit  # WM_NCHITTEST
+
+                if native_message.message in (0x0005, 0x0047):
+                    # WM_SIZE / WM_WINDOWPOSCHANGED: Windows may have changed
+                    # the state without going through the rectangle button.
+                    QTimer.singleShot(0, self.sync_native_window_state)
+            except Exception as error:
+                print(
+                    'qtGUI: Warning: Native window integration failed: '
+                    f'{error}'
+                )
+
+        return super().nativeEvent(event_type, message)
+
+
+def native_hit_test_code(
+    x, y, width, height, titlebar_height=40, border=6,
+    maximized=False, on_interactive=False,
+):
+    """Map a client point to standard Win32 titlebar/resize hit-test codes."""
+    if on_interactive:
+        return None
+
+    if not maximized:
+        left = x < border
+        right = x >= width - border
+        top = y < border
+        bottom = y >= height - border
+
+        if top and left:
+            return 13  # HTTOPLEFT
+        if top and right:
+            return 14  # HTTOPRIGHT
+        if bottom and left:
+            return 16  # HTBOTTOMLEFT
+        if bottom and right:
+            return 17  # HTBOTTOMRIGHT
+        if left:
+            return 10  # HTLEFT
+        if right:
+            return 11  # HTRIGHT
+        if top:
+            return 12  # HTTOP
+        if bottom:
+            return 15  # HTBOTTOM
+
+    if 0 <= y < titlebar_height and 0 <= x < width:
+        return 2  # HTCAPTION
+    return None
+
+
+def _native_windows_window_state(window):
+    """Return the real Win32 minimized/maximized/normal state, if available."""
+    if os.name != 'nt':
+        return None
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL('user32', use_last_error=True)
+        hwnd = ctypes.c_void_p(int(window.winId()))
+        if user32.IsIconic(hwnd):
+            return Qt.WindowState.WindowMinimized
+        if user32.IsZoomed(hwnd):
+            return Qt.WindowState.WindowMaximized
+        return Qt.WindowState.WindowNoState
+    except Exception:
+        return None
 
 def start_native_window_move(window):
     """Ask the platform window manager to move/restore/snap this window."""
@@ -154,7 +323,7 @@ def enable_windows_snap(window):
 
 
 def _window_display_state(window):
-    """Use the live window state, consulting saved state only while minimized."""
+    """Prefer Windows' actual placement state so Snap and the button stay in sync."""
     state = window.windowState()
     if state & Qt.WindowState.WindowMinimized:
         saved = getattr(qtwidgets, 'restore_state_after_minimize', None)
@@ -165,7 +334,11 @@ def _window_display_state(window):
             'last_non_minimized_window_state',
             Qt.WindowState.WindowNoState,
         )
-    return state
+    if state & Qt.WindowState.WindowFullScreen:
+        return state
+
+    native_state = _native_windows_window_state(window)
+    return native_state if native_state is not None else state
 
 
 def update_maximize_button():
@@ -224,6 +397,7 @@ def toggle_window_maximize(window):
         window.showMaximized()
 
     update_maximize_button()
+    QTimer.singleShot(0, update_maximize_button)
 
 
 def restore_window_display_state(window, state):
@@ -800,8 +974,7 @@ def build_main_window(window: QMainWindow):
     build_main_layout(background_widget, layout)
     background_widget.setLayout(layout)
     window.setCentralWidget(background_widget)
-    # Create grips after the central widget so their hitboxes stay on top.
-    build_grips(window)
+    # Native Win32 hit-testing handles resize edges without overlay widgets.
 
     # Qt/Windows can drop the maximized bit while minimizing. Keep the
     # last visible state independently and do not overwrite it during restore.
@@ -879,6 +1052,7 @@ def build_main_window(window: QMainWindow):
                     QTimer.singleShot(0, save_window_geometry)
 
             update_maximize_button()
+            QTimer.singleShot(0, window.sync_native_window_state)
         event.accept()
     window.window_state_change_handler = changeEvent
     
@@ -1058,6 +1232,7 @@ def build_main_layout(widget: QWidget, layout: QBoxLayout):
 
 def build_title_bar(widget: QWidget, layout: QBoxLayout):
     widget.setFixedHeight(40)
+    qtwidgets.title_bar_widget = widget
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(0)
 
@@ -1186,39 +1361,48 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
         QSizePolicy.Policy.Fixed,
     )
 
-    # events
-    def mousePressEvent(event):
-        if event.button() == Qt.MouseButton.LeftButton:
+    qtwidgets.titlebar_interactive_widgets = (
+        update_hashes_button,
+        min_button,
+        max_button,
+        close_button,
+    )
+
+    # On Windows, nativeEvent returns HTCAPTION/HT* from WM_NCHITTEST. This
+    # lets Windows itself perform drag-to-restore, Snap, resize, and titlebar
+    # double-click behavior. Keep the Qt fallback for other window managers.
+    if os.name != 'nt':
+        def mousePressEvent(event):
+            if event.button() == Qt.MouseButton.LeftButton:
+                widget.initial_pos = None
+                if not start_native_window_move(widget.window()):
+                    widget.initial_pos = event.position().toPoint()
+            event.accept()
+        widget.mousePressEvent = mousePressEvent
+
+        def mouseMoveEvent(event):
+            if (
+                widget.initial_pos is not None
+                and event.buttons() & Qt.MouseButton.LeftButton
+            ):
+                delta = event.position().toPoint() - widget.initial_pos
+                widget.window().move(
+                    widget.window().x() + delta.x(),
+                    widget.window().y() + delta.y(),
+                )
+            event.accept()
+        widget.mouseMoveEvent = mouseMoveEvent
+
+        def mouseReleaseEvent(event):
             widget.initial_pos = None
-            if not start_native_window_move(widget.window()):
-                # Keep a fallback for window managers without native moves.
-                widget.initial_pos = event.position().toPoint()
-        event.accept()
-    widget.mousePressEvent = mousePressEvent
+            save_window_geometry()
+            event.accept()
+        widget.mouseReleaseEvent = mouseReleaseEvent
 
-    def mouseMoveEvent(event):
-        if (
-            widget.initial_pos is not None
-            and event.buttons() & Qt.MouseButton.LeftButton
-        ):
-            delta = event.position().toPoint() - widget.initial_pos
-            widget.window().move(
-                widget.window().x() + delta.x(),
-                widget.window().y() + delta.y(),
-            )
-        event.accept()
-    widget.mouseMoveEvent = mouseMoveEvent
-
-    def mouseReleaseEvent(event):
-        widget.initial_pos = None
-        save_window_geometry()
-        event.accept()
-    widget.mouseReleaseEvent = mouseReleaseEvent
-
-    def mouseDoubleClickEvent(event):
-        toggle_window_maximize(qtwidgets.main_window)
-        event.accept()
-    widget.mouseDoubleClickEvent = mouseDoubleClickEvent
+        def mouseDoubleClickEvent(event):
+            toggle_window_maximize(qtwidgets.main_window)
+            event.accept()
+        widget.mouseDoubleClickEvent = mouseDoubleClickEvent
 
     print('qtGUI: Finish: Build title bar.')
     

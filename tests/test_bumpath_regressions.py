@@ -323,7 +323,12 @@ class BumpathRegressionTests(unittest.TestCase):
                 full_path = os.path.join(source, name)
                 with open(full_path, "wb") as handle:
                     handle.write(payload)
-                self.engine._index_source_file(full_path, name)
+                with patch.object(
+                    bumpath.WADHasher,
+                    "raw_to_hex",
+                    side_effect=lambda value: "source-index:" + value,
+                ):
+                    self.engine._index_source_file(full_path, name)
 
             # The source index must use the hash embedded in each filename.
             self.assertEqual(
@@ -433,7 +438,14 @@ class BumpathRegressionTests(unittest.TestCase):
                 handle.write(b"ANIMATION PAYLOAD")
 
             # Exercise the real folder walk and source index used by the worker.
-            self.engine.add_source_dirs([source])
+            # Stub only the secondary source-file key; the BIN FILE hash lookup
+            # under test must still use the actual 16-digit filename stem.
+            with patch.object(
+                bumpath.WADHasher,
+                "raw_to_hex",
+                side_effect=lambda value: "source-index:" + value,
+            ):
+                self.engine.add_source_dirs([source])
             root_key = self.engine.source_skins[0][0]
             self.engine.source_bins[root_key] = True
 

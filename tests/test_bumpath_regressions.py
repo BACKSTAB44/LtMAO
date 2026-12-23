@@ -253,6 +253,36 @@ class BumpathRegressionTests(unittest.TestCase):
         self.assertFalse(fake_widgets.window_is_expanded)
         self.assertFalse(fake_widgets.native_window_is_maximized)
 
+    def test_display_state_uses_live_native_restore_over_stale_qt_maximized_flag(self):
+        try:
+            from LtMAO import qtGUI
+        except ModuleNotFoundError as error:
+            if error.name == "PySide6":
+                self.skipTest("PySide6 is unavailable in the regression environment")
+            raise
+
+        class FakeWindow:
+            def windowState(self):
+                return qtGUI.Qt.WindowState.WindowMaximized
+
+        fake_widgets = SimpleNamespace(
+            restore_state_after_minimize=None,
+            last_non_minimized_window_state=qtGUI.Qt.WindowState.WindowMaximized,
+            window_is_expanded=True,
+            native_window_is_maximized=True,
+        )
+        window = FakeWindow()
+
+        with (
+            patch.object(qtGUI, "qtwidgets", fake_widgets),
+            patch.object(qtGUI, "_query_native_window_is_maximized", return_value=False),
+        ):
+            self.assertEqual(
+                qtGUI._window_display_state(window),
+                qtGUI.Qt.WindowState.WindowNoState,
+            )
+            self.assertFalse(qtGUI._window_is_expanded(window))
+
     def test_missing_only_tree_filter_hides_objects_without_missing_references(self):
         tree = {
             "present-only": {

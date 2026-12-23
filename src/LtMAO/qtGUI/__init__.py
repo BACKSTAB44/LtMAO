@@ -370,29 +370,15 @@ class LtMAOMainWindow(QMainWindow):
                 # This puts the titlebar controls flush with the monitor's
                 # top and right work-area edges.
                 if native_message.message == 0x0083 and native_message.wParam:
-                    native_state = _query_native_window_is_maximized(self)
-                    if native_state is None:
-                        is_maximized = bool(
-                            self.windowState() & Qt.WindowState.WindowMaximized
-                            or getattr(qtwidgets, 'window_is_expanded', False)
-                        )
-                    else:
-                        is_maximized = native_state
-
-                    # During the initial maximize message Windows can report
-                    # IsZoomed=False before the final placement is committed.
-                    # The proposed NCCALCSIZE rect still identifies that
-                    # transition by matching the monitor work area.
-                    if not is_maximized:
-                        self._align_maximized_client_area(
-                            native_message.lParam,
-                            allow_proposed_maximize=True,
-                        )
-                    elif is_maximized:
-                        self._align_maximized_client_area(
-                            native_message.lParam,
-                            allow_proposed_maximize=False,
-                        )
+                    # WM_NCCALCSIZE can arrive during either direction of a
+                    # state transition. Align only when its proposed outer
+                    # rectangle actually covers the monitor work area; this
+                    # prevents a stale IsZoomed bit from stretching a restored
+                    # normal window back across the screen.
+                    self._align_maximized_client_area(
+                        native_message.lParam,
+                        allow_proposed_maximize=True,
+                    )
                     return True, 0  # WM_NCCALCSIZE
 
                 if native_message.message == 0x0084:

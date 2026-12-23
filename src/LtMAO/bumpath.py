@@ -390,7 +390,16 @@ class Bum:
     def _index_source_file(self, full_path, relative_path):
         relative_path = _relative_path(relative_path)
         key = unify_path(relative_path)
-        if key not in self.source_files:
+        existing = self.source_files.get(key)
+        if (
+            existing is None
+            or os.path.normcase(os.path.abspath(existing[0]))
+            == os.path.normcase(os.path.abspath(full_path))
+        ):
+            # A hashed_files.json entry aliases the physical hash-named file
+            # to its original, logical BIN path. Both names resolve to the
+            # same WAD hash key; retain the physical path for reading but
+            # replace the displayed/output path with the logical one.
             self.source_files[key] = (full_path, relative_path)
         self._relative_files.setdefault(relative_path, key)
         # For ordinary paths unify_path() already computed this exact XXH64.
@@ -1013,9 +1022,9 @@ class Bum:
                 vfx_entries.append(entry)
             else:
                 remaining.append(entry)
-        if not vfx_entries:
-            return None
-
+        # Linked companions can hold all VFX even when the root SkinN BIN
+        # has no VFX entries of its own. Do not return until their graph has
+        # been inspected below.
         normalized = _normalize(bin_path)
         champ = None
         if "characters/" in normalized:

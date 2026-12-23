@@ -60,6 +60,132 @@ class BumpathRegressionTests(unittest.TestCase):
             )
             self.assertEqual(tree, original)
 
+    def _create_hashed_link_source(self, source, logical_path):
+        os.makedirs(os.path.join(source, "data", "characters", "rengar", "skins"), exist_ok=True)
+        root_relative = "data/characters/rengar/skins/skin0.bin"
+        root_full = os.path.join(source, *root_relative.split("/"))
+        with open(root_full, "wb") as handle:
+            handle.write(b"root")
+        hashed_name = bumpath.WADHasher.raw_to_hex(logical_path) + ".bin"
+        hashed_full = os.path.join(source, hashed_name)
+        with open(hashed_full, "wb") as handle:
+            handle.write(b"hashed companion")
+        with open(os.path.join(source, "hashed_files.json"), "w", encoding="utf-8") as handle:
+            import json
+            json.dump({hashed_name: logical_path}, handle)
+        self.engine.add_source_dirs([source])
+        return root_relative, hashed_name, root_full, hashed_full
+
+    def test_hashed_bin_manifest_keeps_logical_path_for_link_cleanup(self):
+        logical_path = (
+            "DATA/Characters/Rengar/"
+            "Rengar_Multi_Skins_Root_Skins_Skin0_Skins_Skin1_"
+            "Skins_Skin10_Skins_Skin11_Skins_Skin12_Skins_Skin13.bin"
+        )
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+            root_relative, hashed_name, _root_full, hashed_full = (
+                self._create_hashed_link_source(source, logical_path)
+            )
+            root_key = self.engine._source_key(root_relative)
+            linked_key = self.engine._source_key(logical_path)
+            self.assertIsNotNone(root_key)
+            self.assertIsNotNone(linked_key)
+            self.assertEqual(
+                self.engine.source_files[linked_key],
+                (hashed_full, bumpath._relative_path(logical_path)),
+            )
+            self.assertEqual(
+                self.engine._source_key(hashed_name),
+                linked_key,
+            )
+
+            main_path = os.path.join(output, "skin0.bin")
+            linked_output = os.path.join(output, hashed_name)
+            for path in (main_path, linked_output):
+                with open(path, "wb") as handle:
+                    handle.write(b"stub")
+
+            retained_character_root = "DATA/Characters/Rengar/Rengar.bin"
+            main = SimpleNamespace(
+                entries=[SimpleNamespace(hash="root-entry")],
+                links=[logical_path, retained_character_root],
+            )
+            child_entry = SimpleNamespace(hash="cac-entry")
+            linked = SimpleNamespace(entries=[child_entry], links=[])
+            with patch.object(bumpath, "_write_bin"):
+                merged = self.engine._combine_linked(
+                    root_key,
+                    {root_key: [linked_key], linked_key: []},
+                    {root_key: main_path, linked_key: linked_output},
+                    parsed_bins={root_key: main, linked_key: linked},
+                )
+
+            self.assertEqual(merged, 1)
+            self.assertIn(child_entry, main.entries)
+            self.assertEqual(main.links, [retained_character_root])
+            self.assertFalse(os.path.exists(linked_output))
+
+    def test_split_vfx_processes_linked_vfx_when_root_skin_has_no_vfx(self):
+        logical_path = (
+            "DATA/Characters/Rengar/"
+            "Rengar_Multi_Skins_Skin0_Skins_Skin10_Skins_Skin11.bin"
+        )
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+            root_relative, _hashed_name, _root_full, _hashed_full = (
+                self._create_hashed_link_source(source, logical_path)
+            )
+            linked_key = self.engine._source_key(logical_path)
+            root_bin = SimpleNamespace(
+                entries=[SimpleNamespace(hash="skin-root", type="skin-class")],
+                links=[logical_path],
+                patches=[],
+            )
+            linked_vfx = SimpleNamespace(
+                hash="linked-vfx",
+                type="vfx-class",
+                data=[],
+            )
+            linked_support = SimpleNamespace(
+                hash="linked-support",
+                type="support-class",
+                data=[],
+            )
+            linked_bin = SimpleNamespace(
+                entries=[linked_vfx, linked_support],
+                links=[],
+                patches=[],
+            )
+            output_bins = {}
+            bin_path = os.path.join(
+                output, "data", "characters", "rengar", "skins", "skin0.bin"
+            )
+
+            with patch.object(
+                bumpath.BINHasher, "raw_to_hex", return_value="vfx-class"
+            ):
+                split_path = self.engine._split_vfx_bin(
+                    bin_path,
+                    output,
+                    bin_file=root_bin,
+                    linked_bin_files={linked_key: linked_bin},
+                    write=False,
+                    output_bin_objects=output_bins,
+                )
+
+            self.assertTrue(split_path)
+            self.assertEqual(output_bins[split_path].entries, [linked_vfx])
+            self.assertEqual(root_bin.entries, [
+                SimpleNamespace(hash="skin-root", type="skin-class"),
+                linked_support,
+            ])
+            self.assertEqual(
+                root_bin.links,
+                ["Rengar_vfx_skin0.bin"]
+                if not split_path.lower().endswith("rengar_vfx_skin0.bin")
+                else ["Rengar_vfx_skin0.bin"],
+            )
+            self.assertEqual(linked_bin.entries, [])
+
     def test_skip_audio_preserves_bnk_and_wpk_string_references(self):
         for extension in (".bnk", ".wpk"):
             with self.subTest(extension=extension):

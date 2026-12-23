@@ -84,11 +84,11 @@ def report_startup_error(error):
 
 
 if __name__ == '__main__':
-    import multiprocessing
-    multiprocessing.freeze_support()
-    os.chdir(ROOT_DIR)
-
     try:
+        import multiprocessing
+        multiprocessing.freeze_support()
+        os.chdir(ROOT_DIR)
+
         if relaunch_with_bundled_runtime():
             raise SystemExit(0)
 

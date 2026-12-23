@@ -68,6 +68,12 @@ class UpdateBridge(QObject):
 
     @Slot(str, str)
     def on_available(self, current, new):
+        # Automatic mode takes the exact same action as the popup's Update now
+        # button, without displaying the dialog.
+        if auto_enabled():
+            start_update(repair=False)
+            return
+
         choice = ask_update_dialog(self._parent(), current, new)
         if choice == 'update':
             start_update(repair=False)
@@ -190,22 +196,6 @@ def startup_check():
     qtwidgets.version_bridge.title_ready.emit(
         f' LtMAO-nxt V{local} - New version available: {remote}'
     )
-    if auto_enabled():
-        try:
-            release, staged = _stage(repair=False)
-        except Exception as error:
-            _log(f'Automatic update failed: {error}')
-            _bridge.message.emit(
-                'LtMAO automatic update failed',
-                f'The update could not be downloaded:\n{error}\n\n'
-                'LtMAO has not been changed. You can try again later.',
-            )
-            return
-        if staged:
-            _log(f'Version {release.version} is ready. '
-                 'Restarting now to install it...')
-            _bridge.restart_now.emit()
-        return
     _bridge.available.emit(local, remote)
 
 

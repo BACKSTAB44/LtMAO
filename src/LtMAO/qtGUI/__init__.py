@@ -375,11 +375,15 @@ class LtMAOMainWindow(QMainWindow):
                     # rectangle actually covers the monitor work area; this
                     # prevents a stale IsZoomed bit from stretching a restored
                     # normal window back across the screen.
-                    self._align_maximized_client_area(
+                    if self._align_maximized_client_area(
                         native_message.lParam,
                         allow_proposed_maximize=True,
-                    )
-                    return True, 0  # WM_NCCALCSIZE
+                    ):
+                        # We changed the proposed client rectangle, so tell
+                        # Windows that WM_NCCALCSIZE has been handled. For
+                        # normal/restored windows, leave the message to Qt /
+                        # DefWindowProc instead of swallowing its calculation.
+                        return True, 0  # WM_NCCALCSIZE
 
                 if native_message.message == 0x0084:
                     packed = int(native_message.lParam) & 0xFFFFFFFF
@@ -1206,7 +1210,11 @@ def after_window_shown():
         # Avoid importing win32com on normal launches, but migrate shortcuts
         # created by the temporary LtMAO-nxt filename back to LtMAO.
         root_dir = os.path.dirname(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            os.path.dirname(
+                os.path.dirname(
+                    os.path.dirname(os.path.abspath(__file__))
+                )
+            )
         )
         launch_file = os.path.join(root_dir, 'LtMAO.lnk')
         needs_migration = os.path.exists(os.path.join(root_dir, 'LtMAO-nxt.lnk'))
@@ -1224,14 +1232,20 @@ def after_window_shown():
 
         from .. import winLT
         try:
-            winLT.Shortcut.update_shortcuts(qtwidgets.theme_paths['appicon'])
+            # The repository-folder shortcut is the primary launcher. Create
+            # it before attempting Desktop migration/update so a missing or
+            # unavailable Desktop folder cannot prevent LtMAO.lnk being made.
             winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
+            winLT.Shortcut.update_shortcuts(qtwidgets.theme_paths['appicon'])
         except Exception:
             import traceback
             log_file = './pref/shortcut_error.log'
-            with open(log_file, 'w', encoding='utf-8') as output:
-                output.write(traceback.format_exc())
-            raise
+            try:
+                os.makedirs(os.path.dirname(log_file), exist_ok=True)
+                with open(log_file, 'w', encoding='utf-8') as output:
+                    output.write(traceback.format_exc())
+            except OSError:
+                pass
 
     helper.SafeThread.start('create_launch_shortcut', create_launch_shortcut)
 

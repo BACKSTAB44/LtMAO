@@ -3884,7 +3884,7 @@ def build_setting(widget: QWidget):
     auto_update_checkbox.toggled.connect(updater_ui.set_auto_enabled)
     layout2.addWidget(auto_update_checkbox)
     layout2.addWidget(
-        QLabel('Download new versions in the background and install them when LtMAO closes.')
+        QLabel('Download new versions on launch, then restart LtMAO automatically to install them.')
     )
     layout2.addStretch()
     layout.addLayout(layout2)

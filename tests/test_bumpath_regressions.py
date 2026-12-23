@@ -63,8 +63,9 @@ class BumpathRegressionTests(unittest.TestCase):
             native_hit_test_code(300, 20, 800, 600, maximized=True),
             2,
         )
-        self.assertIsNone(
-            native_hit_test_code(300, 2, 800, 600, maximized=True)
+        self.assertEqual(
+            native_hit_test_code(300, 2, 800, 600, maximized=True),
+            2,
         )
 
     def test_native_titlebar_move_uses_window_system_move(self):

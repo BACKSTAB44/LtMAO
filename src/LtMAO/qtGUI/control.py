@@ -1512,6 +1512,13 @@ def build_bumpath(widget: QWidget):
                 print(response['traceback'])
         else:
             apply_source_snapshot(response.get('data') or {})
+            if not scan_after:
+                # Reset unloads the worker's source index; don't leave the
+                # temporary "Indexing source folders..." row in the tree.
+                bum.scanned_tree = {}
+                bum.entry_prefix = {}
+                bum.entry_name = {}
+                tree_model.set_tree({})
         set_scan_controls(False)
         if scan_after and response.get('ok'):
             request_scan()

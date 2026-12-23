@@ -76,6 +76,83 @@ def start_native_window_move(window):
     return bool(handle is not None and handle.startSystemMove())
 
 
+def enable_windows_snap(window):
+    """Enable the Win32 styles required for Snap on a frameless main window."""
+    if os.name != "nt":
+        return False
+
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        get_window_long = getattr(
+            user32, "GetWindowLongPtrW", user32.GetWindowLongW
+        )
+        set_window_long = getattr(
+            user32, "SetWindowLongPtrW", user32.SetWindowLongW
+        )
+        get_window_long.argtypes = (ctypes.c_void_p, ctypes.c_int)
+        get_window_long.restype = ctypes.c_ssize_t
+        set_window_long.argtypes = (
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t
+        )
+        set_window_long.restype = ctypes.c_ssize_t
+
+        hwnd = ctypes.c_void_p(int(window.winId()))
+        gwl_style = -16
+        ws_thickframe = 0x00040000
+        ws_maximizebox = 0x00010000
+        ws_minimizebox = 0x00020000
+        ws_sysmenu = 0x00080000
+        required_styles = (
+            ws_thickframe
+            | ws_maximizebox
+            | ws_minimizebox
+            | ws_sysmenu
+        )
+
+        current_style = int(get_window_long(hwnd, gwl_style))
+        updated_style = current_style | required_styles
+        if updated_style != current_style:
+            ctypes.set_last_error(0)
+            set_window_long(hwnd, gwl_style, updated_style)
+            error = ctypes.get_last_error()
+            if error:
+                raise ctypes.WinError(error)
+
+            # Recalculate the frame without moving, resizing, or activating
+            # the window. Qt still owns the client area and custom titlebar.
+            user32.SetWindowPos.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint,
+            )
+            user32.SetWindowPos.restype = ctypes.c_int
+            frame_changed = (
+                0x0001  # SWP_NOSIZE
+                | 0x0002  # SWP_NOMOVE
+                | 0x0004  # SWP_NOZORDER
+                | 0x0010  # SWP_NOACTIVATE
+                | 0x0020  # SWP_FRAMECHANGED
+            )
+            if not user32.SetWindowPos(
+                hwnd, None, 0, 0, 0, 0, frame_changed
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        return True
+    except Exception as error:
+        print(
+            "qtGUI: Warning: Could not enable native Windows snap styles: "
+            f"{error}"
+        )
+        return False
+
+
 def _window_display_state(window):
     """Use the live window state, consulting saved state only while minimized."""
     state = window.windowState()
@@ -645,6 +722,9 @@ def build_app(on_shown=None):
             build_initial_page()
 
             window.show()
+            # FramelessWindowHint removes the Win32 resize/maximize styles.
+            # Restore the styles Windows needs for drag-to-edge Snap behavior.
+            enable_windows_snap(window)
             window.activateWindow()
             after_window_shown()
             if on_shown is not None:

@@ -305,15 +305,14 @@ class BumpathRegressionTests(unittest.TestCase):
     def test_hashed_non_bin_files_are_repathed_and_copied_to_sequential_folder(self):
         module = bumpath.pyRitoFile.bin
         source_names = (
-            "0x1111111111111111.anm",
-            "0x2222222222222222.tex",
+            "0xaaaaaaaaaaaaaaaa.anm",
+            "0xbbbbbbbbbbbbbbbb.tex",
         )
         raw_hashes = (
             "aaaaaaaaaaaaaaaa",
             "bbbbbbbbbbbbbbbb",
         )
         payloads = (b"ANIMATION PAYLOAD", b"TEXTURE PAYLOAD")
-        hash_to_path = dict(zip(raw_hashes, source_names))
         new_hashes = {
             "ASSETS/bum/hashed/hashed_01.anm": "1234567890abcdef",
             "ASSETS/bum/hashed/hashed_02.tex": "fedcba0987654321",
@@ -321,19 +320,19 @@ class BumpathRegressionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
             for name, payload in zip(source_names, payloads):
-                with open(os.path.join(source, name), "wb") as handle:
+                full_path = os.path.join(source, name)
+                with open(full_path, "wb") as handle:
                     handle.write(payload)
+                self.engine._index_source_file(full_path, name)
 
-            with patch.object(
-                bumpath.WADHasher,
-                "raw_to_hex",
-                side_effect=lambda value: "source-key:" + value,
-            ):
-                for name in source_names:
-                    self.engine._index_source_file(
-                        os.path.join(source, name),
-                        name,
-                    )
+            # The source index must use the hash embedded in each filename.
+            self.assertEqual(
+                {
+                    raw_hash: self.engine._custom_file_paths[raw_hash]
+                    for raw_hash in raw_hashes
+                },
+                dict(zip(raw_hashes, source_names)),
+            )
 
             fields = [
                 module.BINField(
@@ -350,19 +349,16 @@ class BumpathRegressionTests(unittest.TestCase):
                 patches=[],
             )
 
-            with patch.object(
-                bumpath.WADHasher,
-                "hex_to_raw",
-                side_effect=lambda _tables, value: hash_to_path.get(value),
-            ):
-                references = self.engine._collect_references_for_bin(
-                    bin_file, {}
-                )
-
+            # This exercises the same local FILE-hash lookup used by Bumpath's
+            # GUI scan, without supplying a fake hashes.game lookup result.
+            references = self.engine._collect_references_for_bin(
+                bin_file, {}
+            )
             self.assertEqual(
                 {path for path, _prefix in references},
                 set(source_names),
             )
+
             self.engine._hashed_asset_paths = (
                 self.engine._build_hashed_asset_paths(references)
             )
@@ -378,17 +374,10 @@ class BumpathRegressionTests(unittest.TestCase):
             )
 
             file_hash_paths = {}
-            with (
-                patch.object(
-                    bumpath.WADHasher,
-                    "hex_to_raw",
-                    side_effect=lambda _tables, value: hash_to_path.get(value),
-                ),
-                patch.object(
-                    bumpath.WADHasher,
-                    "raw_to_hex",
-                    side_effect=lambda path: new_hashes[path],
-                ),
+            with patch.object(
+                bumpath.WADHasher,
+                "raw_to_hex",
+                side_effect=lambda path: new_hashes[path],
             ):
                 self.engine._repath_bin_contents(
                     bin_file,
@@ -424,6 +413,69 @@ class BumpathRegressionTests(unittest.TestCase):
                 )
                 with open(output_path, "rb") as handle:
                     self.assertEqual(handle.read(), payload)
+
+    def test_scan_includes_hash_named_payloads_for_gui_tree(self):
+        module = bumpath.pyRitoFile.bin
+        source_name = "0xaaaaaaaaaaaaaaaa.anm"
+        raw_hash = "aaaaaaaaaaaaaaaa"
+        root_bin_relative = (
+            "data/characters/rengar/skins/skin0.bin"
+        )
+
+        with tempfile.TemporaryDirectory() as source:
+            root_bin_path = os.path.join(source, *root_bin_relative.split("/"))
+            os.makedirs(os.path.dirname(root_bin_path), exist_ok=True)
+            with open(root_bin_path, "wb") as handle:
+                handle.write(b"synthetic BIN placeholder")
+
+            hashed_path = os.path.join(source, source_name)
+            with open(hashed_path, "wb") as handle:
+                handle.write(b"ANIMATION PAYLOAD")
+
+            # Exercise the real folder walk and source index used by the worker.
+            self.engine.add_source_dirs([source])
+            root_key = self.engine.source_skins[0][0]
+            self.engine.source_bins[root_key] = True
+
+            fake_bin = SimpleNamespace(
+                links=[],
+                entries=[
+                    SimpleNamespace(
+                        hash="entry0001",
+                        data=[
+                            module.BINField(
+                                hash="00000001",
+                                type=module.BINType.FILE,
+                                data=raw_hash,
+                            )
+                        ],
+                    )
+                ],
+                patches=[],
+            )
+            with (
+                patch("LtMAO.bumpath._read_bin", return_value=fake_bin),
+                patch.object(
+                    bumpath.hash_helper.Storage,
+                    "read_all_hashes",
+                ),
+                patch.object(
+                    bumpath.hash_helper.Storage,
+                    "hashtables",
+                    {},
+                    create=True,
+                ),
+            ):
+                scanned = self.engine.scan(
+                    selected_bins=[root_key],
+                    keep_hash_cache=True,
+                )
+
+            self.assertIn("entry0001", scanned)
+            self.assertEqual(
+                list(scanned["entry0001"].values()),
+                [(True, source_name)],
+            )
 
     def test_unresolved_file_hash_is_left_unchanged(self):
         raw_hash = "fedcba9876543210"

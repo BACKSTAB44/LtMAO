@@ -464,13 +464,15 @@ class Bum:
         if key not in self.source_files:
             self.source_files[key] = (full_path, relative_path)
         self._relative_files.setdefault(relative_path, key)
-        # For ordinary paths unify_path() already computed this exact XXH64.
-        # Only hashed filenames need a second hash of the full relative path.
+        # A WAD-dumped payload is commonly named 0x<16-digit-hash>.<ext>.
+        # BIN FILE stores that bare 16-digit hash. Hashing the literal filename
+        # produces an unrelated key, so index the embedded hash directly.
         basename = relative_path.rsplit("/", 1)[-1].split(".", 1)[0]
-        if WADHasher.is_hash(relative_path) or WADHasher.is_hash(basename):
-            local_file_hash = WADHasher.normalized_path_to_hex(relative_path)
-        else:
-            local_file_hash = key
+        if basename.startswith("0x"):
+            basename = basename[2:]
+        local_file_hash = (
+            basename if WADHasher.is_hash(basename) else key
+        )
         self._custom_file_paths.setdefault(local_file_hash, relative_path)
         if relative_path.endswith(".bin") and not is_character_bin(relative_path):
             self.source_bins.setdefault(key, False)

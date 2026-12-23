@@ -16,11 +16,10 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
 
 KEY_CHECK = 'updater.check_updates'      # default: on
 KEY_AUTO = 'updater.auto_update'         # default: off
-KEY_DONT_ASK = 'updater.dont_ask_again'  # default: off
 
 qtwidgets = None          # set by qtGUI before use
 _bridge = None
-_state = {'hook_installed': False, 'pending': None}
+_state = {'pending': None}
 
 
 def check_enabled():
@@ -33,9 +32,6 @@ def auto_enabled():
 
 def set_check_enabled(enabled):
     setting.set(KEY_CHECK, bool(enabled))
-    if enabled:
-        # Turning checks back on also undoes "Don't ask me again".
-        setting.set(KEY_DONT_ASK, False)
     setting.save()
 
 
@@ -45,7 +41,7 @@ def set_auto_enabled(enabled):
 
 
 def update_pending():
-    """True when a verified update will be installed as LtMAO closes."""
+    """True when a verified update is staged and ready to install."""
     return _state['pending'] is not None
 
 
@@ -57,7 +53,6 @@ class UpdateBridge(QObject):
     message = Signal(str, str)       # title, text
     up_to_date = Signal(str)         # version; manual check only
     ask_repair = Signal()            # manual check, nothing new: offer to repair
-    install_hook = Signal()          # connect apply-on-exit (must run on the GUI thread)
 
     def __init__(self):
         super().__init__()
@@ -67,7 +62,6 @@ class UpdateBridge(QObject):
         self.message.connect(self.on_message, queued)
         self.up_to_date.connect(self.on_up_to_date, queued)
         self.ask_repair.connect(self.on_ask_repair, queued)
-        self.install_hook.connect(self.on_install_hook, queued)
 
     def _parent(self):
         return getattr(qtwidgets, 'main_window', None)
@@ -77,16 +71,6 @@ class UpdateBridge(QObject):
         choice = ask_update_dialog(self._parent(), current, new)
         if choice == 'update':
             start_update(repair=False)
-        elif choice == 'never':
-            setting.set(KEY_DONT_ASK, True)
-            setting.save()
-            print('updater: Update popups are off. Re-enable "Check for updates" in Settings.')
-
-    @Slot()
-    def on_install_hook(self):
-        if not _state['hook_installed']:
-            _state['hook_installed'] = True
-            qtwidgets.app.aboutToQuit.connect(apply_pending)
 
     @Slot()
     def on_restart_now(self):
@@ -131,7 +115,7 @@ def init(qtwidgets_keeper):
 # ------------------------------------------------------------------ dialog
 
 def ask_update_dialog(parent, current, new):
-    """LtMAO-styled popup. Returns 'update', 'later' or 'never'."""
+    """LtMAO-styled popup. Returns 'update' or 'later'."""
     accent = getattr(qtwidgets, 'accent_color', 'rgb(255, 255, 255)')
     box = QMessageBox(parent)
     box.setWindowTitle('LtMAO update')
@@ -155,18 +139,14 @@ def ask_update_dialog(parent, current, new):
 
     update_button = make('✅ Update now', 'rgb(0, 160, 0)')
     later_button = make('⏳ Later', 'rgb(70, 70, 70)')
-    never_button = make("🚫 Don't ask me again", 'rgb(170, 0, 0)')
     box.addButton(update_button, QMessageBox.ButtonRole.AcceptRole)
     box.addButton(later_button, QMessageBox.ButtonRole.RejectRole)
-    box.addButton(never_button, QMessageBox.ButtonRole.DestructiveRole)
     box.setDefaultButton(update_button)
     box.setEscapeButton(later_button)
     box.exec()
     clicked = box.clickedButton()
     if clicked is update_button:
         return 'update'
-    if clicked is never_button:
-        return 'never'
     return 'later'
 
 
@@ -215,13 +195,16 @@ def startup_check():
             release, staged = _stage(repair=False)
         except Exception as error:
             _log(f'Automatic update failed: {error}')
+            _bridge.message.emit(
+                'LtMAO automatic update failed',
+                f'The update could not be downloaded:\n{error}\n\n'
+                'LtMAO has not been changed. You can try again later.',
+            )
             return
         if staged:
-            _log(f'Version {release.version} downloaded. '
-                 'It will be installed when you close LtMAO.')
-            _install_quit_hook()
-        return
-    if setting.get(KEY_DONT_ASK, False):
+            _log(f'Version {release.version} is ready. '
+                 'Restarting now to install it...')
+            _bridge.restart_now.emit()
         return
     _bridge.available.emit(local, remote)
 
@@ -232,11 +215,12 @@ def _resume_pending_if_any():
     found = updater.find_ready_update(ROOT_DIR)
     if found and found[0].version != updater.read_version(ROOT_DIR):
         _state['pending'] = found
-        _install_quit_hook()
+        _log(f'Resuming ready automatic update to {found[0].version}. Restarting now...')
+        _bridge.restart_now.emit()
 
 
 def manual_check():
-    """The "Check for updates" button: ignores the on/off and "don't ask" flags."""
+    """The "Check for updates" button: ignores the automatic-check setting."""
     def work():
         if updater.is_git_checkout(ROOT_DIR):
             _bridge.message.emit(
@@ -302,6 +286,3 @@ def apply_pending():
     return True
 
 
-def _install_quit_hook():
-    """Install a staged update when LtMAO closes (automatic updates)."""
-    _bridge.install_hook.emit()

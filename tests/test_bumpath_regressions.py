@@ -45,23 +45,23 @@ class BumpathRegressionTests(unittest.TestCase):
         )
         self.assertEqual(
             native_hit_test_code(2, 300, 800, 600, expanded=True),
-            10,
+            1,
         )
         self.assertEqual(
             native_hit_test_code(798, 300, 800, 600, expanded=True),
-            11,
+            1,
         )
         self.assertEqual(
             native_hit_test_code(300, 598, 800, 600, expanded=True),
-            15,
+            1,
         )
         self.assertEqual(
             native_hit_test_code(300, 20, 800, 600, expanded=True),
-            1,
+            2,
         )
         self.assertEqual(
             native_hit_test_code(300, 20, 800, 600, maximized=True),
-            1,
+            2,
         )
         self.assertIsNone(
             native_hit_test_code(300, 2, 800, 600, maximized=True)
@@ -83,7 +83,7 @@ class BumpathRegressionTests(unittest.TestCase):
         unsupported = SimpleNamespace(windowHandle=lambda: None)
         self.assertFalse(start_native_window_move(unsupported))
 
-    def test_rectangle_button_toggles_resizable_expanded_geometry(self):
+    def test_rectangle_button_uses_real_maximized_state_and_restores_saved_geometry(self):
         try:
             from LtMAO import qtGUI
         except ModuleNotFoundError as error:
@@ -134,13 +134,8 @@ class BumpathRegressionTests(unittest.TestCase):
                 self.state = no_state
 
             def setGeometry(self, *geometry):
-                if len(geometry) == 1:
-                    raise AssertionError("Expected expanded geometry tuple")
                 self.rect = tuple(geometry)
                 self.calls.append(("geometry", self.rect))
-
-            def screen(self):
-                return None
 
         window = FakeWindow()
         fake_widgets = SimpleNamespace(
@@ -149,6 +144,7 @@ class BumpathRegressionTests(unittest.TestCase):
             restore_state_after_minimize=None,
             normal_window_geometry=(100, 80, 1280, 640),
             window_is_expanded=False,
+            window_state_generation=0,
             maximize_button=None,
         )
 
@@ -158,23 +154,18 @@ class BumpathRegressionTests(unittest.TestCase):
             patch.object(qtGUI, "save_window_geometry"),
             patch.object(qtGUI.setting, "set"),
             patch.object(qtGUI.setting, "save"),
-            patch.object(qtGUI, "available_screen_geometry", return_value=(0, 0, 1920, 1080)),
             patch.object(qtGUI.QTimer, "singleShot"),
         ):
             qtGUI.toggle_window_maximize(window)
             self.assertTrue(fake_widgets.window_is_expanded)
-            self.assertEqual(window.windowState(), no_state)
-            self.assertEqual(window.rect, (0, 0, 1920, 1080))
+            self.assertEqual(window.windowState(), maximized)
 
             qtGUI.toggle_window_maximize(window)
             self.assertFalse(fake_widgets.window_is_expanded)
             self.assertEqual(window.windowState(), no_state)
             self.assertEqual(window.rect, (100, 80, 1280, 640))
 
-        self.assertEqual(
-            fake_widgets.last_non_minimized_window_state,
-            no_state,
-        )
+        self.assertEqual(fake_widgets.last_non_minimized_window_state, no_state)
 
     def test_missing_only_tree_filter_hides_objects_without_missing_references(self):
         tree = {

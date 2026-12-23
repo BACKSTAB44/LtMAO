@@ -187,7 +187,9 @@ class LtMAOMainWindow(QMainWindow):
 
         return padded_candidate
 
-    def _align_maximized_client_area(self, lparam):
+    def _align_maximized_client_area(
+        self, lparam, allow_proposed_maximize=False
+    ):
         """Make the maximized Qt client fill the monitor work area, edge-to-edge."""
         try:
             import ctypes
@@ -236,11 +238,32 @@ class LtMAOMainWindow(QMainWindow):
                 ctypes.c_void_p(int(lparam)),
                 ctypes.POINTER(NccalcsizeParams),
             ).contents
-            target = params.rgrc[0]
-            target.left = info.rcWork.left
-            target.top = info.rcWork.top
-            target.right = info.rcWork.right
-            target.bottom = info.rcWork.bottom
+            proposed = params.rgrc[0]
+            work = info.rcWork
+            work_width = work.right - work.left
+            work_height = work.bottom - work.top
+            proposed_width = proposed.right - proposed.left
+            proposed_height = proposed.bottom - proposed.top
+
+            # When WM_NCCALCSIZE arrives before IsZoomed flips, the proposed
+            # outer rect already covers almost the full monitor work area.
+            if allow_proposed_maximize:
+                frame_slop = 32
+                proposed_is_maximized = (
+                    proposed_width >= work_width - 2 * frame_slop
+                    and proposed_height >= work_height - 2 * frame_slop
+                    and proposed.left <= work.left + frame_slop
+                    and proposed.top <= work.top + frame_slop
+                    and proposed.right >= work.right - frame_slop
+                    and proposed.bottom >= work.bottom - frame_slop
+                )
+                if not proposed_is_maximized:
+                    return False
+
+            proposed.left = work.left
+            proposed.top = work.top
+            proposed.right = work.right
+            proposed.bottom = work.bottom
             return True
         except Exception as error:
             print(
@@ -347,13 +370,28 @@ class LtMAOMainWindow(QMainWindow):
                 # This puts the titlebar controls flush with the monitor's
                 # top and right work-area edges.
                 if native_message.message == 0x0083 and native_message.wParam:
-                    if (
-                        self.windowState() & Qt.WindowState.WindowMaximized
-                        or _query_native_window_is_maximized(self) is True
-                        or getattr(qtwidgets, 'window_is_expanded', False)
-                    ):
+                    native_state = _query_native_window_is_maximized(self)
+                    if native_state is None:
+                        is_maximized = bool(
+                            self.windowState() & Qt.WindowState.WindowMaximized
+                            or getattr(qtwidgets, 'window_is_expanded', False)
+                        )
+                    else:
+                        is_maximized = native_state
+
+                    # During the initial maximize message Windows can report
+                    # IsZoomed=False before the final placement is committed.
+                    # The proposed NCCALCSIZE rect still identifies that
+                    # transition by matching the monitor work area.
+                    if not is_maximized:
                         self._align_maximized_client_area(
-                            native_message.lParam
+                            native_message.lParam,
+                            allow_proposed_maximize=True,
+                        )
+                    elif is_maximized:
+                        self._align_maximized_client_area(
+                            native_message.lParam,
+                            allow_proposed_maximize=False,
                         )
                     return True, 0  # WM_NCCALCSIZE
 
@@ -392,7 +430,6 @@ class LtMAOMainWindow(QMainWindow):
                             user32 = getattr(qtwidgets, 'windows_user32', None)
                             if user32 is None:
                                 user32 = ctypes.WinDLL('user32', use_last_error=True)
-                                qtwidgets.windows_user32 = user32
                                 qtwidgets.windows_user32 = user32
                             user32.SetCapture.argtypes = (wintypes.HWND,)
                             user32.SetCapture.restype = wintypes.HWND

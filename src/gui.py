@@ -32,7 +32,27 @@ def relaunch_with_bundled_runtime():
 
 
 def start_hash_sync():
-    """Start CDTB hash downloads in the background (after the window is shown)."""
+    """Report a completed update, then start CDTB hash downloads in the background."""
+    # The update helper writes this marker only after installing version.
+    # Consume it after the GUI log is connected so the confirmation appears
+    # once in the normal console/log panel, without delaying window creation.
+    completion_file = os.path.join(ROOT_DIR, 'pref', 'update_completed.txt')
+    try:
+        with open(completion_file, 'r', encoding='utf-8') as marker:
+            updated_version = marker.read().strip()
+    except OSError:
+        updated_version = ''
+
+    if updated_version:
+        try:
+            os.remove(completion_file)
+        except OSError:
+            pass
+        print(
+            f'updater: Update completed successfully. '
+            f'Updated to version {updated_version}.'
+        )
+
     import threading
     import traceback
 

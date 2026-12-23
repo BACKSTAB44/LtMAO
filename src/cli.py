@@ -209,6 +209,72 @@ class CLI:
         print(f'sco2scb: {sco2scb.convert_path(src)}')
 
     @staticmethod
+    def troygrade(src, dst=None, output_kind='troy'):
+        import os
+        from LtMAO import troygrade
+
+        if not src or not os.path.exists(src):
+            raise FileNotFoundError(src or 'No Troybin source selected')
+
+        source_is_dir = os.path.isdir(src)
+        source_root = (
+            os.path.abspath(src)
+            if source_is_dir else os.path.dirname(os.path.abspath(src))
+        )
+        if source_is_dir:
+            files = []
+            for root, dirs, names in os.walk(source_root):
+                dirs.sort()
+                for name in sorted(names):
+                    if name.lower().endswith('.troybin'):
+                        files.append(os.path.join(root, name))
+        elif str(src).lower().endswith('.troybin'):
+            files = [os.path.abspath(src)]
+        else:
+            raise ValueError('Troygrade expects a .troybin file or a directory')
+
+        if not files:
+            print('troygrade: No .troybin files found.')
+            return
+
+        output_root = os.path.abspath(dst) if dst else source_root
+        successes = 0
+        failures = 0
+        print(f'troygrade: Start: {len(files)} file(s), {output_kind.upper()}.')
+        for path in files:
+            try:
+                if source_is_dir:
+                    relative = os.path.relpath(os.path.dirname(path), source_root)
+                    out_dir = (
+                        os.path.join(output_root, relative)
+                        if relative != '.' else output_root
+                    )
+                    output_path = troygrade.output_path_for(
+                        path, out_dir, output_kind
+                    )
+                elif dst and not os.path.isdir(dst):
+                    # An explicit file destination is honored as supplied.
+                    output_path = os.path.abspath(dst)
+                else:
+                    out_dir = output_root
+                    output_path = troygrade.output_path_for(
+                        path, out_dir, output_kind
+                    )
+
+                troygrade.convert_file(
+                    path,
+                    output_path,
+                    output_kind=output_kind,
+                )
+                print(f'troygrade: {os.path.basename(path)} -> {output_path}')
+                successes += 1
+            except Exception as error:
+                failures += 1
+                print(f'troygrade: Error: {path}: {error}')
+
+        print(f'troygrade: Finish: {successes} converted, {failures} failed.')
+
+    @staticmethod
     def modpkgpack(src, dst=None):
         from LtMAO import modpkg
         print(f'modpkg: {modpkg.pack_folder(src)}')
@@ -503,6 +569,10 @@ def main():
 
         'lfi':              lambda src, dst: CLI.lfi(src),
 
+        'troygrade_troy':       lambda src, dst: CLI.troygrade(src, dst, 'troy'),
+        'troygrade_bin':        lambda src, dst: CLI.troygrade(src, dst, 'bin'),
+        'troygrade_dir_troy':       lambda src, dst: CLI.troygrade(src, dst, 'troy'),
+        'troygrade_dir_bin':        lambda src, dst: CLI.troygrade(src, dst, 'bin'),
         'sco2scb':          lambda src, dst: CLI.sco2scb(src, dst),
 
         'uvee':             lambda src, dst: CLI.uvee(src),

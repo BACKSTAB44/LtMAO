@@ -172,6 +172,7 @@ class BINReader:
     def read_hash_value(bs):
         # The resolver records absolute stream offsets for 8-byte Hash payloads.
         # Class hashes, property hashes and LINK values remain 32-bit.
+        bs.hash_value_seen = True
         offset = bs.tell()
         if offset in getattr(bs, 'wide_hash_offsets', ()):
             return BINHasher.hash_to_hex(bs.read_u64()[0], width=8)
@@ -527,7 +528,8 @@ class BIN:
     def __json__(self):
         return {key: getattr(self, key) for key in self.__slots__}
 
-    def read(self, path, raw=False, skip_ambiguous_entries=False):
+    def read(self, path, raw=False, skip_ambiguous_entries=False,
+             fast_hash_width=False):
         with BytesStream.reader(path, raw) as bs:
             # header
             self.signature, = bs.read_s(4, encoding='utf-8')
@@ -554,6 +556,21 @@ class BIN:
             entry_types = bs.read_u32(entry_count)
             entry_offset = bs.tell()
 
+            def parse_object(entry, record_start, record_end, wide_offsets):
+                bs.wide_hash_offsets = {
+                    record_start + offset for offset in wide_offsets
+                }
+                bs.seek(record_start + 4)
+                entry.hash = BINHasher.hash_to_hex(bs.read_u32()[0])
+                field_count, = bs.read_u16()
+                entry.data = [
+                    BINReader.read_field(bs) for _ in range(field_count)
+                ]
+                if bs.tell() != record_end:
+                    raise ValueError(
+                        'BIN object parser did not consume its declared size.'
+                    )
+
             def read_entries(legacy, recover_errors=False):
                 bs.seek(entry_offset)
                 bs.legacy_read = legacy
@@ -566,6 +583,7 @@ class BIN:
                     object_body = bs.read_view(object_size)
                     if len(object_body) != object_size:
                         raise ValueError('Truncated BIN object record.')
+
                     def skip_entry():
                         # A declared object boundary lets extraction continue
                         # without trusting the malformed property's contents.
@@ -580,23 +598,40 @@ class BIN:
                     try:
                         if object_size < 6:
                             raise ValueError('BIN object is smaller than its header.')
-                        if legacy:
-                            wide_offsets = set()
-                        else:
-                            wide_offsets = resolve_object_body_hash_widths(object_body)
 
-                        bs.wide_hash_offsets = {
-                            record_start + offset for offset in wide_offsets
-                        }
-                        bs.seek(record_start + 4)
-                        entry.hash = BINHasher.hash_to_hex(bs.read_u32()[0])
-                        field_count, = bs.read_u16()
-                        entry.data = [
-                            BINReader.read_field(bs) for _ in range(field_count)
-                        ]
-                        if bs.tell() != record_end:
-                            raise ValueError(
-                                'BIN object parser did not consume its declared size.'
+                        if legacy:
+                            parse_object(entry, record_start, record_end, ())
+                        elif fast_hash_width:
+                            # Most objects have no variable-width HASH values.
+                            # Parse the usual 32-bit layout first; invoke width
+                            # inference only when HASH fields or a parse failure
+                            # make it necessary.
+                            bs.hash_value_seen = False
+                            try:
+                                parse_object(entry, record_start, record_end, ())
+                            except Exception:
+                                wide_offsets = resolve_object_body_hash_widths(
+                                    object_body
+                                )
+                                parse_object(
+                                    entry, record_start, record_end, wide_offsets
+                                )
+                            else:
+                                if bs.hash_value_seen:
+                                    wide_offsets = resolve_object_body_hash_widths(
+                                        object_body
+                                    )
+                                    if wide_offsets:
+                                        parse_object(
+                                            entry, record_start, record_end,
+                                            wide_offsets
+                                        )
+                        else:
+                            wide_offsets = resolve_object_body_hash_widths(
+                                object_body
+                            )
+                            parse_object(
+                                entry, record_start, record_end, wide_offsets
                             )
                     except AmbiguousHashWidthError:
                         if not skip_ambiguous_entries:

@@ -43,6 +43,119 @@ import os.path
 qtwidgets = helper.Keeper()
 
 
+class LtMAOMainWindow(QMainWindow):
+    """Main window with a reliable Qt window-state event hook."""
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        handler = getattr(self, 'window_state_change_handler', None)
+        if handler is not None:
+            handler(event)
+
+
+def update_maximize_button():
+    """Refresh the maximize/restore control from the tracked display state."""
+    button = getattr(qtwidgets, 'maximize_button', None)
+    if button is None:
+        return
+
+    state = getattr(qtwidgets, 'restore_state_after_minimize', None)
+    if state is None:
+        state = getattr(
+            qtwidgets,
+            'last_non_minimized_window_state',
+            Qt.WindowState.WindowNoState,
+        )
+    is_expanded = bool(
+        state & Qt.WindowState.WindowMaximized
+        or state & Qt.WindowState.WindowFullScreen
+    )
+    button.setText('❐' if is_expanded else '□')
+    button.setToolTip('Restore' if is_expanded else 'Maximize')
+
+
+def toggle_window_maximize(window):
+    """Toggle between the tracked expanded state and the cached normal rect."""
+    state = qtwidgets.last_non_minimized_window_state
+    is_expanded = bool(
+        state & Qt.WindowState.WindowMaximized
+        or state & Qt.WindowState.WindowFullScreen
+    )
+
+    if is_expanded:
+        qtwidgets.last_non_minimized_window_state = Qt.WindowState.WindowNoState
+        qtwidgets.restore_state_after_minimize = None
+        window.showNormal()
+        normal_geometry = getattr(qtwidgets, 'normal_window_geometry', None)
+        if normal_geometry is not None:
+            window.setGeometry(*normal_geometry)
+    else:
+        geometry = window.geometry()
+        if geometry.isValid() and window.windowState() == Qt.WindowState.WindowNoState:
+            qtwidgets.normal_window_geometry = (
+                geometry.x(),
+                geometry.y(),
+                geometry.width(),
+                geometry.height(),
+            )
+        qtwidgets.last_non_minimized_window_state = Qt.WindowState.WindowMaximized
+        qtwidgets.restore_state_after_minimize = None
+        window.showMaximized()
+
+    update_maximize_button()
+
+
+def restore_window_display_state(window, state):
+    """Restore the state and rectangle remembered before minimization."""
+    if state & Qt.WindowState.WindowFullScreen:
+        window.showFullScreen()
+    elif state & Qt.WindowState.WindowMaximized:
+        window.showMaximized()
+    else:
+        window.showNormal()
+        normal_geometry = getattr(qtwidgets, 'normal_window_geometry', None)
+        if normal_geometry is not None:
+            window.setGeometry(*normal_geometry)
+
+    qtwidgets.last_non_minimized_window_state = state
+    qtwidgets.restore_state_after_minimize = None
+    update_maximize_button()
+
+
+def save_window_geometry():
+    """Persist geometry only from a visible, normal-state window."""
+    window = getattr(qtwidgets, 'main_window', None)
+    if window is None:
+        return
+
+    state = window.windowState()
+    if state != Qt.WindowState.WindowNoState:
+        return
+
+    if getattr(
+        qtwidgets,
+        'last_non_minimized_window_state',
+        Qt.WindowState.WindowNoState,
+    ) != Qt.WindowState.WindowNoState:
+        return
+
+    # Keep a separate restored rectangle. Do not rely on normalGeometry(),
+    # which can be stale for frameless windows after a state transition.
+    geometry = window.geometry()
+    if not geometry.isValid():
+        return
+
+    normal_geometry = (
+        geometry.x(),
+        geometry.y(),
+        geometry.width(),
+        geometry.height(),
+    )
+    qtwidgets.normal_window_geometry = normal_geometry
+    setting.set('qtGUI.geometry', list(normal_geometry))
+    setting.save()
+
+
 def cleanup_bnk_tool():
     """Stop BNK audio playback and remove its temporary cache on exit."""
     # Stop the autoplay worker without changing the saved user preference.
@@ -436,7 +549,11 @@ def after_window_shown():
         # Avoid importing win32com on normal launches, but migrate shortcuts
         # created by the temporary LtMAO-nxt filename back to LtMAO.
         root_dir = os.path.dirname(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            os.path.dirname(
+                os.path.dirname(
+                    os.path.dirname(os.path.abspath(__file__))
+                )
+            )
         )
         launch_file = os.path.join(root_dir, 'LtMAO.lnk')
         needs_migration = os.path.exists(os.path.join(root_dir, 'LtMAO-nxt.lnk'))
@@ -454,14 +571,20 @@ def after_window_shown():
 
         from .. import winLT
         try:
-            winLT.Shortcut.update_shortcuts(qtwidgets.theme_paths['appicon'])
+            # The repository-folder shortcut is the primary launcher. Create
+            # it before attempting Desktop migration/update so a missing or
+            # unavailable Desktop folder cannot prevent LtMAO.lnk being made.
             winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon'])
+            winLT.Shortcut.update_shortcuts(qtwidgets.theme_paths['appicon'])
         except Exception:
             import traceback
             log_file = './pref/shortcut_error.log'
-            with open(log_file, 'w', encoding='utf-8') as output:
-                output.write(traceback.format_exc())
-            raise
+            try:
+                os.makedirs(os.path.dirname(log_file), exist_ok=True)
+                with open(log_file, 'w', encoding='utf-8') as output:
+                    output.write(traceback.format_exc())
+            except OSError:
+                pass
 
     helper.SafeThread.start('create_launch_shortcut', create_launch_shortcut)
 
@@ -482,7 +605,7 @@ def build_app(on_shown=None):
         try:
             before_main_window()
 
-            qtwidgets.main_window = window = QMainWindow()
+            qtwidgets.main_window = window = LtMAOMainWindow()
             build_main_window(window)
             after_main_window()
             build_initial_page()
@@ -520,7 +643,28 @@ def build_main_window(window: QMainWindow):
     # visible frame already includes it. The online check runs independently.
     qtwidgets.local_version = read_local_version()
 
-    geometry = setting.get('qtGUI.geometry', [0, 0, 1280, 640])
+    default_geometry = [428, 214, 1280, 640]
+    geometry = setting.get('qtGUI.geometry', default_geometry)
+
+    # Recover a geometry value left behind by older builds that persisted a
+    # maximized/fullscreen rectangle as the user's normal window size.
+    screen = QApplication.primaryScreen()
+    if screen is not None and isinstance(geometry, (list, tuple)) and len(geometry) == 4:
+        available = screen.availableGeometry()
+        try:
+            saved_width = int(geometry[2])
+            saved_height = int(geometry[3])
+        except (TypeError, ValueError):
+            saved_width = saved_height = 0
+
+        if (
+            saved_width >= available.width() - 2
+            and saved_height >= available.height() - 2
+        ):
+            geometry = default_geometry
+            setting.set('qtGUI.geometry', geometry)
+            setting.save()
+
     window.setGeometry(*geometry)
     window.setWindowIcon(QIcon(qtwidgets.theme_paths['appicon']))
     window.setWindowFlags(Qt.Window|Qt.FramelessWindowHint|Qt.WindowMinMaxButtonsHint)
@@ -545,19 +689,76 @@ def build_main_window(window: QMainWindow):
     # Create grips after the central widget so their hitboxes stay on top.
     build_grips(window)
 
+    # Qt/Windows can drop the maximized bit while minimizing. Keep the
+    # last visible state independently and do not overwrite it during restore.
+    qtwidgets.last_non_minimized_window_state = Qt.WindowState.WindowNoState
+    qtwidgets.restore_state_after_minimize = None
+    initial_geometry = window.geometry()
+    qtwidgets.normal_window_geometry = (
+        initial_geometry.x(),
+        initial_geometry.y(),
+        initial_geometry.width(),
+        initial_geometry.height(),
+    )
+
     # events
     def changeEvent(event):
         if event.type() == QEvent.Type.WindowStateChange:
-            if window.windowState() == Qt.WindowState.WindowNoState and qtwidgets.main_window.remember_maximized_state:
-                qtwidgets.main_window.showMaximized()
-                qtwidgets.main_window.remember_maximized_state = False
-            is_maximized = window.isMaximized()
-            qtwidgets.maximize_button.setText('❐' if is_maximized else '□')
-            qtwidgets.maximize_button.setToolTip(
-                'Restore' if is_maximized else 'Maximize'
-            )
+            old_state = event.oldState()
+            new_state = window.windowState()
+            was_minimized = bool(old_state & Qt.WindowState.WindowMinimized)
+            is_minimized = bool(new_state & Qt.WindowState.WindowMinimized)
+            restoring_from_minimize = was_minimized and not is_minimized
+
+            if is_minimized and not was_minimized:
+                previous_state = qtwidgets.last_non_minimized_window_state
+                if old_state & Qt.WindowState.WindowFullScreen:
+                    previous_state = Qt.WindowState.WindowFullScreen
+                elif old_state & Qt.WindowState.WindowMaximized:
+                    previous_state = Qt.WindowState.WindowMaximized
+                qtwidgets.restore_state_after_minimize = previous_state
+
+                if (
+                    setting.get('qtGUI.minimize_to_tray', False)
+                    and QSystemTrayIcon.isSystemTrayAvailable()
+                ):
+                    tray_icon = getattr(qtwidgets, 'tray_icon', None)
+                    if tray_icon is not None:
+                        tray_icon.show()
+                        QTimer.singleShot(0, window.hide)
+
+            elif restoring_from_minimize:
+                # Keep the saved display state authoritative until the queued
+                # restore call has actually been applied. Do not replace it
+                # with the temporary WindowNoState reported by Windows.
+                previous_state = qtwidgets.restore_state_after_minimize
+                if previous_state is None:
+                    previous_state = qtwidgets.last_non_minimized_window_state
+                qtwidgets.last_non_minimized_window_state = previous_state
+                QTimer.singleShot(
+                    0,
+                    lambda state=previous_state: restore_window_display_state(
+                        window, state
+                    ),
+                )
+
+            elif not is_minimized:
+                if new_state & Qt.WindowState.WindowFullScreen:
+                    qtwidgets.last_non_minimized_window_state = (
+                        Qt.WindowState.WindowFullScreen
+                    )
+                elif new_state & Qt.WindowState.WindowMaximized:
+                    qtwidgets.last_non_minimized_window_state = (
+                        Qt.WindowState.WindowMaximized
+                    )
+                else:
+                    qtwidgets.last_non_minimized_window_state = (
+                        Qt.WindowState.WindowNoState
+                    )
+
+            update_maximize_button()
         event.accept()
-    window.changeEvent = changeEvent
+    window.window_state_change_handler = changeEvent
     
     # f12
     def take_screenshot():
@@ -628,12 +829,7 @@ def build_grips(window: QMainWindow):
         def mouseReleaseEvent(event):
             edge_grip.resize_start_pos = None
             edge_grip.resize_start_geometry = None
-            geometry = window.geometry()
-            setting.set(
-                'qtGUI.geometry',
-                [geometry.x(), geometry.y(), geometry.width(), geometry.height()],
-            )
-            setting.save()
+            save_window_geometry()
             event.accept()
 
         edge_grip.mousePressEvent = mousePressEvent
@@ -803,7 +999,10 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     def show_tray_cmd(reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             tray_icon.hide()
-            qtwidgets.main_window.show()
+            restore_state = qtwidgets.restore_state_after_minimize
+            if restore_state is None:
+                restore_state = qtwidgets.last_non_minimized_window_state
+            restore_window_display_state(qtwidgets.main_window, restore_state)
             qtwidgets.main_window.activateWindow()
 
     tray_icon.activated.connect(show_tray_cmd)
@@ -813,20 +1012,9 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     min_button.setText('−')
     min_button.setToolTip('Minimize')
     min_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    qtwidgets.main_window.remember_maximized_state = False
-
     def min_button_cmd(event=False):
-        if (
-            setting.get('qtGUI.minimize_to_tray', False)
-            and QSystemTrayIcon.isSystemTrayAvailable()
-        ):
-            tray_icon.show()
-            qtwidgets.main_window.hide()
-            return
-
-        if qtwidgets.main_window.windowState() == Qt.WindowState.WindowMaximized:
-            qtwidgets.main_window.showNormal()
-            qtwidgets.main_window.remember_maximized_state = True
+        # The window-state handler handles tray routing for this button and
+        # taskbar/system-menu minimization alike.
         qtwidgets.main_window.showMinimized()
 
     min_button.clicked.connect(min_button_cmd)
@@ -839,10 +1027,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     max_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def toggle_maximize(event=False):
-        if qtwidgets.main_window.isMaximized():
-            qtwidgets.main_window.showNormal()
-        else:
-            qtwidgets.main_window.showMaximized()
+        toggle_window_maximize(qtwidgets.main_window)
 
     max_button.clicked.connect(toggle_maximize)
     layout.addWidget(max_button)
@@ -895,17 +1080,12 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     def mouseReleaseEvent(event):
         widget.initial_pos = None
-        geometry = qtwidgets.main_window.geometry()
-        setting.set('qtGUI.geometry', [geometry.x(), geometry.y(), geometry.width(), geometry.height()])
-        setting.save()
+        save_window_geometry()
         event.accept()
     widget.mouseReleaseEvent = mouseReleaseEvent
 
     def mouseDoubleClickEvent(event):
-        if qtwidgets.main_window.isMaximized():
-            qtwidgets.main_window.showNormal()
-        else:
-            qtwidgets.main_window.showMaximized()
+        toggle_window_maximize(qtwidgets.main_window)
         event.accept()
     widget.mouseDoubleClickEvent = mouseDoubleClickEvent
 

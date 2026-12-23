@@ -20,15 +20,23 @@ from PySide6.QtWidgets import (
     QSlider, 
     QTreeWidget,
     QTreeWidgetItem,
+    QListWidget,
+    QListWidgetItem,
+    QListView,
+    QStyledItemDelegate,
+    QSplitter,
+    QAbstractItemView,
     QMessageBox,
     QSizePolicy,
 )
 from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence
-from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QSortFilterProxyModel, QEvent
 
 
 import os, os.path
 import time
+import multiprocessing
+import threading
 from threading import Thread
 
 from . import helper
@@ -56,6 +64,487 @@ class _BumpathScanBridge(QObject):
     def _dispatch(self, generation, tree, error):
         if self.callback is not None:
             self.callback(generation, tree, error)
+
+
+
+class _BumpathWorkerClient(QObject):
+    """Small asynchronous RPC client for one persistent Bumpath process."""
+
+    completed = Signal(int, object)
+    log_message = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from ..bumpath_worker import _worker_main
+
+        self._context = multiprocessing.get_context("spawn")
+        parent_connection, child_connection = self._context.Pipe(duplex=True)
+        self._connection = parent_connection
+        self._process = self._context.Process(
+            target=_worker_main,
+            args=(child_connection,),
+            name="LtMAO-Bumpath",
+            daemon=True,
+        )
+        self._process.start()
+        child_connection.close()
+
+        self._next_id = 0
+        self._callbacks = {}
+        self._queue = []
+        self._current_id = None
+        self._stopping = threading.Event()
+
+        self.completed.connect(
+            self._dispatch, Qt.ConnectionType.QueuedConnection
+        )
+        self.log_message.connect(
+            self._write_log, Qt.ConnectionType.QueuedConnection
+        )
+
+        self._reader_thread = threading.Thread(
+            target=self._read_messages,
+            name="ltmao-bumpath-ipc",
+            daemon=True,
+        )
+        self._reader_thread.start()
+
+    @Slot(str)
+    def _write_log(self, message):
+        if message:
+            print(message)
+
+    def request(self, command, payload, callback):
+        """Queue a command; its callback always runs on the Qt thread."""
+        self._next_id += 1
+        request_id = self._next_id
+        self._callbacks[request_id] = callback
+        self._queue.append((request_id, command, payload or {}))
+        self._send_next()
+        return request_id
+
+    def _send_next(self):
+        if (
+            self._current_id is not None
+            or not self._queue
+            or self._stopping.is_set()
+        ):
+            return
+
+        request_id, command, payload = self._queue.pop(0)
+        if not self._process.is_alive():
+            callback = self._callbacks.pop(request_id, None)
+            if callback is not None:
+                callback({
+                    "ok": False,
+                    "error": "The Bumpath worker process is not running.",
+                })
+            self._send_next()
+            return
+
+        self._current_id = request_id
+        try:
+            self._connection.send({
+                "id": request_id,
+                "command": command,
+                "payload": payload,
+            })
+        except Exception as error:
+            self._current_id = None
+            callback = self._callbacks.pop(request_id, None)
+            if callback is not None:
+                callback({"ok": False, "error": str(error)})
+            self._send_next()
+
+    def _read_messages(self):
+        while not self._stopping.is_set():
+            try:
+                message = self._connection.recv()
+            except (EOFError, OSError):
+                if not self._stopping.is_set():
+                    request_id = self._current_id or 0
+                    self.completed.emit(request_id, {
+                        "ok": False,
+                        "error": "The Bumpath worker exited unexpectedly.",
+                    })
+                return
+
+            kind = message.get("kind")
+            if kind == "log":
+                self.log_message.emit(message.get("text", ""))
+            elif kind == "fatal":
+                self.log_message.emit(
+                    "bumpath: Worker startup failed: "
+                    + message.get("error", "Unknown startup error.")
+                )
+            elif kind == "result":
+                self.completed.emit(
+                    message.get("id", 0),
+                    message.get("result") or {},
+                )
+
+    @Slot(int, object)
+    def _dispatch(self, request_id, result):
+        if request_id == self._current_id:
+            self._current_id = None
+        callback = self._callbacks.pop(request_id, None)
+        if callback is not None:
+            callback(result)
+        self._send_next()
+
+    def shutdown(self):
+        """Ask the child to exit when the page/application is being destroyed."""
+        if self._stopping.is_set():
+            return
+        try:
+            if self._process.is_alive():
+                self._connection.send({
+                    "id": 0,
+                    "command": "shutdown",
+                    "payload": {},
+                })
+        except Exception:
+            pass
+        self._stopping.set()
+        try:
+            self._connection.close()
+        except Exception:
+            pass
+        try:
+            self._process.join(timeout=0.4)
+            if self._process.is_alive():
+                self._process.terminate()
+                self._process.join(timeout=0.4)
+        except Exception:
+            pass
+
+
+
+class _BumpathSkinModel(QAbstractListModel):
+    """One selectable row per SkinN, backed by all matching root BINs."""
+
+    checkedChanged = Signal(str, bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # Rows are (display label, tuple of source BIN keys, checked).
+        self._items = []
+
+    def set_entries(self, entries):
+        self.beginResetModel()
+        self._items = entries if isinstance(entries, list) else list(entries)
+        self.endResetModel()
+
+    def checked_keys(self):
+        """Flatten selected skins into all of their root BIN keys."""
+        selected = []
+        for _label, keys, checked in self._items:
+            if checked:
+                selected.extend(keys)
+        return selected
+
+    def checked_count(self):
+        return sum(1 for _label, _keys, checked in self._items if checked)
+
+    def set_all_checked(self, checked):
+        checked = bool(checked)
+        updated = []
+        changed = False
+        for label, keys, old_checked in self._items:
+            if old_checked != checked:
+                changed = True
+            updated.append((label, keys, checked))
+        if not changed:
+            return
+        self._items = updated
+        if self._items:
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(len(self._items) - 1, 0),
+                [Qt.ItemDataRole.CheckStateRole],
+            )
+        self.checkedChanged.emit("*", checked)
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._items)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or not 0 <= index.row() < len(self._items):
+            return None
+        label, keys, checked = self._items[index.row()]
+        if role == Qt.ItemDataRole.DisplayRole:
+            return label
+        if role == Qt.ItemDataRole.CheckStateRole:
+            return (
+                Qt.CheckState.Checked if checked
+                else Qt.CheckState.Unchecked
+            )
+        if role == Qt.ItemDataRole.UserRole:
+            return keys
+        return None
+
+    def flags(self, index):
+        if not index.isValid():
+            return Qt.ItemFlag.NoItemFlags
+        return (
+            Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsSelectable
+            | Qt.ItemFlag.ItemIsUserCheckable
+        )
+
+    def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
+        if (
+            role != Qt.ItemDataRole.CheckStateRole
+            or not index.isValid()
+            or not 0 <= index.row() < len(self._items)
+        ):
+            return False
+        label, keys, old_checked = self._items[index.row()]
+        try:
+            checked = int(value) == int(Qt.CheckState.Checked)
+        except (TypeError, ValueError):
+            checked = value == Qt.CheckState.Checked
+        if checked == old_checked:
+            return True
+        self._items[index.row()] = (label, keys, checked)
+        self.dataChanged.emit(
+            index, index, [Qt.ItemDataRole.CheckStateRole]
+        )
+        self.checkedChanged.emit(label, checked)
+        return True
+
+
+class _BumpathCheckDelegate(QStyledItemDelegate):
+    """Make skin checkbox clicks explicit across Qt styles."""
+
+    def editorEvent(self, event, model, option, index):
+        event_type = event.type()
+        is_mouse_toggle = (
+            event_type == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.MouseButton.LeftButton
+        )
+        is_keyboard_toggle = (
+            event_type == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Select)
+        )
+        if not (is_mouse_toggle or is_keyboard_toggle):
+            return False
+
+        current = model.data(index, Qt.ItemDataRole.CheckStateRole)
+        try:
+            is_checked = int(current) == int(Qt.CheckState.Checked)
+        except (TypeError, ValueError):
+            is_checked = current == Qt.CheckState.Checked
+
+        next_state = (
+            Qt.CheckState.Unchecked
+            if is_checked else Qt.CheckState.Checked
+        )
+        # The skin model emits checkedChanged and schedules the debounced scan.
+        return bool(
+            model.setData(index, next_state, Qt.ItemDataRole.CheckStateRole)
+        )
+
+
+class _BumpathTreeModel(QAbstractItemModel):
+    """Lazy tree model; no QStandardItem is allocated per BIN reference."""
+
+    def __init__(self, state, parent=None):
+        super().__init__(parent)
+        self.state = state
+        self._tree = {}
+        self._entries = []
+        self._entry_rows = {}
+        self._reference_items = {}
+        self._visible_reference_indices = {}
+        self._missing_only = False
+        self._status = None
+
+    def set_tree(self, tree):
+        self.beginResetModel()
+        self._status = None
+        self._tree = tree or {}
+        self._reference_items = {}
+        self._visible_reference_indices = {}
+        self._rebuild_entries()
+        self.endResetModel()
+
+    def _rebuild_entries(self):
+        # Keep parent rows in sync with the child filter: a parent is useful
+        # in missing-only mode only when at least one referenced file is absent.
+        from .. import bumpath
+
+        self._entries = bumpath.visible_tree_entry_hashes(
+            self._tree, missing_only=self._missing_only
+        )
+        self._entry_rows = {
+            entry_hash: row for row, entry_hash in enumerate(self._entries)
+        }
+
+    def set_status(self, message):
+        self.beginResetModel()
+        self._status = message
+        self._tree = {}
+        self._entries = []
+        self._entry_rows = {}
+        self._reference_items = {}
+        self._visible_reference_indices = {}
+        self.endResetModel()
+
+    def set_missing_only(self, enabled):
+        enabled = bool(enabled)
+        if enabled == self._missing_only:
+            return
+        self.beginResetModel()
+        self._missing_only = enabled
+        self._visible_reference_indices = {}
+        self._rebuild_entries()
+        self.endResetModel()
+
+    def _references(self, entry_hash):
+        items = self._reference_items.get(entry_hash)
+        if items is None:
+            source = self._tree.get(entry_hash, ())
+            if isinstance(source, dict):
+                # Backward compatibility with cached pre-compaction trees.
+                items = tuple(
+                    (existed, path)
+                    for _key, (existed, path) in source.items()
+                )
+            else:
+                items = tuple(source)
+            self._reference_items[entry_hash] = items
+        return items
+
+    def _visible_refs(self, entry_hash):
+        if not self._missing_only:
+            return range(len(self._references(entry_hash)))
+        visible = self._visible_reference_indices.get(entry_hash)
+        if visible is None:
+            items = self._references(entry_hash)
+            visible = tuple(
+                index for index, (existed, _path) in enumerate(items)
+                if not existed
+            )
+            self._visible_reference_indices[entry_hash] = visible
+        return visible
+
+    def rowCount(self, parent=QModelIndex()):
+        if parent.isValid():
+            internal_id = parent.internalId()
+            if internal_id >> 32:
+                return 0
+            entry_row = internal_id - 1
+            if not 0 <= entry_row < len(self._entries):
+                return 0
+            return len(self._visible_refs(self._entries[entry_row]))
+        if self._status is not None:
+            return 1
+        return len(self._entries)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 1
+
+    def index(self, row, column, parent=QModelIndex()):
+        if column != 0 or row < 0:
+            return QModelIndex()
+        if not parent.isValid():
+            if self._status is not None:
+                return self.createIndex(0, 0, 0) if row == 0 else QModelIndex()
+            if row >= len(self._entries):
+                return QModelIndex()
+            return self.createIndex(row, 0, row + 1)
+
+        parent_id = parent.internalId()
+        if parent_id >> 32:
+            return QModelIndex()
+        entry_row = parent_id - 1
+        if not 0 <= entry_row < len(self._entries):
+            return QModelIndex()
+        entry_hash = self._entries[entry_row]
+        visible = self._visible_refs(entry_hash)
+        if row >= len(visible):
+            return QModelIndex()
+        original_index = visible[row]
+        internal_id = ((entry_row + 1) << 32) | (original_index + 1)
+        return self.createIndex(row, 0, internal_id)
+
+    def parent(self, index):
+        if not index.isValid() or self._status is not None:
+            return QModelIndex()
+        internal_id = index.internalId()
+        entry_encoded = internal_id >> 32
+        if not entry_encoded:
+            return QModelIndex()
+        entry_row = entry_encoded - 1
+        if not 0 <= entry_row < len(self._entries):
+            return QModelIndex()
+        return self.createIndex(entry_row, 0, entry_row + 1)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or role != Qt.ItemDataRole.DisplayRole:
+            return None
+        if self._status is not None:
+            return self._status
+        internal_id = index.internalId()
+        entry_encoded = internal_id >> 32
+        if not entry_encoded:
+            entry_row = internal_id - 1
+            if not 0 <= entry_row < len(self._entries):
+                return None
+            entry_hash = self._entries[entry_row]
+            entry_name = self.state.entry_name.get(entry_hash, entry_hash)
+            prefix = self.state.entry_prefix.get(
+                entry_hash, self.state.default_prefix
+            )
+            return f"🎟️ {entry_hash} 🎫 {entry_name}: 🔗 {prefix}"
+
+        entry_row = entry_encoded - 1
+        original_index = (internal_id & 0xFFFFFFFF) - 1
+        if not 0 <= entry_row < len(self._entries):
+            return None
+        entry_hash = self._entries[entry_row]
+        refs = self._references(entry_hash)
+        if not 0 <= original_index < len(refs):
+            return None
+        existed, path = refs[original_index]
+        return f'{"🟢" if existed else "🔴"} {path}'
+
+    def flags(self, index):
+        if not index.isValid():
+            return Qt.ItemFlag.NoItemFlags
+        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+
+    def entry_hash_for_index(self, index):
+        if not index.isValid() or self._status is not None:
+            return None
+        internal_id = index.internalId()
+        entry_encoded = internal_id >> 32
+        entry_row = entry_encoded - 1 if entry_encoded else internal_id - 1
+        if 0 <= entry_row < len(self._entries):
+            return self._entries[entry_row]
+        return None
+
+    def entry_hash_at(self, row):
+        return self._entries[row] if 0 <= row < len(self._entries) else None
+
+    def refresh_entries(self, entry_hashes):
+        for entry_hash in entry_hashes:
+            row = self._entry_rows.get(entry_hash)
+            if row is not None:
+                index = self.createIndex(row, 0, row + 1)
+                self.dataChanged.emit(
+                    index, index, [Qt.ItemDataRole.DisplayRole]
+                )
+
+
+class _TroygradeBridge(QObject):
+    preview_ready = Signal(str, str, str)
+    preview_failed = Signal(str, str, str)
+    preview_done = Signal()
+    extract_ready = Signal(str, str)
+    extract_failed = Signal(str, str)
+    extract_done = Signal(int, int)
 
 
 class Control: 
@@ -109,7 +598,7 @@ PREWARM_MODULES = tuple(dict.fromkeys(
 ))
 # Pages that are never built ahead of time: they touch the registry, Maya or
 # FBX tooling, and are rarely opened.
-NO_PREBUILD_PAGE_IDS = (8, 13)
+NO_PREBUILD_PAGE_IDS = (8, 13, 5)
 # Opened first, since they were the ones that stuttered.
 PREBUILD_FIRST_PAGE_IDS = (10, 11)
 PREBUILD_START_DELAY_MS = 900
@@ -200,7 +689,7 @@ all = [
     Control('🛠️\nsborf', 7, lambda widget: build_sborf(widget)),
     Control('🍋\nlemon3d', 8, lambda widget: build_lemon3d(widget)),
     Control('🛣️\ntexsmart', 9, lambda widget: build_texsmart(widget)),
-    Control('🧱\nsco2scb', 12, lambda widget: build_sco2scb(widget)),
+    Control('🧭\ntroygrade', 12, lambda widget: build_troygrade(widget)),
     Control('🔊\nbnk_tool', 10, lambda widget: build_bnk_tool(widget)),
     Control('📼\nwiwawe', 11, lambda widget: build_wiwawe(widget)),
     Control('🪟\nwinLT', 13, lambda widget: build_winLT(widget)),
@@ -770,7 +1259,8 @@ Hover over a function button to see its description.
 
 
 def build_bumpath(widget: QWidget):
-    from .. import bumpath
+    from types import SimpleNamespace
+
     layout = QVBoxLayout()
 
     # main layout
@@ -781,14 +1271,13 @@ def build_bumpath(widget: QWidget):
     layout3 = QVBoxLayout()
     layout2.addLayout(layout3, stretch=3)
 
-    # top left layout
+    # source directories
     layout4 = QVBoxLayout()
     layout3.addLayout(layout4, stretch=5)
-    # source dirs
     dir_button = QToolButton()
     dir_button.setText('📁 Add Source Folders')
     layout4.addWidget(dir_button)
-    # dir layout
+
     dir_widget = QWidget()
     dir_scrollarea = QScrollArea()
     dir_scrollarea.setWidget(dir_widget)
@@ -799,38 +1288,32 @@ def build_bumpath(widget: QWidget):
     dir_widget.setLayout(dir_layout)
     layout4.addWidget(dir_scrollarea, stretch=1)
 
-    # bot left layout
+    # Only root SkinN BINs are selectable. Rows can aggregate several
+    # character folders; the worker still indexes every BIN for linked reads.
     layout5 = QVBoxLayout()
     layout3.addLayout(layout5, stretch=5)
-    # source bins
     layout8 = QHBoxLayout()
-    layout8.addWidget(QLabel('📝 Source BINs: '))
-    search_line = QLineEdit()
-    search_line.setPlaceholderText('🔎 Filter')
-
-    def filter_cmd(text):
-        text = text.casefold()
-        for bin_widget in bin_layout.widgets:
-            bin_widget.setVisible(text in bin_widget.text().casefold())
-
-    search_line.textChanged.connect(filter_cmd)
-    layout8.addWidget(search_line)
+    layout8.addWidget(QLabel('🎭 Select Skins: '))
+    select_all_checkbox = QCheckBox('Select All')
+    layout8.addWidget(select_all_checkbox)
     layout5.addLayout(layout8)
-    # bin layout
-    bin_widget = QWidget()
-    bin_scrollarea = QScrollArea()
-    bin_scrollarea.setWidget(bin_widget)
-    bin_scrollarea.setWidgetResizable(True)
-    bin_layout = QVBoxLayout()
-    bin_layout.widgets = []
-    bin_layout.addStretch()
-    bin_widget.setLayout(bin_layout)
-    layout5.addWidget(bin_scrollarea, stretch=1)
+
+    skin_list_view = QListView()
+    skin_list_view.setUniformItemSizes(True)
+    skin_list_view.setSelectionMode(
+        QAbstractItemView.SelectionMode.ExtendedSelection
+    )
+    skin_model = _BumpathSkinModel(skin_list_view)
+    skin_list_view.setModel(skin_model)
+    skin_list_view.setItemDelegate(_BumpathCheckDelegate(skin_list_view))
+    skin_list_view.setEditTriggers(
+        QAbstractItemView.EditTrigger.NoEditTriggers
+    )
+    layout5.addWidget(skin_list_view, stretch=1)
 
     # right layout
     layout6 = QVBoxLayout()
     layout2.addLayout(layout6, stretch=7)
-    # toggle
     layout9 = QHBoxLayout()
     layout9.addWidget(QLabel('🌳 Scanned Tree:'))
     layout9.addStretch()
@@ -838,14 +1321,28 @@ def build_bumpath(widget: QWidget):
     missing_checkbox.setText('🔴 Show Missing Files Only')
     layout9.addWidget(missing_checkbox)
     layout6.addLayout(layout9)
-    # scan tree
+
     treeview = QTreeView()
     treeview.setHeaderHidden(True)
-    treeview.setSelectionMode(treeview.SelectionMode.ExtendedSelection)
-    model = QStandardItemModel()
-    treeview.setModel(model)
+    treeview.setSelectionMode(
+        QAbstractItemView.SelectionMode.ExtendedSelection
+    )
+
+    # This state object is GUI-side only. The engine and its large caches live
+    # in the dedicated worker process.
+    bum = SimpleNamespace(
+        source_dirs=[],
+        scanned_tree={},
+        entry_prefix={},
+        entry_name={},
+        default_prefix=setting.get('bumpath.prefix', 'bum'),
+    )
+    qtwidgets.bum = bum
+
+    tree_model = _BumpathTreeModel(bum, treeview)
+    treeview.setModel(tree_model)
     layout6.addWidget(treeview, stretch=1)
-    # bind expand all, collapse all
+
     shortcut = QShortcut(QKeySequence('/'), treeview)
     shortcut.activated.connect(treeview.collapseAll)
     shortcut2 = QShortcut(QKeySequence('*'), treeview)
@@ -858,9 +1355,12 @@ def build_bumpath(widget: QWidget):
     reset_button.setText('❌ Reset')
     reset_button.setMinimumWidth(130)
     layout7.addWidget(reset_button)
+
     ignore_checkbox = QCheckBox()
     ignore_checkbox.setText('🚫 Ignore Missing Files')
-    ignore_checkbox.setChecked(setting.get('bumpath.ignore_missing', False))
+    ignore_checkbox.setChecked(
+        setting.get('bumpath.ignore_missing', True)
+    )
 
     def ignore_cmd():
         setting.set('bumpath.ignore_missing', ignore_checkbox.isChecked())
@@ -868,9 +1368,12 @@ def build_bumpath(widget: QWidget):
 
     ignore_checkbox.clicked.connect(ignore_cmd)
     layout7.addWidget(ignore_checkbox)
+
     combine_checkbox = QCheckBox()
     combine_checkbox.setText('🧬 Combine Linked BINs to Source BINs')
-    combine_checkbox.setChecked(setting.get('bumpath.combine_linked', False))
+    combine_checkbox.setChecked(
+        setting.get('bumpath.combine_linked', False)
+    )
 
     def combine_cmd():
         setting.set('bumpath.combine_linked', combine_checkbox.isChecked())
@@ -879,13 +1382,12 @@ def build_bumpath(widget: QWidget):
     combine_checkbox.clicked.connect(combine_cmd)
     layout7.addWidget(combine_checkbox)
     layout7.addStretch()
-    # Keep the prefix editor and its button grouped tightly so the full
-    # "Apply Prefix" label remains visible in narrower windows.
+
     prefix_layout = QHBoxLayout()
     prefix_layout.setContentsMargins(0, 0, 0, 0)
     prefix_layout.setSpacing(2)
     edit_line = QLineEdit()
-    edit_line.setText('bum')
+    edit_line.setText(bum.default_prefix)
     edit_line.setMinimumWidth(80)
     edit_line.setMaximumWidth(130)
     prefix_layout.addWidget(edit_line, stretch=1)
@@ -894,38 +1396,14 @@ def build_bumpath(widget: QWidget):
     edit_button.setMinimumWidth(155)
     prefix_layout.addWidget(edit_button)
     layout7.addLayout(prefix_layout)
+
     bum_button = QToolButton()
     bum_button.setText('🍑 Bum')
     bum_button.setMinimumWidth(130)
     layout7.addWidget(bum_button)
     layout.addLayout(layout7, stretch=1)
 
-    # Quartz Bumpath options, using the existing LtMAO checkbox styling.
     options_layout = QHBoxLayout()
-    split_vfx_checkbox = QCheckBox()
-    split_vfx_checkbox.setText('✨ Split VFX from Skin BINs')
-    split_vfx_checkbox.setChecked(setting.get('bumpath.split_vfx', True))
-
-    def split_vfx_cmd():
-        setting.set('bumpath.split_vfx', split_vfx_checkbox.isChecked())
-        setting.save()
-
-    split_vfx_checkbox.clicked.connect(split_vfx_cmd)
-    options_layout.addWidget(split_vfx_checkbox)
-    consolidate_checkbox = QCheckBox()
-    consolidate_checkbox.setText('📦 Consolidate VFX Assets')
-    consolidate_checkbox.setChecked(
-        setting.get('bumpath.consolidate_assets', True)
-    )
-
-    def consolidate_cmd():
-        setting.set(
-            'bumpath.consolidate_assets', consolidate_checkbox.isChecked()
-        )
-        setting.save()
-
-    consolidate_checkbox.clicked.connect(consolidate_cmd)
-    options_layout.addWidget(consolidate_checkbox)
     skip_audio_checkbox = QCheckBox()
     skip_audio_checkbox.setText('🔇 Skip Audio Files')
     skip_audio_checkbox.setChecked(
@@ -943,63 +1421,244 @@ def build_bumpath(widget: QWidget):
     options_layout.addStretch()
     layout.addLayout(options_layout)
 
-    # init
-    qtwidgets.bum = bum = bumpath.Bum()
-    scan_bridge = _BumpathScanBridge(widget)
+    worker = _BumpathWorkerClient(widget)
+    widget.destroyed.connect(lambda *_: worker.shutdown())
+
     scan_state = {
         'generation': 0,
         'running': False,
         'pending': False,
+        'importing': False,
+        'exporting': False,
     }
     scan_timer = QTimer(widget)
     scan_timer.setSingleShot(True)
-    scan_timer.setInterval(120)
+    scan_timer.setInterval(180)
     dir_control_buttons = []
 
-    def set_scan_controls(busy):
-        dir_button.setEnabled(not busy)
-        reset_button.setEnabled(not busy)
-        edit_button.setEnabled(not busy)
+    def set_scan_controls(busy=False):
+        locked = (
+            busy
+            or scan_state['importing']
+            or scan_state['exporting']
+        )
+        dir_button.setEnabled(not locked)
+        reset_button.setEnabled(not locked)
+        edit_button.setEnabled(not locked)
         bum_button.setEnabled(
-            not busy
+            not locked
             and not scan_state['pending']
             and not scan_timer.isActive()
+            and not scan_state['running']
+        )
+        # Keep BIN selection interactive during a scan. The running worker
+        # receives only the newest debounced selection once it is idle.
+        skin_list_view.setEnabled(
+            not scan_state['importing']
+            and not scan_state['exporting']
         )
         for control in dir_control_buttons:
-            control.setEnabled(not busy)
+            control.setEnabled(not locked)
+
+    def expand_groups_in_batches(start=0):
+        total = tree_model.rowCount()
+        stop = min(total, start + 24)
+        for row in range(start, stop):
+            treeview.setExpanded(tree_model.index(row, 0), True)
+        if stop < total:
+            QTimer.singleShot(
+                0, lambda next_start=stop: expand_groups_in_batches(next_start)
+            )
 
     def render_scan_tree(scanned_tree):
-        treeview.setUpdatesEnabled(False)
-        model.blockSignals(True)
-        try:
-            model.clear()
-            for entry_hash, references in scanned_tree.items():
-                if not references:
-                    continue
-                entry_name = bum.entry_name.get(entry_hash, entry_hash)
-                entry_prefix = bum.entry_prefix.get(entry_hash, 'bum')
-                entry_item = QStandardItem(
-                    f'🎟️ {entry_hash} 🎫 {entry_name}: 🔗 {entry_prefix}'
-                )
-                entry_item.setEditable(False)
-                for unify_file, (existed, path) in references.items():
-                    path_item = QStandardItem(
-                        f'{"🟢" if existed else "🔴"} {path}'
-                    )
-                    path_item.setEditable(False)
-                    entry_item.appendRow(path_item)
-                model.appendRow(entry_item)
-                treeview.setExpanded(model.indexFromItem(entry_item), True)
-        finally:
-            model.blockSignals(False)
-            treeview.setUpdatesEnabled(True)
-        missing_checkbox_cmd()
+        bum.scanned_tree = scanned_tree or {}
+        tree_model.set_tree(bum.scanned_tree)
+        # Expanding a huge result in one event-loop turn caused a visible pause.
+        # Spread the same default-expanded state across multiple UI ticks.
+        QTimer.singleShot(0, lambda: expand_groups_in_batches(0))
 
-    def scan_completed(generation, scanned_tree, error):
+    def update_dir_layout():
+        for dir_layout_widget in dir_layout.widgets:
+            dir_layout_widget.setParent(None)
+            dir_layout_widget.deleteLater()
+        dir_layout.widgets = []
+        dir_control_buttons.clear()
+        for source_dir in bum.source_dirs:
+            build_source_dir_widget(source_dir)
+
+    def apply_source_snapshot(data):
+        bum.source_dirs = list(data.get('source_dirs') or ())
+        # Each row is one SkinN and carries every matching root BIN key.
+        skin_model.set_entries(data.get('source_skins') or [])
+        update_select_all_state()
+        update_dir_layout()
+
+    def request_scan():
+        if scan_state['importing'] or scan_state['exporting']:
+            return
+        scan_state['generation'] += 1
+        scan_state['pending'] = True
+        bum_button.setEnabled(False)
+        scan_timer.start()
+
+    def source_operation_completed(response, scan_after=True):
+        scan_state['importing'] = False
+        if not response.get('ok'):
+            print(
+                'bumpath: Error: Source folder indexing: '
+                + response.get('error', 'Unknown worker error.')
+            )
+            if response.get('traceback'):
+                print(response['traceback'])
+        else:
+            apply_source_snapshot(response.get('data') or {})
+            if not scan_after:
+                # Reset unloads the worker's source index; don't leave the
+                # temporary "Indexing source folders..." row in the tree.
+                bum.scanned_tree = {}
+                bum.entry_prefix = {}
+                bum.entry_name = {}
+                tree_model.set_tree({})
+        set_scan_controls(False)
+        if scan_after and response.get('ok'):
+            request_scan()
+
+    def start_source_operation(command, payload, scan_after=True):
+        if (
+            scan_state['running']
+            or scan_state['importing']
+            or scan_state['exporting']
+        ):
+            return
+        scan_state['importing'] = True
+        tree_model.set_status('⏳ Indexing source folders...')
+        set_scan_controls(True)
+        worker.request(
+            command,
+            payload,
+            lambda response: source_operation_completed(
+                response, scan_after=scan_after
+            ),
+        )
+
+    # Source folder selection and drag/drop both index in the worker process.
+    def select_source_dir():
+        if (
+            scan_state['running']
+            or scan_state['importing']
+            or scan_state['exporting']
+        ):
+            return
+        dialog = QFileDialog()
+        dirpath = dialog.getExistingDirectory(
+            widget,
+            'Select Source Folder',
+            setting.get('qtGUI.default_folder', ''),
+        )
+        if dirpath:
+            start_source_operation('add_sources', {'paths': [dirpath]})
+
+    dir_button.clicked.connect(lambda event: select_source_dir())
+
+    def build_source_dir_widget(source_dir):
+        source_dir_widget = QWidget()
+        source_dir_layout = QHBoxLayout()
+
+        up_button = QToolButton()
+        up_button.setText('🔼')
+
+        def move_source_dir(delta):
+            if (
+                scan_state['running']
+                or scan_state['importing']
+                or scan_state['exporting']
+            ):
+                return
+            paths = list(bum.source_dirs)
+            source_dir_id = paths.index(source_dir)
+            target_id = source_dir_id + delta
+            if 0 <= target_id < len(paths):
+                paths[source_dir_id], paths[target_id] = (
+                    paths[target_id], paths[source_dir_id]
+                )
+                start_source_operation(
+                    'reorder_sources', {'paths': paths}
+                )
+
+        up_button.clicked.connect(lambda: move_source_dir(-1))
+        source_dir_layout.addWidget(up_button)
+
+        down_button = QToolButton()
+        down_button.setText('🔽')
+        down_button.clicked.connect(lambda: move_source_dir(1))
+        source_dir_layout.addWidget(down_button)
+
+        source_dir_layout.addWidget(QLabel(source_dir))
+        source_dir_widget.setLayout(source_dir_layout)
+        dir_layout.insertWidget(dir_layout.count() - 1, source_dir_widget)
+        dir_layout.widgets.append(source_dir_widget)
+        dir_control_buttons.extend((up_button, down_button))
+
+    def update_select_all_state():
+        total = skin_model.rowCount()
+        checked = skin_model.checked_count()
+        state = (
+            Qt.CheckState.Checked
+            if total > 0 and checked == total
+            else Qt.CheckState.Unchecked
+        )
+        select_all_checkbox.setEnabled(total > 0)
+        if select_all_checkbox.checkState() != state:
+            select_all_checkbox.setCheckState(state)
+
+    def select_all_cmd(checked):
+        skin_model.set_all_checked(checked)
+
+    select_all_checkbox.clicked.connect(select_all_cmd)
+
+    def skin_selection_changed(_skin, _checked):
+        if scan_state['importing'] or scan_state['exporting']:
+            return
+        update_select_all_state()
+        request_scan()
+
+    skin_model.checkedChanged.connect(skin_selection_changed)
+
+    def update_scan_layout():
+        if scan_state['importing'] or scan_state['exporting']:
+            scan_state['pending'] = True
+            return
+        if scan_state['running']:
+            scan_state['pending'] = True
+            return
+
+        scan_state['pending'] = False
+        selected = skin_model.checked_keys()
+        if not selected:
+            bum.scanned_tree = {'All_BINs': {}}
+            tree_model.set_tree({})
+            set_scan_controls(False)
+            return
+
+        generation = scan_state['generation']
+        scan_state['running'] = True
+        set_scan_controls(True)
+        tree_model.set_status('⏳ Scanning selected BINs...')
+
+        worker.request(
+            'scan',
+            {
+                'selected_bins': selected,
+                'default_prefix': bum.default_prefix,
+                'entry_prefix': dict(bum.entry_prefix),
+            },
+            lambda response, current_generation=generation:
+                scan_completed(current_generation, response),
+        )
+
+    def scan_completed(generation, response):
         scan_state['running'] = False
         if generation != scan_state['generation']:
-            # Checkbox state changed during this pass. Discard stale results
-            # and run once for the latest selection, not once per click.
             scan_state['pending'] = True
             set_scan_controls(True)
             scan_timer.start(0)
@@ -1007,285 +1666,177 @@ def build_bumpath(widget: QWidget):
 
         scan_state['pending'] = False
         set_scan_controls(False)
-        if error:
-            model.clear()
-            item = QStandardItem(f'⚠️ Scan failed: {error}')
-            item.setEditable(False)
-            model.appendRow(item)
-            print(f'bumpath: Error: Scan: {error}')
-        elif scanned_tree:
-            render_scan_tree(scanned_tree)
-        else:
-            model.clear()
-
-    scan_bridge.callback = scan_completed
-
-    # Source folder selection
-    def select_source_dir():
-        if scan_state['running']:
-            return
-        dialog = QFileDialog()
-        dirpath = dialog.getExistingDirectory(
-            widget,
-            'Select Source Folder',
-            setting.get('qtGUI.default_folder', '')
-        )
-        if dirpath != '':
-            bum.add_source_dirs([dirpath])
-            update_dir_layout()
-            update_bin_layout()
-            request_scan()
-
-    dir_button.clicked.connect(lambda event: select_source_dir())
-
-    def build_source_dir_widget(source_dir):
-        source_dir_widget = QWidget()
-        source_dir_layout = QHBoxLayout()
-        up_button = QToolButton()
-        up_button.setText('🔼')
-
-        def up_cmd():
-            if scan_state['running']:
-                return
-            cloned_source_dirs = list(bum.source_dirs)
-            source_dir_id = cloned_source_dirs.index(source_dir)
-            if source_dir_id > 0:
-                cloned_source_dirs[source_dir_id], cloned_source_dirs[source_dir_id-1] = (
-                    cloned_source_dirs[source_dir_id-1],
-                    cloned_source_dirs[source_dir_id],
-                )
-            reset_cmd()
-            bum.add_source_dirs(cloned_source_dirs)
-            update_dir_layout()
-            update_bin_layout()
-            request_scan()
-
-        up_button.clicked.connect(up_cmd)
-        source_dir_layout.addWidget(up_button)
-        down_button = QToolButton()
-        down_button.setText('🔽')
-
-        def down_cmd():
-            if scan_state['running']:
-                return
-            cloned_source_dirs = list(bum.source_dirs)
-            source_dir_id = cloned_source_dirs.index(source_dir)
-            if source_dir_id < len(cloned_source_dirs)-1:
-                cloned_source_dirs[source_dir_id], cloned_source_dirs[source_dir_id+1] = (
-                    cloned_source_dirs[source_dir_id+1],
-                    cloned_source_dirs[source_dir_id],
-                )
-            reset_cmd()
-            bum.add_source_dirs(cloned_source_dirs)
-            update_dir_layout()
-            update_bin_layout()
-            request_scan()
-
-        down_button.clicked.connect(down_cmd)
-        source_dir_layout.addWidget(down_button)
-        source_dir_layout.addWidget(QLabel(source_dir))
-        source_dir_widget.setLayout(source_dir_layout)
-        dir_layout.insertWidget(dir_layout.count()-1, source_dir_widget)
-        dir_layout.widgets.append(source_dir_widget)
-        dir_control_buttons.extend((up_button, down_button))
-
-    # update dir layout
-    def update_dir_layout():
-        for dir_layout_widget in dir_layout.widgets:
-            dir_layout_widget.setParent(None)
-        dir_layout.widgets = []
-        dir_control_buttons.clear()
-        for source_dir in bum.source_dirs:
-            build_source_dir_widget(source_dir)
-
-    def build_source_bin_widget(unify_path):
-        def checkbox_cmd(unify_path, source_bin_widget):
-            bum.source_bins[unify_path] = source_bin_widget.isChecked()
-            request_scan()
-
-        source_bin_widget = QCheckBox()
-        source_bin_widget.setText(bum.source_files[unify_path][1])
-        source_bin_widget.setChecked(bum.source_bins[unify_path])
-        source_bin_widget.clicked.connect(
-            lambda event: checkbox_cmd(unify_path, source_bin_widget)
-        )
-        bin_layout.insertWidget(bin_layout.count()-1, source_bin_widget)
-        bin_layout.widgets.append(source_bin_widget)
-
-    # update bin layout
-    def update_bin_layout():
-        for bin_layout_widget in bin_layout.widgets:
-            bin_layout_widget.setParent(None)
-        bin_layout.widgets = []
-        for unify_path in bum.source_bins:
-            build_source_bin_widget(unify_path)
-        filter_cmd(search_line.text())
-
-    def request_scan():
-        scan_state['generation'] += 1
-        scan_state['pending'] = True
-        bum_button.setEnabled(False)
-        scan_timer.start()
-
-    # update scan layout runs on a background worker; checkbox changes are
-    # debounced and collapsed into one fresh scan.
-    def update_scan_layout():
-        if scan_state['running']:
-            scan_state['pending'] = True
-            return
-
-        scan_state['pending'] = False
-        selected = tuple(
-            key for key, checked in bum.source_bins.items() if checked
-        )
-        if not selected:
-            bum.scanned_tree = {'All_BINs': {}}
-            model.clear()
-            set_scan_controls(False)
-            return
-
-        generation = scan_state['generation']
-        scan_state['running'] = True
-        set_scan_controls(True)
-        model.clear()
-        status = QStandardItem('⏳ Scanning selected BINs...')
-        status.setEditable(False)
-        model.appendRow(status)
-
-        result = {}
-
-        def scan_worker():
-            try:
-                result['tree'] = bum.scan(selected_bins=selected)
-            except Exception as error:
-                result['error'] = str(error)
-
-        def scan_finished():
-            scan_bridge.completed.emit(
-                generation, result.get('tree'), result.get('error')
+        if not response.get('ok'):
+            tree_model.set_status(
+                '⚠️ Scan failed: ' + response.get('error', 'Unknown worker error.')
             )
+            print(
+                'bumpath: Error: Scan: '
+                + response.get('error', 'Unknown worker error.')
+            )
+            if response.get('traceback'):
+                print(response['traceback'])
+            return
 
-        if not helper.SafeThread.start(
-            'bumpath_scan', scan_worker, on_finished=scan_finished
-        ):
-            scan_state['running'] = False
-            scan_state['pending'] = True
-            set_scan_controls(True)
-            scan_timer.start(250)
+        data = response.get('data') or {}
+        bum.entry_name = data.get('entry_name') or {}
+        bum.entry_prefix = data.get('entry_prefix') or {}
+        render_scan_tree(data.get('tree') or {})
 
     scan_timer.timeout.connect(update_scan_layout)
 
-    # missing checkbox
     def missing_checkbox_cmd():
-        if missing_checkbox.isChecked():
-            for i in range(model.rowCount()):
-                entry = model.item(i)
-                for j in range(entry.rowCount()):
-                    path = entry.child(j)
-                    if '🔴' not in path.text():
-                        treeview.setRowHidden(
-                            j, model.indexFromItem(entry), True
-                        )
-        else:
-            for i in range(model.rowCount()):
-                entry = model.item(i)
-                for j in range(entry.rowCount()):
-                    treeview.setRowHidden(
-                        j, model.indexFromItem(entry), False
-                    )
+        tree_model.set_missing_only(missing_checkbox.isChecked())
+        QTimer.singleShot(0, lambda: expand_groups_in_batches(0))
 
     missing_checkbox.clicked.connect(missing_checkbox_cmd)
 
-    # reset
     def reset_cmd():
-        if scan_state['running']:
+        if (
+            scan_state['running']
+            or scan_state['importing']
+            or scan_state['exporting']
+        ):
             return
         scan_timer.stop()
         scan_state['generation'] += 1
         scan_state['pending'] = False
-        qtwidgets.bum.reset()
-        for dir_layout_widget in dir_layout.widgets:
-            dir_layout_widget.setParent(None)
-        dir_layout.widgets = []
-        dir_control_buttons.clear()
-        for bin_layout_widget in bin_layout.widgets:
-            bin_layout_widget.setParent(None)
-        bin_layout.widgets = []
-        model.clear()
-        set_scan_controls(False)
+        bum.source_dirs = []
+        bum.scanned_tree = {}
+        bum.entry_prefix = {}
+        bum.entry_name = {}
+        skin_model.set_entries([])
+        update_select_all_state()
+        update_dir_layout()
+        tree_model.set_tree({})
+        start_source_operation('reset', {}, scan_after=False)
 
     reset_button.clicked.connect(reset_cmd)
 
-    # edit
     def edit_cmd():
-        if scan_state['running']:
+        if (
+            scan_state['running']
+            or scan_state['importing']
+            or scan_state['exporting']
+        ):
             return
-        prefix = edit_line.text()
-        if prefix == '':
+        prefix = edit_line.text().strip()
+        if (
+            not prefix
+            or prefix in ('.', '..')
+            or '/' in prefix
+            or '\\' in prefix
+        ):
             raise Exception(
-                'bumpath: Error: Set prefix: Prefix can not be empty.'
+                'bumpath: Error: Set prefix: Prefix must be a single folder name.'
             )
-        select_model = treeview.selectionModel()
-        if select_model is not None:
-            select_index = select_model.selectedIndexes()
-            if len(select_index) > 0:
-                for index in select_index:
-                    text = index.data()
-                    if text.startswith('🎟️'):
-                        entry_hash = text.split(' 🎫 ')[0].replace('🎟️ ', '')
-                        if bum.entry_prefix.get(entry_hash) == 'Uneditable':
-                            continue
-                        entry_name = bum.entry_name.get(entry_hash, entry_hash)
-                        bum.entry_prefix[entry_hash] = prefix
-                        entry_item = model.itemFromIndex(index)
-                        entry_item.setText(
-                            f'🎟️ {entry_hash} 🎫 {entry_name}: 🔗 {prefix}'
-                        )
+
+        bum.default_prefix = prefix
+        setting.set('bumpath.prefix', prefix)
+        setting.save()
+
+        selection_model = treeview.selectionModel()
+        selected_indices = (
+            selection_model.selectedIndexes()
+            if selection_model is not None else []
+        )
+        selected_entries = {}
+        for index in selected_indices:
+            entry_hash = tree_model.entry_hash_for_index(index)
+            if entry_hash and entry_hash != 'All_BINs':
+                selected_entries[entry_hash] = True
+
+        # With no selection, Apply Prefix affects every editable group.
+        if not selected_entries and not selected_indices:
+            for row in range(tree_model.rowCount()):
+                entry_hash = tree_model.entry_hash_at(row)
+                if entry_hash and entry_hash != 'All_BINs':
+                    selected_entries[entry_hash] = True
+
+        for entry_hash in selected_entries:
+            bum.entry_prefix[entry_hash] = prefix
+        tree_model.refresh_entries(selected_entries)
 
     edit_button.clicked.connect(edit_cmd)
 
-    # bum
+    def export_completed(response):
+        scan_state['exporting'] = False
+        set_scan_controls(False)
+        if not response.get('ok'):
+            print(
+                'bumpath: Error: Export: '
+                + response.get('error', 'Unknown worker error.')
+            )
+            if response.get('traceback'):
+                print(response['traceback'])
+        else:
+            result = response.get('data') or {}
+            print(
+                'bumpath: Finish: Export complete: '
+                f"{result.get('bins_processed', 0)} BINs, "
+                f"{result.get('assets_copied', 0)} assets, "
+                f"{result.get('combined', 0)} linked BINs combined, "
+                f"{result.get('vfx_split', 0)} VFX splits."
+            )
+
     def bum_cmd():
         if (
             scan_state['running']
             or scan_state['pending']
             or scan_timer.isActive()
+            or scan_state['importing']
+            or scan_state['exporting']
         ):
             return
+
+        selected = skin_model.checked_keys()
+        if not selected:
+            print(
+                'bumpath: Error: No skin selected. '
+                'Select at least one skin.'
+            )
+            return
+
         dialog = QFileDialog()
         dirpath = dialog.getExistingDirectory(
             widget,
             'Select Output Folder',
-            setting.get('qtGUI.default_folder', '')
+            setting.get('qtGUI.default_folder', ''),
         )
-        if dirpath != '':
-            def bum_thrd():
-                bum.bum(
-                    dirpath,
-                    setting.get('bumpath.ignore_missing', False),
-                    setting.get('bumpath.combine_linked', False),
-                    setting.get('bumpath.split_vfx', True),
-                    setting.get('bumpath.consolidate_assets', True),
-                    setting.get('bumpath.skip_audio_files', False),
-                )
-            helper.SafeThread.start('bumpath', bum_thrd)
+        if not dirpath:
+            return
+
+        scan_state['exporting'] = True
+        set_scan_controls(True)
+        worker.request(
+            'export',
+            {
+                'output_dir': dirpath,
+                'selected_bins': selected,
+                'default_prefix': bum.default_prefix,
+                'entry_prefix': dict(bum.entry_prefix),
+                'ignore_missing': setting.get('bumpath.ignore_missing', True),
+                'combine_linked': setting.get('bumpath.combine_linked', False),
+                'skip_audio_files': skip_audio_checkbox.isChecked(),
+            },
+            export_completed,
+        )
 
     bum_button.clicked.connect(bum_cmd)
 
     widget.setLayout(layout)
 
-    # drag and drop
     def dnd_cmd(paths):
-        if scan_state['running']:
-            print('bumpath: Wait for the current source BIN scan to finish.')
+        if (
+            scan_state['running']
+            or scan_state['importing']
+            or scan_state['exporting']
+        ):
+            print('bumpath: Wait for the current Bumpath operation to finish.')
             return
         dir_paths = [path for path in paths if os.path.isdir(path)]
-        if not dir_paths:
-            return
-        bum.add_source_dirs(dir_paths)
-        update_dir_layout()
-        update_bin_layout()
-        request_scan()
+        if dir_paths:
+            start_source_operation('add_sources', {'paths': dir_paths})
 
     helper.link_dnd_cmd(widget, dnd_cmd)
 
@@ -1851,6 +2402,480 @@ Note: lemon3d is bundled with LtMAO-nxt. Keep the full application folder intact
                 anm_line.setText(path)
     helper.link_dnd_cmd(tab1, dnd_tab1_cmd)
 
+def build_troygrade(widget: QWidget):
+    """Native Troygrade preview, BIN generation, and extraction page."""
+    from pathlib import Path
+    import os
+    from .. import troygrade
+
+    layout = QVBoxLayout()
+    layout.setContentsMargins(8, 8, 8, 8)
+    layout.setSpacing(6)
+
+    records = {}
+    file_items = {}
+    pending = []
+    preview_state = {"running": False}
+    extract_state = {"running": False}
+
+    # Source selection.
+    top = QHBoxLayout()
+    file_button = QToolButton()
+    file_button.setText("📄 Select .TROYBIN")
+    top.addWidget(file_button)
+    folder_button = QToolButton()
+    folder_button.setText("📁 Select Folder")
+    top.addWidget(folder_button)
+    clear_button = QToolButton()
+    clear_button.setText("✕ Clear List")
+    top.addWidget(clear_button)
+    top.addStretch()
+    layout.addLayout(top)
+
+    # Extraction destination.
+    dest_row = QHBoxLayout()
+    dest_row.addWidget(QLabel("Output folder:"))
+    dest_edit = QLineEdit()
+    dest_edit.setReadOnly(True)
+    dest_edit.setPlaceholderText("Used by Extract / Extract All")
+    dest_edit.setText(setting.get("troygrade.output_folder", ""))
+    dest_row.addWidget(dest_edit, 1)
+    dest_button = QToolButton()
+    dest_button.setText("Browse…")
+    dest_row.addWidget(dest_button)
+    layout.addLayout(dest_row)
+
+    # Troybin list on the left, automatically generated previews on the right.
+    splitter = QSplitter(Qt.Orientation.Horizontal)
+    splitter.setChildrenCollapsible(False)
+    file_list = QListWidget()
+    file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+    file_list.setAlternatingRowColors(True)
+    file_list.setMinimumWidth(220)
+    splitter.addWidget(file_list)
+
+    preview_tabs = QTabWidget()
+    troy_edit = QPlainTextEdit()
+    troy_edit.setReadOnly(True)
+    troy_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+    troy_edit.setPlaceholderText("Select a .TROYBIN to inspect its decoded .TROY data.")
+    bin_edit = QPlainTextEdit()
+    bin_edit.setReadOnly(True)
+    bin_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+    bin_edit.setPlaceholderText(
+        "The BIN preview is generated automatically when Troybins are added."
+    )
+    preview_tabs.addTab(troy_edit, ".TROY Preview")
+    preview_tabs.addTab(bin_edit, ".BIN Preview")
+    splitter.addWidget(preview_tabs)
+    splitter.setStretchFactor(0, 1)
+    splitter.setStretchFactor(1, 3)
+    layout.addWidget(splitter, 1)
+
+    # Extraction is the only action: conversion already happened while loading.
+    actions = QHBoxLayout()
+    actions.addStretch()
+    extract_button = QToolButton()
+    extract_button.setText("Extract")
+    extract_button.setEnabled(False)
+    actions.addWidget(extract_button)
+    extract_all_button = QToolButton()
+    extract_all_button.setText("Extract All")
+    extract_all_button.setEnabled(False)
+    actions.addWidget(extract_all_button)
+    layout.addLayout(actions)
+
+    status = QLabel("Select .TROYBIN files or a folder, or drag files into this page.")
+    status.setWordWrap(True)
+    layout.addWidget(status)
+
+    bridge = _TroygradeBridge(widget)
+
+    def current_path():
+        item = file_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def refresh_preview():
+        path = current_path()
+        data = records.get(path) if path else None
+        troy_edit.setPlainText(
+            (data or {}).get("troy") or (data or {}).get("error") or ""
+        )
+        bin_edit.setPlainText(
+            (data or {}).get("bin") or (data or {}).get("bin_error") or ""
+        )
+
+    def update_extract_buttons():
+        busy = (
+            preview_state["running"]
+            or bool(pending)
+            or extract_state["running"]
+        )
+        ready = any(record.get("bin") is not None for record in records.values())
+        enabled = ready and not busy
+        extract_button.setEnabled(enabled)
+        extract_all_button.setEnabled(enabled)
+
+    def set_item_label(path, suffix=""):
+        item = file_items.get(path)
+        if item is None:
+            return
+        row = file_list.itemWidget(item)
+        label = row.findChild(QLabel, "troygrade_filename") if row else None
+        if label:
+            label.setText(os.path.basename(path) + suffix)
+
+    def remove_item(path):
+        item = file_items.pop(path, None)
+        removed_row = file_list.row(item) if item is not None else None
+        if item is not None:
+            row = file_list.itemWidget(item)
+            if row is not None:
+                file_list.removeItemWidget(item)
+                row.deleteLater()
+            removed_item = file_list.takeItem(removed_row)
+            del removed_item
+        records.pop(path, None)
+        pending[:] = [p for p in pending if p != path]
+        if file_list.count() and file_list.currentRow() < 0:
+            target_row = removed_row if removed_row is not None else 0
+            target_row = min(max(target_row, 0), file_list.count() - 1)
+            file_list.setCurrentRow(
+                target_row, QItemSelectionModel.SelectionFlag.NoUpdate
+            )
+        refresh_preview()
+        update_extract_buttons()
+        if not records:
+            status.setText("The Troybin list is empty.")
+        else:
+            status.setText(f"{len(records)} Troybin(s) in the list.")
+
+    def add_item(path):
+        item = QListWidgetItem()
+        item.setData(Qt.ItemDataRole.UserRole, path)
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(5, 2, 3, 2)
+        row_layout.setSpacing(4)
+        label = QLabel(os.path.basename(path))
+        label.setObjectName("troygrade_filename")
+        label.setToolTip(path)
+        row_layout.addWidget(label, 1)
+        remove = QToolButton()
+        remove.setText("×")
+        remove.setAutoRaise(True)
+        remove.setFixedSize(23, 23)
+        remove.setToolTip("Remove this Troybin")
+        remove.clicked.connect(lambda checked=False, p=path: remove_item(p))
+        row_layout.addWidget(remove)
+        item.setSizeHint(row.sizeHint())
+        file_list.addItem(item)
+        file_list.setItemWidget(item, row)
+        file_items[path] = item
+
+    def start_preview_batch():
+        if preview_state["running"] or not pending:
+            return
+        batch = list(pending)
+        pending.clear()
+        preview_state["running"] = True
+        update_extract_buttons()
+
+        def worker():
+            for path in batch:
+                preview = None
+                try:
+                    raw = Path(path).read_bytes()
+                    preview = troygrade.decode_troybin(raw)
+                    bin_preview = troygrade.convert_troy_text(
+                        preview, os.path.basename(path)
+                    )
+                    bridge.preview_ready.emit(path, preview, bin_preview)
+                except Exception as error:
+                    bridge.preview_failed.emit(path, preview or "", str(error))
+
+        started = helper.SafeThread.start(
+            "troygrade-preview", worker,
+            on_finished=lambda: bridge.preview_done.emit()
+        )
+        if not started:
+            preview_state["running"] = False
+            pending[:0] = batch
+            update_extract_buttons()
+            QTimer.singleShot(250, start_preview_batch)
+
+    def add_paths(paths):
+        found = []
+        for raw_path in paths:
+            path = os.path.abspath(raw_path)
+            if os.path.isdir(path):
+                for root, dirs, names in os.walk(path):
+                    dirs.sort()
+                    found.extend(
+                        os.path.join(root, name)
+                        for name in sorted(names)
+                        if name.lower().endswith(".troybin")
+                    )
+            elif path.lower().endswith(".troybin") and os.path.isfile(path):
+                found.append(path)
+
+        added = []
+        for path in sorted(set(found), key=str.casefold):
+            path = os.path.abspath(path)
+            if path in records:
+                continue
+            records[path] = {
+                "troy": None,
+                "bin": None,
+                "error": None,
+                "bin_error": None,
+                "extract_error": None,
+                "output_path": None,
+            }
+            add_item(path)
+            pending.append(path)
+            added.append(path)
+
+        if added:
+            # Every newly added batch opens on the decoded source preview,
+            # even when the user had previously switched to the BIN tab.
+            preview_tabs.setCurrentIndex(0)
+            if file_list.currentItem() is None:
+                first_row = file_list.count() - len(added)
+                file_list.setCurrentRow(
+                    first_row, QItemSelectionModel.SelectionFlag.NoUpdate
+                )
+            file_list.clearSelection()
+            status.setText(
+                f"Generating TROY and BIN previews for {len(added)} file(s)…"
+            )
+            start_preview_batch()
+        elif not found:
+            status.setText("No .troybin files found.")
+
+    def choose_files():
+        paths, _ = QFileDialog.getOpenFileNames(
+            widget, "Select Troybin files",
+            setting.get("troygrade.input_folder", setting.get("qtGUI.default_folder", "")),
+            "Troybin Files (*.troybin)"
+        )
+        if paths:
+            setting.set("troygrade.input_folder", os.path.dirname(paths[0]))
+            setting.save()
+            add_paths(paths)
+
+    def choose_folder():
+        path = QFileDialog.getExistingDirectory(
+            widget, "Select Troybin folder",
+            setting.get("troygrade.input_folder", setting.get("qtGUI.default_folder", ""))
+        )
+        if path:
+            setting.set("troygrade.input_folder", path)
+            setting.save()
+            add_paths([path])
+
+    def choose_destination():
+        path = QFileDialog.getExistingDirectory(
+            widget, "Select BIN output folder",
+            dest_edit.text() or setting.get("troygrade.output_folder", setting.get("troygrade.input_folder", setting.get("qtGUI.default_folder", "")))
+        )
+        if path:
+            dest_edit.setText(path)
+            setting.set("troygrade.output_folder", path)
+            setting.save()
+
+    def clear_list():
+        records.clear()
+        file_items.clear()
+        pending.clear()
+        file_list.clear()
+        troy_edit.clear()
+        bin_edit.clear()
+        update_extract_buttons()
+        status.setText("Troybin list cleared.")
+
+    def on_preview_ready(path, preview, bin_preview):
+        record = records.get(path)
+        if record is None:
+            return
+        record["troy"] = preview
+        record["bin"] = bin_preview
+        record["error"] = None
+        record["bin_error"] = None
+        set_item_label(path, "  [BIN ready]")
+        if current_path() == path:
+            refresh_preview()
+
+    def on_preview_failed(path, preview, error):
+        record = records.get(path)
+        if record is None:
+            return
+        record["troy"] = preview or None
+        record["error"] = None if preview else error
+        record["bin"] = None
+        record["bin_error"] = error
+        set_item_label(path, "  [BIN error]" if preview else "  [read error]")
+        if current_path() == path:
+            refresh_preview()
+        print(f"troygrade: Error preparing BIN preview for {path}: {error}")
+
+    def on_preview_done():
+        preview_state["running"] = False
+        if pending:
+            start_preview_batch()
+            return
+        loaded = sum(1 for record in records.values() if record.get("bin") is not None)
+        failed = len(records) - loaded
+        status.setText(
+            f"BIN previews ready: {loaded} of {len(records)} Troybin(s); "
+            f"{failed} failed."
+        )
+        update_extract_buttons()
+
+    def start_extract(extract_all):
+        if extract_state["running"]:
+            return
+        if preview_state["running"] or pending:
+            status.setText("Troygrade is still preparing BIN previews.")
+            return
+
+        if extract_all:
+            paths = [
+                file_list.item(index).data(Qt.ItemDataRole.UserRole)
+                for index in range(file_list.count())
+            ]
+        else:
+            selected_items = file_list.selectedItems()
+            if selected_items:
+                paths = [
+                    item.data(Qt.ItemDataRole.UserRole)
+                    for item in selected_items
+                ]
+            else:
+                path = current_path()
+                paths = [path] if path else []
+
+        paths = [path for path in paths if path in records]
+        if not paths:
+            status.setText("Select at least one Troybin first.")
+            return
+
+        ready = [
+            (path, records[path].get("bin"))
+            for path in paths
+            if records[path].get("bin") is not None
+        ]
+        skipped = len(paths) - len(ready)
+        if not ready:
+            status.setText("None of the selected Troybins has a BIN preview ready.")
+            return
+
+        output_dir = dest_edit.text().strip()
+        if not output_dir:
+            output_dir = QFileDialog.getExistingDirectory(
+                widget, "Select BIN output folder",
+                setting.get("troygrade.output_folder", setting.get("troygrade.input_folder", setting.get("qtGUI.default_folder", "")))
+            )
+            if not output_dir:
+                return
+            dest_edit.setText(output_dir)
+            setting.set("troygrade.output_folder", output_dir)
+            setting.save()
+
+        source_dirs = [os.path.dirname(path) for path in paths]
+        try:
+            common_root = os.path.commonpath(source_dirs)
+        except ValueError:
+            common_root = None
+
+        jobs = []
+        for path, bin_preview in ready:
+            relative_dir = (
+                os.path.relpath(os.path.dirname(path), common_root)
+                if common_root is not None else "."
+            )
+            target_dir = (
+                os.path.join(output_dir, relative_dir)
+                if relative_dir != "." else output_dir
+            )
+            target = troygrade.output_path_for(path, target_dir, "bin")
+            jobs.append((path, bin_preview, target))
+
+        extract_state["running"] = True
+        update_extract_buttons()
+        action_name = "Extract All" if extract_all else "Extract"
+        status.setText(f"{action_name}: writing {len(jobs)} BIN file(s)…")
+
+        def worker():
+            succeeded = 0
+            failed = skipped
+            for path, bin_preview, target in jobs:
+                try:
+                    Path(target).parent.mkdir(parents=True, exist_ok=True)
+                    Path(target).write_text(
+                        bin_preview, encoding="utf-8", newline=""
+                    )
+                    bridge.extract_ready.emit(path, target)
+                    succeeded += 1
+                except Exception as error:
+                    bridge.extract_failed.emit(path, str(error))
+                    print(f"troygrade: Error extracting {path}: {error}")
+                    failed += 1
+            bridge.extract_done.emit(succeeded, failed)
+
+        started = helper.SafeThread.start("troygrade-extract", worker)
+        if not started:
+            extract_state["running"] = False
+            update_extract_buttons()
+            status.setText("Another Troygrade extraction is already running.")
+
+    def on_extract_ready(path, written_path):
+        record = records.get(path)
+        if record is None:
+            return
+        record["extract_error"] = None
+        record["output_path"] = written_path
+        set_item_label(path, "  [extracted]")
+        if written_path:
+            print(f"troygrade: Extracted {written_path}")
+
+    def on_extract_failed(path, error):
+        record = records.get(path)
+        if record is None:
+            return
+        record["extract_error"] = error
+        set_item_label(path, "  [extract error]")
+        status.setText(f"Extraction failed: {os.path.basename(path)} — {error}")
+
+    def on_extract_done(success, failed):
+        extract_state["running"] = False
+        update_extract_buttons()
+        status.setText(f"Extract: {success} written, {failed} failed.")
+
+    bridge.preview_ready.connect(on_preview_ready, Qt.ConnectionType.QueuedConnection)
+    bridge.preview_failed.connect(on_preview_failed, Qt.ConnectionType.QueuedConnection)
+    bridge.preview_done.connect(on_preview_done, Qt.ConnectionType.QueuedConnection)
+    bridge.extract_ready.connect(on_extract_ready, Qt.ConnectionType.QueuedConnection)
+    bridge.extract_failed.connect(on_extract_failed, Qt.ConnectionType.QueuedConnection)
+    bridge.extract_done.connect(on_extract_done, Qt.ConnectionType.QueuedConnection)
+
+    file_button.clicked.connect(choose_files)
+    folder_button.clicked.connect(choose_folder)
+    clear_button.clicked.connect(clear_list)
+    dest_button.clicked.connect(choose_destination)
+    extract_button.clicked.connect(lambda: start_extract(False))
+    extract_all_button.clicked.connect(lambda: start_extract(True))
+    file_list.currentItemChanged.connect(lambda current, previous: refresh_preview())
+
+    helper.link_dnd_cmd(
+        widget,
+        lambda paths: add_paths([
+            p for p in paths
+            if os.path.isdir(p) or p.lower().endswith(".troybin")
+        ])
+    )
+    widget.setLayout(layout)
+
 def build_sco2scb(widget: QWidget):
     from .. import sco2scb
 
@@ -2008,7 +3033,7 @@ def build_texsmart(widget: QWidget):
 
         layout2 = QHBoxLayout()
         file_button = QToolButton()
-        file_button.setText(f'{converter["icon"]} Select {converter['input_type']}')
+        file_button.setText(f"{converter['icon']} Select {converter['input_type']}")
         file_button.clicked.connect(lambda event, converter=converter: convert(True, converter['title'], converter['input_type'], converter['func']))
         layout2.addWidget(file_button)
         dir_button = QToolButton()
@@ -2571,7 +3596,7 @@ def build_wiwawe(widget: QWidget):
         layout.addWidget(label)
         layout2 = QHBoxLayout()
         file_button = QToolButton()
-        file_button.setText(f'{converter["icon"]} Select {converter['input_type']}')
+        file_button.setText(f"{converter['icon']} Select {converter['input_type']}")
         file_button.clicked.connect(lambda event, converter=converter: convert(True, converter['title'], converter['input_type'], converter['func']))
         layout2.addWidget(file_button)
         dir_button = QToolButton()

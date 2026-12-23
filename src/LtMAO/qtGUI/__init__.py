@@ -221,7 +221,10 @@ def native_hit_test_code(
             return 15  # HTBOTTOM
 
     if 0 <= y < titlebar_height and 0 <= x < width:
-        return 2  # HTCAPTION
+        # A maximized frameless window needs Qt to receive the titlebar press.
+        # QWindow.startSystemMove() can then issue SC_DRAGMOVE from the real
+        # mouse-press context, allowing Windows to restore before dragging.
+        return 1 if maximized else 2  # HTCLIENT / HTCAPTION
     return None
 
 
@@ -1357,41 +1360,86 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
         close_button,
     )
 
-    # On Windows, nativeEvent returns HTCAPTION/HT* from WM_NCHITTEST. This
-    # lets Windows itself perform drag-to-restore, Snap, resize, and titlebar
-    # double-click behavior. Keep the Qt fallback for other window managers.
-    if os.name != 'nt':
-        def mousePressEvent(event):
-            if event.button() == Qt.MouseButton.LeftButton:
-                widget.initial_pos = None
-                if not start_native_window_move(widget.window()):
-                    widget.initial_pos = event.position().toPoint()
-            event.accept()
-        widget.mousePressEvent = mousePressEvent
-
-        def mouseMoveEvent(event):
-            if (
-                widget.initial_pos is not None
-                and event.buttons() & Qt.MouseButton.LeftButton
-            ):
-                delta = event.position().toPoint() - widget.initial_pos
-                widget.window().move(
-                    widget.window().x() + delta.x(),
-                    widget.window().y() + delta.y(),
-                )
-            event.accept()
-        widget.mouseMoveEvent = mouseMoveEvent
-
-        def mouseReleaseEvent(event):
+    # Normal Windows titlebar space is reported as HTCAPTION, allowing the
+    # OS to handle native drag-to-edge Snap. A maximized titlebar is reported
+    # as HTCLIENT so Qt receives the press and can startSystemMove(); this is
+    # important because the Windows restore-and-drag gesture must begin from
+    # the actual mouse-press event, not from a delayed state-change callback.
+    def mousePressEvent(event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            window = widget.window()
             widget.initial_pos = None
-            save_window_geometry()
-            event.accept()
-        widget.mouseReleaseEvent = mouseReleaseEvent
+            widget.initial_geometry = None
 
-        def mouseDoubleClickEvent(event):
-            toggle_window_maximize(qtwidgets.main_window)
-            event.accept()
-        widget.mouseDoubleClickEvent = mouseDoubleClickEvent
+            if start_native_window_move(window):
+                event.accept()
+                return
+
+            # Fallback for window managers without a native move operation.
+            press_pos = event.globalPosition().toPoint()
+            state = _window_display_state(window)
+            was_maximized = bool(
+                state & Qt.WindowState.WindowMaximized
+                or state & Qt.WindowState.WindowFullScreen
+            )
+            if was_maximized:
+                normal_geometry = getattr(
+                    qtwidgets, 'normal_window_geometry', None
+                )
+                current = window.geometry()
+                if normal_geometry is not None:
+                    normal_x, normal_y, normal_width, normal_height = normal_geometry
+                    ratio = (
+                        (press_pos.x() - current.x()) / max(current.width(), 1)
+                    )
+                    ratio = max(0.0, min(1.0, ratio))
+                    titlebar_offset = max(
+                        0,
+                        min(
+                            press_pos.y() - current.y(),
+                            max(widget.height() - 1, 0),
+                        ),
+                    )
+                    restored_x = round(press_pos.x() - ratio * normal_width)
+                    restored_y = press_pos.y() - min(titlebar_offset, 20)
+                    window.showNormal()
+                    window.setGeometry(
+                        restored_x, restored_y, normal_width, normal_height
+                    )
+                else:
+                    window.showNormal()
+
+            widget.initial_pos = press_pos
+            geometry = window.geometry()
+            widget.initial_geometry = (
+                geometry.x(), geometry.y(), geometry.width(), geometry.height()
+            )
+        event.accept()
+    widget.mousePressEvent = mousePressEvent
+
+    def mouseMoveEvent(event):
+        if (
+            widget.initial_pos is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            current_pos = event.globalPosition().toPoint()
+            delta = current_pos - widget.initial_pos
+            start_x, start_y, _, _ = widget.initial_geometry
+            widget.window().move(start_x + delta.x(), start_y + delta.y())
+        event.accept()
+    widget.mouseMoveEvent = mouseMoveEvent
+
+    def mouseReleaseEvent(event):
+        widget.initial_pos = None
+        widget.initial_geometry = None
+        save_window_geometry()
+        event.accept()
+    widget.mouseReleaseEvent = mouseReleaseEvent
+
+    def mouseDoubleClickEvent(event):
+        toggle_window_maximize(qtwidgets.main_window)
+        event.accept()
+    widget.mouseDoubleClickEvent = mouseDoubleClickEvent
 
     print('qtGUI: Finish: Build title bar.')
     

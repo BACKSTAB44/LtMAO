@@ -78,14 +78,15 @@ class BumpathRegressionTests(unittest.TestCase):
 
     def test_hashed_bin_manifest_keeps_logical_path_for_link_cleanup(self):
         logical_path = (
-            "DATA/Characters/Rengar/"
-            "Rengar_Multi_Skins_Root_Skins_Skin0_Skins_Skin1_"
-            "Skins_Skin10_Skins_Skin11_Skins_Skin12_Skins_Skin13.bin"
+            "DATA/Characters/Rengar/Rengar_Multi_Skins_Root_"
+            + "_".join(f"Skins_Skin{i}" for i in range(60))
+            + ".bin"
         )
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
             root_relative, hashed_name, _root_full, hashed_full = (
                 self._create_hashed_link_source(source, logical_path)
             )
+            self.assertGreater(len(os.path.basename(logical_path)), 255)
             root_key = self.engine._source_key(root_relative)
             linked_key = self.engine._source_key(logical_path)
             self.assertIsNotNone(root_key)
@@ -127,13 +128,15 @@ class BumpathRegressionTests(unittest.TestCase):
 
     def test_split_vfx_processes_linked_vfx_when_root_skin_has_no_vfx(self):
         logical_path = (
-            "DATA/Characters/Rengar/"
-            "Rengar_Multi_Skins_Skin0_Skins_Skin10_Skins_Skin11.bin"
+            "DATA/Characters/Rengar/Rengar_Multi_Skins_"
+            + "_".join(f"Skins_Skin{i}" for i in range(35))
+            + ".bin"
         )
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
             root_relative, _hashed_name, _root_full, _hashed_full = (
                 self._create_hashed_link_source(source, logical_path)
             )
+            self.assertGreater(len(os.path.basename(logical_path)), 255)
             linked_key = self.engine._source_key(logical_path)
             root_bin = SimpleNamespace(
                 entries=[SimpleNamespace(hash="skin-root", type="skin-class")],
@@ -178,12 +181,7 @@ class BumpathRegressionTests(unittest.TestCase):
                 SimpleNamespace(hash="skin-root", type="skin-class"),
                 linked_support,
             ])
-            self.assertEqual(
-                root_bin.links,
-                ["Rengar_vfx_skin0.bin"]
-                if not split_path.lower().endswith("rengar_vfx_skin0.bin")
-                else ["Rengar_vfx_skin0.bin"],
-            )
+            self.assertEqual(root_bin.links, ["Rengar_vfx_skin0.bin"])
             self.assertEqual(linked_bin.entries, [])
 
     def test_skip_audio_preserves_bnk_and_wpk_string_references(self):

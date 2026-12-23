@@ -387,20 +387,18 @@ class Bum:
             self._custom_file_paths = {}
             self._scan_cache = {}
 
-    def _index_source_file(self, full_path, relative_path):
+    def _index_source_file(self, full_path, relative_path, logical_alias=False):
         relative_path = _relative_path(relative_path)
         key = unify_path(relative_path)
         existing = self.source_files.get(key)
-        if (
-            existing is None
-            or os.path.normcase(os.path.abspath(existing[0]))
-            == os.path.normcase(os.path.abspath(full_path))
-        ):
+        if existing is None:
+            self.source_files[key] = (full_path, relative_path)
+        elif logical_alias:
             # A hashed_files.json entry aliases the physical hash-named file
             # to its original, logical BIN path. Both names resolve to the
-            # same WAD hash key; retain the physical path for reading but
-            # replace the displayed/output path with the logical one.
-            self.source_files[key] = (full_path, relative_path)
+            # same WAD hash key. Keep the first usable source file, but store
+            # the logical path so emitted links and output paths stay correct.
+            self.source_files[key] = (existing[0], relative_path)
         self._relative_files.setdefault(relative_path, key)
         # For ordinary paths unify_path() already computed this exact XXH64.
         # Only hashed filenames need a second hash of the full relative path.
@@ -450,7 +448,9 @@ class Bum:
                 continue
             full_path = os.path.join(source_dir, *hashed_name.replace("\\", "/").split("/"))
             if os.path.isfile(_long_path(full_path)):
-                self._index_source_file(full_path, original_path)
+                self._index_source_file(
+                    full_path, original_path, logical_alias=True
+                )
 
     def add_source_dirs(self, source_dirs):
         with self._scan_lock:

@@ -367,7 +367,6 @@ class Bum:
         self._resolved_path_cache = None
 
         self._relative_files = {}
-        self._logical_file_paths = {}
         self._custom_file_paths = {}
         self._scan_cache = {}
         self._scan_lock = threading.RLock()
@@ -385,19 +384,14 @@ class Bum:
             self._asset_prefixes = {}
             self._resolved_path_cache = None
             self._relative_files = {}
-            self._logical_file_paths = {}
             self._custom_file_paths = {}
             self._scan_cache = {}
 
-    def _index_source_file(self, full_path, relative_path, logical_alias=False):
+    def _index_source_file(self, full_path, relative_path):
         relative_path = _relative_path(relative_path)
         key = unify_path(relative_path)
         if key not in self.source_files:
             self.source_files[key] = (full_path, relative_path)
-        if logical_alias:
-            # Keep the on-disk hash filename in source_files for Windows-safe
-            # output, but retain the original path separately for link matching.
-            self._logical_file_paths.setdefault(key, relative_path)
         self._relative_files.setdefault(relative_path, key)
         # For ordinary paths unify_path() already computed this exact XXH64.
         # Only hashed filenames need a second hash of the full relative path.
@@ -447,9 +441,7 @@ class Bum:
                 continue
             full_path = os.path.join(source_dir, *hashed_name.replace("\\", "/").split("/"))
             if os.path.isfile(_long_path(full_path)):
-                self._index_source_file(
-                    full_path, original_path, logical_alias=True
-                )
+                self._index_source_file(full_path, original_path)
 
     def add_source_dirs(self, source_dirs):
         with self._scan_lock:
@@ -902,7 +894,7 @@ class Bum:
             else _read_bin(main_path)
         )
         existing = {str(entry.hash).lower() for entry in (main.entries or ())}
-        merged_relpaths = set()
+        merged_linked_keys = set()
         merged_count = 0
         for linked_key in linked_keys:
             linked_path = bin_outputs.get(linked_key)
@@ -922,12 +914,9 @@ class Bum:
                 if entry_hash not in existing:
                     main.entries.append(entry)
                     existing.add(entry_hash)
-            source = self.source_files.get(linked_key)
-            if source:
-                logical_path = self._logical_file_paths.get(
-                    linked_key, source[1]
-                )
-                merged_relpaths.add(_relative_path(logical_path))
+            # Track the resolved BIN identity rather than comparing the
+            # physical hashed filename with the logical path in BIN.links.
+            merged_linked_keys.add(linked_key)
             if delete_linked_files:
                 try:
                     os.remove(_long_path(linked_path))
@@ -939,8 +928,9 @@ class Bum:
             link for link in (main.links or ())
             if is_character_bin(link)
             or (
-                _relative_path(link) not in merged_relpaths
-                and _strip_prefix_segment(link) not in merged_relpaths
+                self._source_key(link) not in merged_linked_keys
+                and self._source_key(_strip_prefix_segment(link))
+                not in merged_linked_keys
             )
         ]
         _write_bin(main, main_path)

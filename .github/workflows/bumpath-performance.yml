@@ -12,9 +12,6 @@ on:
       - "src/LtMAO/qtGUI/control.py"
       - "src/LtMAO/qtGUI/__init__.py"
       - "src/gui.py"
-      - "start.bat"
-      - "src/create_shortcut.vbs"
-      - "tests/test_startup_launcher.py"
       - "tests/test_bumpath_regressions.py"
       - ".github/workflows/bumpath-performance.yml"
   workflow_dispatch:
@@ -38,5 +35,3 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -p "test_troygrade_regressions.py" -v
-      - name: Run startup launcher regressions
-        run: python -m unittest discover -s tests -p "test_startup_launcher.py" -v

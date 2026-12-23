@@ -32,11 +32,27 @@ class BumpathRegressionTests(unittest.TestCase):
         )
         self.assertEqual(
             native_hit_test_code(300, 20, 800, 600, maximized=True),
-            2,
+            1,
         )
         self.assertIsNone(
             native_hit_test_code(300, 2, 800, 600, maximized=True)
         )
+
+    def test_native_titlebar_move_uses_window_system_move(self):
+        try:
+            from LtMAO.qtGUI import start_native_window_move
+        except ModuleNotFoundError as error:
+            if error.name == "PySide6":
+                self.skipTest("PySide6 is unavailable in the regression environment")
+            raise
+
+        handle = SimpleNamespace(startSystemMove=Mock(return_value=True))
+        window = SimpleNamespace(windowHandle=lambda: handle)
+        self.assertTrue(start_native_window_move(window))
+        handle.startSystemMove.assert_called_once_with()
+
+        unsupported = SimpleNamespace(windowHandle=lambda: None)
+        self.assertFalse(start_native_window_move(unsupported))
 
     def test_rectangle_button_toggles_using_one_qt_window_state(self):
         try:

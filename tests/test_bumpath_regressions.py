@@ -27,8 +27,21 @@ class BumpathRegressionTests(unittest.TestCase):
         self.assertEqual(native_hit_test_code(2, 2, 800, 600), 13)
         self.assertEqual(native_hit_test_code(798, 598, 800, 600), 17)
         self.assertIsNone(native_hit_test_code(-1, 20, 800, 600))
-        self.assertIsNone(
-            native_hit_test_code(790, 20, 800, 600, on_interactive=True)
+        self.assertEqual(
+            native_hit_test_code(799, 0, 800, 600, on_interactive=True),
+            1,
+        )
+        self.assertEqual(
+            native_hit_test_code(799, 20, 800, 600, on_interactive=True),
+            1,
+        )
+        self.assertEqual(
+            native_hit_test_code(2, 300, 800, 600, expanded=True),
+            10,
+        )
+        self.assertEqual(
+            native_hit_test_code(300, 20, 800, 600, expanded=True),
+            1,
         )
         self.assertEqual(
             native_hit_test_code(300, 20, 800, 600, maximized=True),
@@ -54,7 +67,7 @@ class BumpathRegressionTests(unittest.TestCase):
         unsupported = SimpleNamespace(windowHandle=lambda: None)
         self.assertFalse(start_native_window_move(unsupported))
 
-    def test_rectangle_button_toggles_using_one_qt_window_state(self):
+    def test_rectangle_button_toggles_resizable_expanded_geometry(self):
         try:
             from LtMAO import qtGUI
         except ModuleNotFoundError as error:
@@ -66,32 +79,35 @@ class BumpathRegressionTests(unittest.TestCase):
         maximized = qtGUI.Qt.WindowState.WindowMaximized
 
         class FakeGeometry:
+            def __init__(self, rect):
+                self.rect = rect
+
             def isValid(self):
                 return True
 
             def x(self):
-                return 100
+                return self.rect[0]
 
             def y(self):
-                return 80
+                return self.rect[1]
 
             def width(self):
-                return 1280
+                return self.rect[2]
 
             def height(self):
-                return 640
+                return self.rect[3]
 
         class FakeWindow:
             def __init__(self):
                 self.state = no_state
-                self.geometry_value = FakeGeometry()
+                self.rect = (100, 80, 1280, 640)
                 self.calls = []
 
             def windowState(self):
                 return self.state
 
             def geometry(self):
-                return self.geometry_value
+                return FakeGeometry(self.rect)
 
             def showMaximized(self):
                 self.calls.append("maximize")
@@ -102,7 +118,13 @@ class BumpathRegressionTests(unittest.TestCase):
                 self.state = no_state
 
             def setGeometry(self, *geometry):
-                self.calls.append(("geometry", geometry))
+                if len(geometry) == 1:
+                    raise AssertionError("Expected expanded geometry tuple")
+                self.rect = tuple(geometry)
+                self.calls.append(("geometry", self.rect))
+
+            def screen(self):
+                return None
 
         window = FakeWindow()
         fake_widgets = SimpleNamespace(
@@ -110,21 +132,29 @@ class BumpathRegressionTests(unittest.TestCase):
             last_non_minimized_window_state=no_state,
             restore_state_after_minimize=None,
             normal_window_geometry=None,
+            window_is_expanded=False,
             maximize_button=None,
         )
 
         with (
             patch.object(qtGUI, "qtwidgets", fake_widgets),
             patch.object(qtGUI, "update_maximize_button"),
+            patch.object(qtGUI, "save_window_geometry"),
+            patch.object(qtGUI.setting, "set"),
+            patch.object(qtGUI.setting, "save"),
+            patch.object(qtGUI, "available_screen_geometry", return_value=(0, 0, 1920, 1080)),
             patch.object(qtGUI.QTimer, "singleShot"),
         ):
             qtGUI.toggle_window_maximize(window)
-            self.assertEqual(window.windowState(), maximized)
-            qtGUI.toggle_window_maximize(window)
+            self.assertTrue(fake_widgets.window_is_expanded)
+            self.assertEqual(window.windowState(), no_state)
+            self.assertEqual(window.rect, (0, 0, 1920, 1080))
 
-        self.assertEqual(window.calls[0], "maximize")
-        self.assertEqual(window.calls[1], "restore")
-        self.assertIn(("geometry", (100, 80, 1280, 640)), window.calls)
+            qtGUI.toggle_window_maximize(window)
+            self.assertFalse(fake_widgets.window_is_expanded)
+            self.assertEqual(window.windowState(), no_state)
+            self.assertEqual(window.rect, (100, 80, 1280, 640))
+
         self.assertEqual(
             fake_widgets.last_non_minimized_window_state,
             no_state,

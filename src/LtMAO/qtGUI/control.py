@@ -1404,19 +1404,6 @@ def build_bumpath(widget: QWidget):
     layout.addLayout(layout7, stretch=1)
 
     options_layout = QHBoxLayout()
-    split_vfx_checkbox = QCheckBox()
-    split_vfx_checkbox.setText('✨ Split VFX from Skin BINs')
-    split_vfx_checkbox.setChecked(
-        setting.get('bumpath.split_vfx', True)
-    )
-
-    def split_vfx_cmd():
-        setting.set('bumpath.split_vfx', split_vfx_checkbox.isChecked())
-        setting.save()
-
-    split_vfx_checkbox.clicked.connect(split_vfx_cmd)
-    options_layout.addWidget(split_vfx_checkbox)
-
     skip_audio_checkbox = QCheckBox()
     skip_audio_checkbox.setText('🔇 Skip Audio Files')
     skip_audio_checkbox.setChecked(
@@ -1823,7 +1810,6 @@ def build_bumpath(widget: QWidget):
                 'entry_prefix': dict(bum.entry_prefix),
                 'ignore_missing': setting.get('bumpath.ignore_missing', True),
                 'combine_linked': setting.get('bumpath.combine_linked', False),
-                'split_vfx': split_vfx_checkbox.isChecked(),
                 'skip_audio_files': skip_audio_checkbox.isChecked(),
             },
             export_completed,

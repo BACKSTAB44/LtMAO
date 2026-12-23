@@ -1055,56 +1055,60 @@ class Bum:
         except Exception as error:
             print(f"bumpath: Warning: Could not split VFX from {bin_path}: {error}")
             return None
-        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata")
-        if bin_file.entries and all(
-            str(entry.type).lower() == vfx_class.lower()
-            for entry in bin_file.entries
-        ):
-            return None
 
+        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata")
         vfx_entries = []
         remaining = []
-        for entry in bin_file.entries:
+        for entry in bin_file.entries or ():
             if str(entry.type).lower() == vfx_class.lower():
                 vfx_entries.append(entry)
             else:
                 remaining.append(entry)
-        # Linked companions can hold all VFX even when the root SkinN BIN
-        # has no VFX entries of its own. Do not return until their graph has
-        # been inspected below.
+
         normalized = _normalize(bin_path)
-        champ = None
+        champion = None
         if "characters/" in normalized:
             parts = normalized.split("characters/", 1)[1].split("/")
             if parts and parts[0]:
-                champ = parts[0]
+                champion = parts[0]
         stem = os.path.splitext(os.path.basename(bin_path))[0].lower()
         if not self._is_skin_bin(stem + ".bin"):
             return None
-        if champ:
-            file_name = f"{champ}_vfx_{stem}.bin"
-            link_name = f"{champ[:1].upper() + champ[1:]}_vfx_{stem}.bin"
+
+        if champion:
+            champion_name = champion[:1].upper() + champion[1:]
+            file_name = f"{champion}_vfx_{stem}.bin"
+            link_name = f"{champion_name}_vfx_{stem}.bin"
+            # SkinN BINs live in data/characters/<champion>/skins/.
+            # Keep the generated VFX BIN beside the champion's other BINs.
+            champion_dir = os.path.dirname(
+                os.path.dirname(os.path.abspath(bin_path))
+            )
+            new_bin_path = os.path.join(champion_dir, file_name)
+            link_string = f"DATA/Characters/{champion_name}/{link_name}"
         else:
             file_name = f"{stem}_vfx.bin"
             link_name = f"{stem[:1].upper() + stem[1:]}_vfx.bin"
+            current = os.path.dirname(os.path.abspath(bin_path))
+            data_root = None
+            while current and current != os.path.dirname(current):
+                if os.path.basename(current).lower() == "data":
+                    data_root = os.path.dirname(current)
+                    break
+                current = os.path.dirname(current)
+            if data_root is None:
+                data_root = os.path.dirname(os.path.abspath(bin_path))
+            new_bin_path = os.path.join(data_root, "data", file_name)
+            link_string = "DATA/" + link_name
 
-        current = os.path.dirname(os.path.abspath(bin_path))
-        data_root = None
-        while current and current != os.path.dirname(current):
-            if os.path.basename(current).lower() == "data":
-                data_root = os.path.dirname(current)
-                break
-            current = os.path.dirname(current)
-        if data_root is None:
-            data_root = os.path.dirname(os.path.abspath(bin_path))
-        data_dir = os.path.join(data_root, "data")
-        new_bin_path = os.path.join(data_dir, file_name)
         linked_bin_files = linked_bin_files or {}
         protected_linked_bin_keys = set(protected_linked_bin_keys or ())
 
-        # Follow the selected skin's linked-BIN graph in load order. Some skin
-        # VFX is stored in companion BINs rather than in SkinN.bin itself.
+        # Follow the selected skin's linked-BIN graph in load order. Keep the
+        # logical link names as well as source-index paths so hashed WAD names
+        # still retain their real directory semantics.
         linked_order = []
+        linked_paths = {}
         visited_linked = set()
         pending_links = list(reversed(bin_file.links or ()))
         while pending_links:
@@ -1118,18 +1122,24 @@ class Bum:
                 or linked_key not in linked_bin_files
             ):
                 continue
+            linked_paths.setdefault(linked_key, []).append(link)
+            visited_linked.add(linked_key)
             linked_bin = linked_bin_files[linked_key]
             if linked_bin is bin_file:
                 continue
-            visited_linked.add(linked_key)
             linked_order.append(linked_key)
             pending_links.extend(reversed(linked_bin.links or ()))
 
-        # Move VFX objects from every reachable linked BIN into this skin's
-        # dedicated VFX BIN. Also port referenced ContextualActionData and
-        # TextureResource entries even when they live in separate non-VFX
-        # companions. Other linked entries (notably animation graphs) remain
-        # in their original BINs.
+        def is_animation_bin(linked_key):
+            paths = list(linked_paths.get(linked_key, ()))
+            source = self.source_files.get(linked_key)
+            if source is not None:
+                paths.append(source[1])
+            return any(
+                "animations" in _relative_path(path).split("/")
+                for path in paths
+            )
+
         linked_vfx_keys = set()
         for linked_key in linked_order:
             if linked_key in protected_linked_bin_keys:
@@ -1144,74 +1154,128 @@ class Bum:
         if not vfx_entries and not linked_vfx_keys:
             return None
 
+        # A linked VFX BIN owns all of its entries. Include its linked companion
+        # BINs too, then follow any arbitrary entry LINKs into other BINs. When
+        # one entry in a linked BIN is required by the VFX graph, that complete
+        # BIN follows it; no entry-class allow-list is needed.
+        vfx_related_keys = set(linked_vfx_keys)
+        vfx_dependencies = set()
+        for entry in vfx_entries:
+            vfx_dependencies.update(_collect_entry_linked_hashes(entry))
+        changed = True
+        while changed:
+            changed = False
+
+            for linked_key in tuple(vfx_related_keys):
+                linked_bin = linked_bin_files[linked_key]
+                previous_count = len(vfx_dependencies)
+                vfx_dependencies.update(
+                    _collect_linked_entry_hashes(linked_bin)
+                )
+                if len(vfx_dependencies) != previous_count:
+                    changed = True
+
+                for link in linked_bin.links or ():
+                    if is_character_bin(link):
+                        continue
+                    child_key = self._source_key(link)
+                    if child_key is None or child_key not in linked_bin_files:
+                        continue
+                    linked_paths.setdefault(child_key, []).append(link)
+                    if (
+                        child_key in protected_linked_bin_keys
+                        or child_key in vfx_related_keys
+                        or (
+                            is_animation_bin(child_key)
+                            and child_key not in linked_vfx_keys
+                        )
+                    ):
+                        continue
+                    vfx_related_keys.add(child_key)
+                    changed = True
+
+            for linked_key in linked_order:
+                if (
+                    linked_key in protected_linked_bin_keys
+                    or linked_key in vfx_related_keys
+                    or is_animation_bin(linked_key)
+                ):
+                    continue
+                linked_bin = linked_bin_files[linked_key]
+                if any(
+                    str(getattr(entry, "hash", "")).lower() in vfx_dependencies
+                    for entry in (linked_bin.entries or ())
+                ):
+                    vfx_related_keys.add(linked_key)
+                    changed = True
+
         main_hashes = {
             str(getattr(entry, "hash", "")).lower()
             for entry in remaining
+            if getattr(entry, "hash", None) is not None
         }
         vfx_hashes = {
             str(getattr(entry, "hash", "")).lower()
             for entry in vfx_entries
+            if getattr(entry, "hash", None) is not None
         }
+
         original_link_lists = {
             key: list(linked_bin_files[key].links or ())
             for key in linked_order
         }
-        linked_entry_hashes = _collect_linked_entry_hashes(bin_file)
-        support_entry_types = {
-            str(BINHasher.raw_to_hex("ContextualActionData")).lower(),
-            str(BINHasher.raw_to_hex("TextureResource")).lower(),
-        }
-        modified_linked_keys = set()
+        processed_linked_keys = set()
 
+        # Every non-animation companion is consumed. VFX-related companions
+        # go into the VFX BIN; other linked companions go into the skin BIN.
+        # This includes all entries in each file, including unknown future
+        # classes, not only entries recognized by this version of LtMAO.
         for linked_key in linked_order:
             if linked_key in protected_linked_bin_keys:
                 continue
-            linked_bin = linked_bin_files[linked_key]
-            is_vfx_bin = linked_key in linked_vfx_keys
-            if not (linked_bin.entries or ()):
+            if (
+                is_animation_bin(linked_key)
+                and linked_key not in vfx_related_keys
+            ):
                 continue
 
-            retained_entries = []
-            removed_entries = False
+            linked_bin = linked_bin_files[linked_key]
+            move_to_vfx = linked_key in vfx_related_keys
             for entry in linked_bin.entries or ():
                 entry_hash = str(getattr(entry, "hash", "")).lower()
-                entry_type = str(getattr(entry, "type", "")).lower()
-                is_vfx_entry = entry_type == vfx_class.lower()
-                is_referenced_support = (
-                    entry_hash in linked_entry_hashes
-                    and entry_type in support_entry_types
-                )
-
-                if is_vfx_bin and is_vfx_entry:
-                    if entry_hash not in main_hashes and entry_hash not in vfx_hashes:
+                if move_to_vfx:
+                    if (
+                        not entry_hash
+                        or (
+                            entry_hash not in main_hashes
+                            and entry_hash not in vfx_hashes
+                        )
+                    ):
                         vfx_entries.append(entry)
-                        vfx_hashes.add(entry_hash)
-                    linked_entry_hashes.update(
-                        _collect_entry_linked_hashes(entry)
-                    )
-                    removed_entries = True
-                elif is_vfx_bin or is_referenced_support:
-                    if entry_hash not in main_hashes and entry_hash not in vfx_hashes:
-                        remaining.append(entry)
-                        main_hashes.add(entry_hash)
-                    linked_entry_hashes.update(
-                        _collect_entry_linked_hashes(entry)
-                    )
-                    removed_entries = True
+                        if entry_hash:
+                            vfx_hashes.add(entry_hash)
                 else:
-                    retained_entries.append(entry)
+                    if (
+                        not entry_hash
+                        or (
+                            entry_hash not in main_hashes
+                            and entry_hash not in vfx_hashes
+                        )
+                    ):
+                        remaining.append(entry)
+                        if entry_hash:
+                            main_hashes.add(entry_hash)
 
-            if removed_entries:
-                linked_bin.entries = retained_entries
-                modified_linked_keys.add(linked_key)
+            linked_bin.entries = []
+            processed_linked_keys.add(linked_key)
 
-        # Removing a VFX-bearing companion BIN must not lose dependencies it
-        # declared itself. Expand those links into each surviving parent in the
-        # same order, recursively replacing other emptied VFX companion BINs.
+        # Removing emptied companion BINs must not lose dependencies they
+        # declared themselves. Expand those links into each surviving parent
+        # in their original order.
         removable_linked_keys = {
-            key for key in modified_linked_keys
+            key for key in processed_linked_keys
             if not (linked_bin_files[key].entries or ())
-            and not (linked_bin_files[key].patches or ())
+            and not (getattr(linked_bin_files[key], "patches", ()) or ())
         }
 
         def expand_dependency_links(links, active=None):
@@ -1236,9 +1300,9 @@ class Bum:
                             seen_paths.add(replacement_key)
                             expanded.append(replacement)
                     continue
-                normalized = _relative_path(link)
-                if normalized not in seen_paths:
-                    seen_paths.add(normalized)
+                normalized_link = _relative_path(link)
+                if normalized_link not in seen_paths:
+                    seen_paths.add(normalized_link)
                     expanded.append(link)
             return expanded
 
@@ -1262,7 +1326,6 @@ class Bum:
             signature="PROP", version=3, is_patch=False,
             links=[], entries=vfx_entries, patches=[]
         )
-        link_string = "DATA/" + link_name
         if not any(link.lower() == link_string.lower() for link in bin_file.links):
             bin_file.links.append(link_string)
 
@@ -1272,12 +1335,13 @@ class Bum:
             _write_bin(new_bin, new_bin_path)
             _write_bin(bin_file, bin_path)
             print(
-                f"bumpath: Finish: Split {len(vfx_entries)} VFX entries "
+                f"bumpath: Finish: Split {len(vfx_entries)} entries "
                 f"to {new_bin_path}."
             )
         return new_bin_path
+
     def bum(self, output_dir, ignore_missing=False, combine_linked=False,
-            split_vfx=True, consolidate_assets=True, skip_audio_files=False,
+            split_vfx=None, consolidate_assets=True, skip_audio_files=False,
             keep_hash_cache=False):
         """Write repathed BINs/assets while preserving each asset's relative hierarchy.
 
@@ -1285,6 +1349,9 @@ class Bum:
         assets are no longer moved into skin-specific folders.
         """
         with self._scan_lock:
+            # Keep the old keyword for compatibility, but VFX splitting is
+            # now automatic: only Combine Linked BINs disables it.
+            split_vfx = not bool(combine_linked)
             selected = [
                 key for key, checked in self.source_bins.items()
                 if checked and key in self.source_files

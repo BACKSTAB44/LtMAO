@@ -222,7 +222,6 @@ def _worker_main(connection):
                     payload["output_dir"],
                     ignore_missing=payload.get("ignore_missing", True),
                     combine_linked=payload.get("combine_linked", False),
-                    split_vfx=payload.get("split_vfx", True),
                     skip_audio_files=payload.get("skip_audio_files", False),
                     keep_hash_cache=True,
                 )

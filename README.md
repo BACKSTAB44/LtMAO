@@ -1,6 +1,6 @@
 # LtMAO-nxt
 League modding tools. LtMAO-hai but faster and more up-to-date.
-![](https://i.postimg.cc/Dzj7mNgf/screenshot-00.png)
+![](https://i.postimg.cc/Gp2Q95cM/screenshot-0.png)
 
 # Installation
 1. Download: [LtMAO-nxt.zip](https://github.com/BACKSTAB44/LtMAO/archive/refs/heads/nxt.zip)
@@ -22,7 +22,7 @@ League modding tools. LtMAO-hai but faster and more up-to-date.
 
 ## hash_helper
 
-![](https://i.postimg.cc/SKMpNKJz/screenshot-0.png)
+![](https://i.postimg.cc/59HRs6Wn/screenshot-1.png)
 
 **Important:** Please wait for all syncing/updating/loading hashes finished before process with any `LtMAO` functions.
 
@@ -45,39 +45,39 @@ League modding tools. LtMAO-hai but faster and more up-to-date.
 ## mask_viewer
 Edit MaskData's weights inside animation BINs.
 
-![](https://i.postimg.cc/xdzSTdcz/screenshot-2.png)
+![](https://i.postimg.cc/nLzkMPH0/screenshot-2.png)
 
 ## hapiBin
 
 An app with multiple functions related to BIN file.
 
-![](https://i.postimg.cc/ZqdhKqC6/screenshot-3.png)
+![](https://i.postimg.cc/TPw9h4Rt/screenshot-3.png)
 
 ## bumpath
 
 Tool used for repathing League mods.
 
-![](https://i.postimg.cc/pdFtXdpQ/screenshot-4.png)
+![](https://i.postimg.cc/3wRBWcKV/screenshot-4.png)
 
 ## wad_tool
 Simple tool to unpack, pack WAD files.
 
 Can bulk unpack multiple WADs into same output with filter. 
 
-![](https://i.postimg.cc/fb9hTbJj/screenshot-5.png)
+![](https://i.postimg.cc/wBGkNQv2/screenshot-5.png)
 
 ## sborf
 Fix skin based on rito files: moonwalk animations, layering animations,...
 
 Can also adapt your custom animation bin MaskData base on riot original files.
 
-![](https://i.postimg.cc/zfg1XfVx/screenshot-6.png)
+![](https://i.postimg.cc/YSsxFz0H/screenshot-6.png)
 
 ## lemon3d
 Tool to work with League 3d files.
 
 1. fbx:
-![](https://i.postimg.cc/tgxHCgYD/screenshot-7.png)
+![](https://i.postimg.cc/mr5S9ykZ/screenshot-7.png)
 
 Convert League files to FBX and vice versa.
 
@@ -86,7 +86,7 @@ This tool mainly support `blender`, for maya please use the maya plugin.
 Support: SKN, SKL, ANM. Todo: SCO, SCB, MAPGEO
 
 2. maya:
-![](https://i.postimg.cc/SQzVTzHZ/screenshot-13.png)
+![](https://i.postimg.cc/g0TKhHjr/screenshot-8.png)
 
 ![](https://i.imgur.com/BWuIm1y.png)
 
@@ -100,29 +100,29 @@ Support: SKN, SKL, ANM, SCO, SCB, MAPGEO.
 ## texsmart
 Convert League texture files.
 
-![](https://i.postimg.cc/25Zf85V9/screenshot-8.png)
+![](https://i.postimg.cc/ZRvxxvvb/screenshot-9.png)
 
-## sco2scb
-Convert League StaticMesh files.
+## troygrade
+Preview and convert Troybin files.
 
-![](https://i.postimg.cc/25Zf85VK/screenshot-9.png)
+![](https://i.postimg.cc/V60WW00J/screenshot-10.png)
 
 ## bnk_tool
 Copy of `bnk-extract-GUI`, but extract `.wav` instead of `.ogg` and is able to parse old bnks.
 
-![](https://i.postimg.cc/jj7rdjL1/screenshot-10.png)
+![](https://i.postimg.cc/SsYffYYM/screenshot-11.png)
 
 ## wiwawe
 Convert audio files.
 
-![](https://i.postimg.cc/N0Hwf05Z/screenshot-11.png)
+![](https://i.postimg.cc/0QK00KKf/screenshot-12.png)
 
 ## winLT
 Custom LtMAO Explorer context menu.
 
 ![](https://i.imgur.com/f3XIP4M.png)
 
-![](https://i.postimg.cc/wBmdTB7Z/screenshot-12.png)
+![](https://i.postimg.cc/8c8BKkLL/screenshot-13.png)
 
 # Extra:
 - [LeagueToolKit](https://github.com/LeagueToolkit/LeagueToolkit)

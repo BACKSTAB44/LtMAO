@@ -200,7 +200,7 @@ class BumpathRegressionTests(unittest.TestCase):
                 SimpleNamespace(hash="skin-root", type="skin-class"),
                 linked_support,
             ])
-            self.assertEqual(root_bin.links, ["Rengar_vfx_skin0.bin"])
+            self.assertEqual(root_bin.links, ["DATA/Rengar_vfx_skin0.bin"])
             self.assertEqual(linked_bin.entries, [])
 
     def test_skip_audio_preserves_bnk_and_wpk_string_references(self):

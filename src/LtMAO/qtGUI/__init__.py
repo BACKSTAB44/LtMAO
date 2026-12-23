@@ -344,7 +344,13 @@ class LtMAOMainWindow(QMainWindow):
         update_maximize_button()
 
     def nativeEvent(self, event_type, message):
-        if os.name == 'nt':
+        # Do not inspect Win32 MSG/NCCALCSIZE pointers while Qt is creating
+        # the native HWND. Startup and the initial frame calculation must use
+        # Qt/Windows defaults; custom Snap hit testing is enabled after show().
+        if (
+            os.name == 'nt'
+            and getattr(qtwidgets, 'native_window_events_enabled', False)
+        ):
             try:
                 import ctypes
                 from ctypes import wintypes
@@ -1271,10 +1277,14 @@ def build_app(on_shown=None):
             after_main_window()
             build_initial_page()
 
+            # Keep the custom native message handler inactive while Qt
+            # creates and initially lays out the native window.
+            qtwidgets.native_window_events_enabled = False
             window.show()
             # FramelessWindowHint removes the Win32 resize/maximize styles.
             # Restore the styles Windows needs for drag-to-edge Snap behavior.
             enable_windows_snap(window)
+            qtwidgets.native_window_events_enabled = True
             window.activateWindow()
             after_window_shown()
             if on_shown is not None:

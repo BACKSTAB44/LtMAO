@@ -59,6 +59,16 @@ class BumpathRegressionTests(unittest.TestCase):
             native_hit_test_code(300, 20, 800, 600, expanded=True),
             2,
         )
+        # A maximized window offers no resize hit targets on any outer edge,
+        # but its titlebar remains a native caption for drag-to-restore.
+        for point in (
+            (2, 300), (798, 300), (300, 598),
+            (2, 2), (798, 598), (300, 2),
+        ):
+            self.assertEqual(
+                native_hit_test_code(*point, 800, 600, maximized=True),
+                2 if point[1] < 40 else 1,
+            )
         self.assertEqual(
             native_hit_test_code(300, 20, 800, 600, maximized=True),
             2,

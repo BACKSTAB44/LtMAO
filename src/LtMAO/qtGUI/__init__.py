@@ -1549,6 +1549,9 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
                 widget.initial_geometry = (
                     geometry.x(), geometry.y(), geometry.width(), geometry.height()
                 )
+                # The restored rectangle is already positioned under the
+                # current cursor; don't apply the expanded-window delta again.
+                delta = QPoint(0, 0)
                 widget.drag_restore_pending = False
                 widget.dragging = True
                 update_maximize_button()

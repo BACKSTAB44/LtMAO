@@ -131,7 +131,7 @@ class BumpathRegressionTests(unittest.TestCase):
             main_window=window,
             last_non_minimized_window_state=no_state,
             restore_state_after_minimize=None,
-            normal_window_geometry=None,
+            normal_window_geometry=(100, 80, 1280, 640),
             window_is_expanded=False,
             maximize_button=None,
         )

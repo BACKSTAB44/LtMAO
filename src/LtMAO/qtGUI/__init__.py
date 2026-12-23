@@ -541,9 +541,14 @@ def after_window_shown():
     # The remaining pages are imported and built later, one per idle tick.
     control.start_background_prepare()
 
-    # Run the standard startup checks once the main window is visible.
+    # Let the first window frame render and give the on_shown work (hash sync)
+    # a head start before starting any update-related network requests.
     updater_ui.init(qtwidgets)
-    helper.SafeThread.start('check_updates', updater_ui.startup_check)
+
+    def start_update_check():
+        helper.SafeThread.start('check_updates', updater_ui.startup_check)
+
+    QTimer.singleShot(500, start_update_check)
 
 
 
@@ -571,9 +576,9 @@ def build_app(on_shown=None):
 
             window.show()
             window.activateWindow()
-            after_window_shown()
             if on_shown is not None:
                 on_shown()
+            after_window_shown()
         except Exception as error:
             import traceback
 

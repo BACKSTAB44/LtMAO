@@ -302,7 +302,7 @@ def _collect_linked_entry_hashes(bin_file):
     for entry in bin_file.entries or ():
         for field in getattr(entry, "data", ()) or ():
             _collect_link_targets(field, field.type, output)
-    for patch in bin_file.patches or ():
+    for patch in getattr(bin_file, "patches", ()) or ():
         _collect_link_targets(patch.data, patch.type, output)
     return output
 

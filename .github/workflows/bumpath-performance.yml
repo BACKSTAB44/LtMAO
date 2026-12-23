@@ -38,3 +38,5 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -p "test_troygrade_regressions.py" -v
+      - name: Run startup launcher regressions
+        run: python -m unittest discover -s tests -p "test_startup_launcher.py" -v

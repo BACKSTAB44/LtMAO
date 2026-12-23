@@ -55,27 +55,26 @@ class BumpathRegressionTests(unittest.TestCase):
             native_hit_test_code(300, 598, 800, 600, expanded=True),
             1,
         )
+        # Expanded titlebar points must remain Qt client input so the custom
+        # drag-restore handler can restore and move the window.
         self.assertEqual(
             native_hit_test_code(300, 20, 800, 600, expanded=True),
-            2,
+            1,
         )
-        # A maximized window offers no resize hit targets on any outer edge,
-        # but its titlebar remains a native caption for drag-to-restore.
+        # A maximized window has no resize hit targets, including its corners.
         for point in (
             (2, 300), (798, 300), (300, 598),
-            (2, 2), (798, 598), (300, 2),
+            (2, 2), (798, 598), (300, 2), (300, 20), (300, 2),
         ):
             self.assertEqual(
                 native_hit_test_code(*point, 800, 600, maximized=True),
-                2 if point[1] < 40 else 1,
+                1,
             )
+        # The caption-button Fitts target stays clickable even beyond the
+        # window's client rectangle at the physical top/right screen edge.
         self.assertEqual(
-            native_hit_test_code(300, 20, 800, 600, maximized=True),
-            2,
-        )
-        self.assertEqual(
-            native_hit_test_code(300, 2, 800, 600, maximized=True),
-            2,
+            native_hit_test_code(805, -5, 800, 600, maximized=True, on_interactive=True),
+            1,
         )
 
     def test_native_titlebar_move_uses_window_system_move(self):
@@ -177,6 +176,82 @@ class BumpathRegressionTests(unittest.TestCase):
             self.assertEqual(window.rect, (100, 80, 1280, 640))
 
         self.assertEqual(fake_widgets.last_non_minimized_window_state, no_state)
+
+    def test_rectangle_button_restores_native_snap_when_qt_state_bit_is_missing(self):
+        try:
+            from LtMAO import qtGUI
+        except ModuleNotFoundError as error:
+            if error.name == "PySide6":
+                self.skipTest("PySide6 is unavailable in the regression environment")
+            raise
+
+        no_state = qtGUI.Qt.WindowState.WindowNoState
+
+        class FakeGeometry:
+            def __init__(self, rect):
+                self.rect = rect
+
+            def isValid(self):
+                return True
+
+            def x(self):
+                return self.rect[0]
+
+            def y(self):
+                return self.rect[1]
+
+            def width(self):
+                return self.rect[2]
+
+            def height(self):
+                return self.rect[3]
+
+        class FakeWindow:
+            def __init__(self):
+                self.state = no_state
+                self.rect = (0, 0, 1920, 1080)
+                self.calls = []
+
+            def windowState(self):
+                return self.state
+
+            def geometry(self):
+                return FakeGeometry(self.rect)
+
+            def showNormal(self):
+                self.calls.append("restore")
+                self.state = no_state
+
+            def setGeometry(self, *geometry):
+                self.rect = tuple(geometry)
+                self.calls.append(("geometry", self.rect))
+
+        window = FakeWindow()
+        fake_widgets = SimpleNamespace(
+            main_window=window,
+            last_non_minimized_window_state=qtGUI.Qt.WindowState.WindowMaximized,
+            restore_state_after_minimize=None,
+            normal_window_geometry=(100, 80, 1280, 640),
+            window_is_expanded=True,
+            native_window_is_maximized=True,
+            window_state_generation=0,
+            maximize_button=None,
+        )
+
+        with (
+            patch.object(qtGUI, "qtwidgets", fake_widgets),
+            patch.object(qtGUI, "_native_window_is_maximized", return_value=True),
+            patch.object(qtGUI, "update_maximize_button"),
+            patch.object(qtGUI.setting, "set"),
+            patch.object(qtGUI.setting, "save"),
+            patch.object(qtGUI.QTimer, "singleShot"),
+        ):
+            qtGUI.toggle_window_maximize(window)
+
+        self.assertIn("restore", window.calls)
+        self.assertEqual(window.rect, (100, 80, 1280, 640))
+        self.assertFalse(fake_widgets.window_is_expanded)
+        self.assertFalse(fake_widgets.native_window_is_maximized)
 
     def test_missing_only_tree_filter_hides_objects_without_missing_references(self):
         tree = {

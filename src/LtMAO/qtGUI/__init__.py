@@ -44,6 +44,41 @@ import os.path
 qtwidgets = helper.Keeper()
 
 
+def _native_window_is_maximized(window):
+    """Read the real Windows maximized placement, including Snap-to-top."""
+    cached = bool(getattr(qtwidgets, 'native_window_is_maximized', False))
+    if os.name != 'nt':
+        return cached
+
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = getattr(qtwidgets, 'windows_user32', None)
+        if user32 is None:
+            user32 = ctypes.WinDLL('user32', use_last_error=True)
+            qtwidgets.windows_user32 = user32
+
+        is_zoomed = user32.IsZoomed
+        is_zoomed.argtypes = (wintypes.HWND,)
+        is_zoomed.restype = wintypes.BOOL
+        hwnd = wintypes.HWND(int(window.winId()))
+        return bool(is_zoomed(hwnd)) or cached
+    except Exception:
+        return cached
+
+
+def _window_is_expanded(window):
+    """Treat Qt state, our persisted state, and native Windows Snap as one state."""
+    state = window.windowState()
+    return bool(
+        state & Qt.WindowState.WindowMaximized
+        or state & Qt.WindowState.WindowFullScreen
+        or getattr(qtwidgets, 'window_is_expanded', False)
+        or _native_window_is_maximized(window)
+    )
+
+
 class LtMAOMainWindow(QMainWindow):
     """Frameless main window using Windows' native move, resize, and Snap handling."""
 
@@ -87,7 +122,10 @@ class LtMAOMainWindow(QMainWindow):
         # Use the same state source as the Rectangle button so hit testing
         # cannot disagree with the restore control.
         state = self.windowState()
-        maximized = bool(state & Qt.WindowState.WindowMaximized)
+        maximized = bool(
+            state & Qt.WindowState.WindowMaximized
+            or _native_window_is_maximized(self)
+        )
         expanded = bool(getattr(qtwidgets, 'window_is_expanded', False))
         return native_hit_test_code(
             local.x(),
@@ -152,24 +190,28 @@ class LtMAOMainWindow(QMainWindow):
             return
 
         was_expanded = bool(getattr(qtwidgets, 'window_is_expanded', False))
+        native_maximized = _native_window_is_maximized(self)
 
-        if state & Qt.WindowState.WindowMaximized:
-            # Native top-edge Snap and the Rectangle button converge on the
-            # same real maximized state. Windows itself suppresses edge resize
-            # cursors and performs drag-to-restore from HTCAPTION.
+        if state & Qt.WindowState.WindowMaximized or native_maximized:
+            # WM_SIZE / IsZoomed also recognize a Windows Snap-to-top state
+            # even when Qt reports WindowNoState for the frameless HWND.
             if not was_expanded:
-                set_window_expanded(self, True)
-                return
+                qtwidgets.window_is_expanded = True
+                setting.set('qtGUI.expanded', True)
+                setting.save()
+            qtwidgets.native_window_is_maximized = True
             display_state = Qt.WindowState.WindowMaximized
 
         elif state & Qt.WindowState.WindowFullScreen:
+            qtwidgets.native_window_is_maximized = False
             display_state = Qt.WindowState.WindowFullScreen
 
         else:
+            qtwidgets.native_window_is_maximized = False
             if was_expanded:
-                # Windows has completed a native drag-to-restore. Capture the
-                # restored/moved rectangle and clear the persisted expanded
-                # flag so Rectangle can expand it again next time.
+                # The maximized HWND has returned to a normal placement.
+                # Save the restored rectangle so Rectangle can maximize it
+                # again and the next launch opens at the correct normal size.
                 qtwidgets.window_state_generation = (
                     getattr(qtwidgets, 'window_state_generation', 0) + 1
                 )
@@ -228,42 +270,35 @@ class LtMAOMainWindow(QMainWindow):
                         return True, hit  # WM_NCHITTEST
 
 
-                # The 10 px Fitts padding around caption buttons lies outside
-                # their QWidget geometry. Route clicks in that strip directly
-                # to the matching QToolButton instead of losing them to the
-                # main window's invisible resize frame.
+                # Route every titlebar-control click through one native path.
+                # This avoids a dead strip at the physical screen edge where
+                # Windows can otherwise deliver the click as non-client input.
                 if native_message.message in (0x0201, 0x0202):
                     pressed = getattr(self, '_native_edge_button_pressed', None)
+                    packed = int(native_message.lParam) & 0xFFFFFFFF
+                    client_x = ctypes.c_short(packed & 0xFFFF).value
+                    client_y = ctypes.c_short((packed >> 16) & 0xFFFF).value
+                    screen_point = self.mapToGlobal(QPoint(client_x, client_y))
+
                     if native_message.message == 0x0201:
-                        packed = int(native_message.lParam) & 0xFFFFFFFF
-                        client_x = ctypes.c_short(packed & 0xFFFF).value
-                        client_y = ctypes.c_short((packed >> 16) & 0xFFFF).value
-                        screen_point = self.mapToGlobal(QPoint(client_x, client_y))
+                        if pressed is not None:
+                            pressed.setDown(False)
+                            self._native_edge_button_pressed = None
+
                         target = self._titlebar_button_at(
                             screen_point.x(), screen_point.y()
                         )
                         if target is not None:
-                            target_origin = target.mapToGlobal(QPoint(0, 0))
-                            inside_widget = (
-                                target_origin.x() <= screen_point.x() < target_origin.x() + target.width()
-                                and target_origin.y() <= screen_point.y() < target_origin.y() + target.height()
-                            )
-                            if not inside_widget:
-                                self._native_edge_button_pressed = target
-                                target.setDown(True)
-                                import ctypes
-                                user32 = getattr(qtwidgets, 'windows_user32', None)
-                                if user32 is not None:
-                                    user32.SetCapture.argtypes = (wintypes.HWND,)
-                                    user32.SetCapture.restype = wintypes.HWND
-                                    user32.SetCapture(ctypes.c_void_p(int(self.winId())))
-                                return True, 0
+                            self._native_edge_button_pressed = target
+                            target.setDown(True)
+                            user32 = getattr(qtwidgets, 'windows_user32', None)
+                            if user32 is not None:
+                                user32.SetCapture.argtypes = (wintypes.HWND,)
+                                user32.SetCapture.restype = wintypes.HWND
+                                user32.SetCapture(wintypes.HWND(int(self.winId())))
+                            return True, 0
 
                     elif pressed is not None:
-                        packed = int(native_message.lParam) & 0xFFFFFFFF
-                        client_x = ctypes.c_short(packed & 0xFFFF).value
-                        client_y = ctypes.c_short((packed >> 16) & 0xFFFF).value
-                        screen_point = self.mapToGlobal(QPoint(client_x, client_y))
                         target = self._titlebar_button_at(
                             screen_point.x(), screen_point.y()
                         )
@@ -284,9 +319,18 @@ class LtMAOMainWindow(QMainWindow):
                         pressed.setDown(False)
                         self._native_edge_button_pressed = None
 
-                if native_message.message in (0x0005, 0x0047):
-                    # WM_SIZE / WM_WINDOWPOSCHANGED: Windows may have changed
-                    # the state without going through the rectangle button.
+                if native_message.message == 0x0005:
+                    # WM_SIZE provides an immediate native signal for the
+                    # maximize/restore operations generated by Windows Snap.
+                    size_type = int(native_message.wParam)
+                    if size_type == 2:  # SIZE_MAXIMIZED
+                        qtwidgets.native_window_is_maximized = True
+                    elif size_type == 0:  # SIZE_RESTORED
+                        qtwidgets.native_window_is_maximized = False
+                    self.schedule_native_window_state_sync()
+                elif native_message.message == 0x0047:
+                    # WM_WINDOWPOSCHANGED catches placement changes that do
+                    # not produce a distinct Qt WindowStateChange event.
                     self.schedule_native_window_state_sync()
             except Exception as error:
                 print(
@@ -309,11 +353,10 @@ def native_hit_test_code(
 
     maximized = bool(maximized or expanded)
     if maximized:
-        # A genuinely maximized window must not expose resize borders. Keep
-        # the titlebar as HTCAPTION so Windows performs its standard
-        # drag-to-restore gesture; everything else remains ordinary client.
-        if -border <= y < titlebar_height and -border <= x < width + border:
-            return 2  # HTCAPTION
+        # Do not expose resize borders on a maximized window. Keep the
+        # titlebar in the Qt client area so build_title_bar's drag-restore
+        # handler receives the mouse gesture; HTCAPTION bypasses that handler
+        # on this frameless HWND and leaves the window stuck maximized.
         return 1  # HTCLIENT
 
     if not (0 <= x < width and 0 <= y < height):
@@ -456,7 +499,7 @@ def available_screen_geometry(window):
 
 
 def set_window_expanded(window, expanded, persist=True):
-    """Toggle the actual maximized state used by native Windows Snap."""
+    """Toggle maximization while keeping Qt and native Windows placement aligned."""
     expanded = bool(expanded)
     # Invalidate callbacks queued by WM_SIZE / WM_WINDOWPOSCHANGED before the
     # user changed the display mode. A stale maximize event must not re-expand
@@ -464,28 +507,54 @@ def set_window_expanded(window, expanded, persist=True):
     qtwidgets.window_state_generation = (
         getattr(qtwidgets, 'window_state_generation', 0) + 1
     )
-    currently_expanded = bool(getattr(qtwidgets, 'window_is_expanded', False))
+    state = window.windowState()
+    currently_expanded = _window_is_expanded(window)
+    native_maximized = _native_window_is_maximized(window)
 
     if expanded:
-        state = window.windowState()
-        if (
-            not currently_expanded
-            and state == Qt.WindowState.WindowNoState
-        ):
+        if not currently_expanded:
             save_window_geometry()
 
         qtwidgets.window_is_expanded = True
+        qtwidgets.native_window_is_maximized = True
         qtwidgets.last_non_minimized_window_state = Qt.WindowState.WindowMaximized
         qtwidgets.restore_state_after_minimize = None
 
-        if not (state & Qt.WindowState.WindowMaximized):
+        # If Windows already snapped the frameless HWND to the top, IsZoomed
+        # reports that state even when Qt's WindowState bit is missing.
+        if (
+            not (state & Qt.WindowState.WindowMaximized)
+            and (state & Qt.WindowState.WindowMinimized or not native_maximized)
+        ):
             window.showMaximized()
     else:
         qtwidgets.window_is_expanded = False
+        qtwidgets.native_window_is_maximized = False
         qtwidgets.last_non_minimized_window_state = Qt.WindowState.WindowNoState
         qtwidgets.restore_state_after_minimize = None
-        if window.windowState() != Qt.WindowState.WindowNoState:
+
+        # Always ask Qt to restore when our tracked/native state was expanded,
+        # even if Qt itself reported WindowNoState for a Windows Snap.
+        if currently_expanded or state != Qt.WindowState.WindowNoState:
             window.showNormal()
+
+        # SW_RESTORE is a final native fallback for a snapped HWND whose Qt
+        # state bit was absent. showNormal() remains the primary Qt operation.
+        if os.name == 'nt' and native_maximized:
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                user32 = getattr(qtwidgets, 'windows_user32', None)
+                if user32 is None:
+                    user32 = ctypes.WinDLL('user32', use_last_error=True)
+                    qtwidgets.windows_user32 = user32
+                user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+                user32.ShowWindow.restype = wintypes.BOOL
+                user32.ShowWindow(wintypes.HWND(int(window.winId())), 9)  # SW_RESTORE
+            except Exception as error:
+                print(f'qtGUI: Warning: Native window restore fallback failed: {error}')
+
         normal_geometry = getattr(qtwidgets, 'normal_window_geometry', None)
         if normal_geometry is not None:
             window.setGeometry(*normal_geometry)
@@ -513,7 +582,7 @@ def _window_display_state(window):
             'last_non_minimized_window_state',
             Qt.WindowState.WindowNoState,
         )
-    if getattr(qtwidgets, 'window_is_expanded', False):
+    if _window_is_expanded(window):
         return Qt.WindowState.WindowMaximized
     return state
 
@@ -1139,6 +1208,7 @@ def build_main_window(window: QMainWindow):
     qtwidgets.window_is_expanded = bool(
         setting.get('qtGUI.expanded', False)
     )
+    qtwidgets.native_window_is_maximized = qtwidgets.window_is_expanded
     qtwidgets.last_non_minimized_window_state = (
         Qt.WindowState.WindowMaximized
         if qtwidgets.window_is_expanded
@@ -1548,11 +1618,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
             widget.drag_restore_pending = False
             widget.dragging = False
 
-            expanded = bool(
-                getattr(qtwidgets, 'window_is_expanded', False)
-                or window.windowState() & Qt.WindowState.WindowMaximized
-                or window.windowState() & Qt.WindowState.WindowFullScreen
-            )
+            expanded = _window_is_expanded(window)
             if expanded:
                 widget.initial_pos = event.globalPosition().toPoint()
                 geometry = window.geometry()
@@ -1622,6 +1688,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
                     getattr(qtwidgets, 'window_state_generation', 0) + 1
                 )
                 qtwidgets.window_is_expanded = False
+                qtwidgets.native_window_is_maximized = False
                 qtwidgets.last_non_minimized_window_state = (
                     Qt.WindowState.WindowNoState
                 )

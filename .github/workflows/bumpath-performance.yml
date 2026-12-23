@@ -10,6 +10,7 @@ on:
       - "src/LtMAO/pyRitoFile/bin.py"
       - "src/LtMAO/bumpath_worker.py"
       - "src/LtMAO/qtGUI/control.py"
+      - "src/LtMAO/qtGUI/__init__.py"
       - "src/gui.py"
       - "tests/test_bumpath_regressions.py"
       - ".github/workflows/bumpath-performance.yml"

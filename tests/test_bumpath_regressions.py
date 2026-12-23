@@ -64,16 +64,35 @@ class BumpathRegressionTests(unittest.TestCase):
         os.makedirs(os.path.join(source, "data", "characters", "rengar", "skins"), exist_ok=True)
         root_relative = "data/characters/rengar/skins/skin0.bin"
         root_full = os.path.join(source, *root_relative.split("/"))
-        with open(root_full, "wb") as handle:
-            handle.write(b"root")
-        hashed_name = bumpath.WADHasher.raw_to_hex(logical_path) + ".bin"
-        hashed_full = os.path.join(source, hashed_name)
-        with open(hashed_full, "wb") as handle:
-            handle.write(b"hashed companion")
-        with open(os.path.join(source, "hashed_files.json"), "w", encoding="utf-8") as handle:
-            import json
-            json.dump({hashed_name: logical_path}, handle)
-        self.engine.add_source_dirs([source])
+        hashed_key = "1234567890abcdef"
+
+        def fake_raw_to_hex(path):
+            return (
+                hashed_key
+                if bumpath._relative_path(path) == bumpath._relative_path(logical_path)
+                else "fedcba9876543210"
+            )
+
+        with (
+            patch.object(
+                bumpath.WADHasher, "raw_to_hex", side_effect=fake_raw_to_hex
+            ),
+            patch.object(
+                bumpath.WADHasher,
+                "normalized_path_to_hex",
+                return_value="eeeeeeeeeeeeeeee",
+            ),
+        ):
+            with open(root_full, "wb") as handle:
+                handle.write(b"root")
+            hashed_name = hashed_key + ".bin"
+            hashed_full = os.path.join(source, hashed_name)
+            with open(hashed_full, "wb") as handle:
+                handle.write(b"hashed companion")
+            with open(os.path.join(source, "hashed_files.json"), "w", encoding="utf-8") as handle:
+                import json
+                json.dump({hashed_name: logical_path}, handle)
+            self.engine.add_source_dirs([source])
         return root_relative, hashed_name, root_full, hashed_full
 
     def test_hashed_bin_manifest_keeps_logical_path_for_link_cleanup(self):

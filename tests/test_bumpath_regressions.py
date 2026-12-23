@@ -11,6 +11,20 @@ class BumpathRegressionTests(unittest.TestCase):
     def setUp(self):
         self.engine = bumpath.Bum()
 
+    def test_titlebar_move_uses_native_window_manager_operation(self):
+        from LtMAO.qtGUI import start_native_window_move
+
+        native_handle = SimpleNamespace(
+            startSystemMove=Mock(return_value=True)
+        )
+        window = SimpleNamespace(windowHandle=lambda: native_handle)
+
+        self.assertTrue(start_native_window_move(window))
+        native_handle.startSystemMove.assert_called_once_with()
+
+        unavailable_window = SimpleNamespace(windowHandle=lambda: None)
+        self.assertFalse(start_native_window_move(unavailable_window))
+
     def test_missing_only_tree_filter_hides_objects_without_missing_references(self):
         tree = {
             "present-only": {
@@ -282,6 +296,129 @@ class BumpathRegressionTests(unittest.TestCase):
             found,
             [("assets/characters/rengar/animations/run.anm", "file")],
         )
+
+    def test_hashed_non_bin_files_are_repathed_and_copied_to_sequential_folder(self):
+        module = bumpath.pyRitoFile.bin
+        source_names = (
+            "0x1111111111111111.anm",
+            "0x2222222222222222.tex",
+        )
+        raw_hashes = (
+            "aaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbb",
+        )
+        payloads = (b"ANIMATION PAYLOAD", b"TEXTURE PAYLOAD")
+        hash_to_path = dict(zip(raw_hashes, source_names))
+        new_hashes = {
+            "ASSETS/bum/hashed/hashed_01.anm": "1234567890abcdef",
+            "ASSETS/bum/hashed/hashed_02.tex": "fedcba0987654321",
+        }
+
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as output:
+            for name, payload in zip(source_names, payloads):
+                with open(os.path.join(source, name), "wb") as handle:
+                    handle.write(payload)
+
+            with patch.object(
+                bumpath.WADHasher,
+                "raw_to_hex",
+                side_effect=lambda value: "source-key:" + value,
+            ):
+                for name in source_names:
+                    self.engine._index_source_file(
+                        os.path.join(source, name),
+                        name,
+                    )
+
+            fields = [
+                module.BINField(
+                    hash=f"{index + 1:08x}",
+                    type=module.BINType.FILE,
+                    data=raw_hash,
+                )
+                for index, raw_hash in enumerate(raw_hashes)
+            ]
+            bin_file = SimpleNamespace(
+                entries=[
+                    SimpleNamespace(hash="entry0001", data=fields)
+                ],
+                patches=[],
+            )
+
+            with patch.object(
+                bumpath.WADHasher,
+                "hex_to_raw",
+                side_effect=lambda _tables, value: hash_to_path.get(value),
+            ):
+                references = self.engine._collect_references_for_bin(
+                    bin_file, {}
+                )
+
+            self.assertEqual(
+                {path for path, _prefix in references},
+                set(source_names),
+            )
+            self.engine._hashed_asset_paths = (
+                self.engine._build_hashed_asset_paths(references)
+            )
+            self.assertEqual(
+                self.engine._hashed_asset_paths,
+                {
+                    source_names[0]: "ASSETS/bum/hashed/hashed_01.anm",
+                    source_names[1]: "ASSETS/bum/hashed/hashed_02.tex",
+                },
+            )
+            self.assertFalse(
+                bumpath._is_hashed_non_bin_path("0x3333333333333333.bin")
+            )
+
+            file_hash_paths = {}
+            with (
+                patch.object(
+                    bumpath.WADHasher,
+                    "hex_to_raw",
+                    side_effect=lambda _tables, value: hash_to_path.get(value),
+                ),
+                patch.object(
+                    bumpath.WADHasher,
+                    "raw_to_hex",
+                    side_effect=lambda path: new_hashes[path],
+                ),
+            ):
+                self.engine._repath_bin_contents(
+                    bin_file,
+                    {},
+                    file_hash_paths,
+                )
+
+            self.assertEqual(
+                [field.data for field in fields],
+                [
+                    "1234567890abcdef",
+                    "fedcba0987654321",
+                ],
+            )
+            self.assertEqual(
+                file_hash_paths,
+                {
+                    "1234567890abcdef": "ASSETS/bum/hashed/hashed_01.anm",
+                    "fedcba0987654321": "ASSETS/bum/hashed/hashed_02.tex",
+                },
+            )
+
+            copied = self.engine._copy_referenced_assets(output, references)
+            self.assertEqual(copied, 2)
+            for index, payload in enumerate(payloads, 1):
+                extension = os.path.splitext(source_names[index - 1])[1]
+                output_path = os.path.join(
+                    output,
+                    "ASSETS",
+                    "bum",
+                    "hashed",
+                    f"hashed_{index:02d}{extension}",
+                )
+                with open(output_path, "rb") as handle:
+                    self.assertEqual(handle.read(), payload)
 
     def test_unresolved_file_hash_is_left_unchanged(self):
         raw_hash = "fedcba9876543210"

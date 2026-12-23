@@ -121,8 +121,22 @@ class LtMAOMainWindow(QMainWindow):
             on_interactive=on_interactive,
         )
 
-    def sync_native_window_state(self):
+    def schedule_native_window_state_sync(self):
+        """Defer Snap synchronization, cancelling work made stale by a user toggle."""
+        generation = getattr(qtwidgets, 'window_state_generation', 0)
+        QTimer.singleShot(
+            0,
+            lambda generation=generation: self.sync_native_window_state(generation),
+        )
+
+    def sync_native_window_state(self, generation=None):
         """Keep Qt Snap events synchronized with LtMAO's resizable expanded mode."""
+        if (
+            generation is not None
+            and generation != getattr(qtwidgets, 'window_state_generation', 0)
+        ):
+            return
+
         state = self.windowState()
         if state & Qt.WindowState.WindowMinimized:
             return
@@ -171,6 +185,9 @@ class LtMAOMainWindow(QMainWindow):
 
         # An edge resize turns the full-screen-sized layout into a normal,
         # freely resizable window and clears the persisted expanded flag.
+        qtwidgets.window_state_generation = (
+            getattr(qtwidgets, 'window_state_generation', 0) + 1
+        )
         qtwidgets.window_is_expanded = False
         qtwidgets.last_non_minimized_window_state = Qt.WindowState.WindowNoState
         qtwidgets.normal_window_geometry = current
@@ -217,7 +234,7 @@ class LtMAOMainWindow(QMainWindow):
                 if native_message.message in (0x0005, 0x0047):
                     # WM_SIZE / WM_WINDOWPOSCHANGED: Windows may have changed
                     # the state without going through the rectangle button.
-                    QTimer.singleShot(0, self.sync_native_window_state)
+                    self.schedule_native_window_state_sync()
             except Exception as error:
                 print(
                     'qtGUI: Warning: Native window integration failed: '
@@ -232,12 +249,13 @@ def native_hit_test_code(
     maximized=False, expanded=False, on_interactive=False,
 ):
     """Map a client point to Win32 controls, resize edges, and caption space."""
-    if not (0 <= x < width and 0 <= y < height):
-        return None
-    # Interactive controls take priority over the resize border. This keeps
-    # the rightmost titlebar buttons clickable at the physical screen edge.
+    # The physical edge can be reported just outside Qt's client rectangle
+    # because the OS performs non-client hit testing there. A titlebar button
+    # must still win, otherwise the resize border steals its outermost pixels.
     if on_interactive:
         return 1  # HTCLIENT
+    if not (0 <= x < width and 0 <= y < height):
+        return None
 
     if not maximized:
         left = x < border
@@ -378,6 +396,12 @@ def available_screen_geometry(window):
 def set_window_expanded(window, expanded, persist=True):
     """Fill the usable screen while keeping the window in a resizable normal state."""
     expanded = bool(expanded)
+    # Invalidate callbacks queued by WM_SIZE / WM_WINDOWPOSCHANGED before the
+    # user changed the display mode. A stale maximize event must not re-expand
+    # the window after Rectangle has already restored it.
+    qtwidgets.window_state_generation = (
+        getattr(qtwidgets, 'window_state_generation', 0) + 1
+    )
     currently_expanded = bool(getattr(qtwidgets, 'window_is_expanded', False))
 
     if expanded:
@@ -1052,6 +1076,7 @@ def build_main_window(window: QMainWindow):
 
     # Qt/Windows can drop the maximized bit while minimizing. Keep the
     # last visible state independently and do not overwrite it during restore.
+    qtwidgets.window_state_generation = 0
     qtwidgets.window_is_expanded = bool(
         setting.get('qtGUI.expanded', False)
     )
@@ -1138,7 +1163,7 @@ def build_main_window(window: QMainWindow):
                         QTimer.singleShot(0, save_window_geometry)
 
             update_maximize_button()
-            QTimer.singleShot(0, window.sync_native_window_state)
+            window.schedule_native_window_state_sync()
         event.accept()
     window.window_state_change_handler = changeEvent
     
@@ -1535,6 +1560,9 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
                 restored_x = round(current_pos.x() - horizontal_ratio * normal_width)
                 restored_y = current_pos.y() - min(titlebar_offset, 20)
 
+                qtwidgets.window_state_generation = (
+                    getattr(qtwidgets, 'window_state_generation', 0) + 1
+                )
                 qtwidgets.window_is_expanded = False
                 qtwidgets.last_non_minimized_window_state = (
                     Qt.WindowState.WindowNoState

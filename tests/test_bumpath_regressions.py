@@ -22,7 +22,11 @@ class BumpathRegressionTests(unittest.TestCase):
         self.assertEqual(native_hit_test_code(300, 20, 800, 600), 2)
         self.assertEqual(native_hit_test_code(300, 2, 800, 600), 12)
         self.assertEqual(native_hit_test_code(2, 300, 800, 600), 10)
+        self.assertEqual(native_hit_test_code(798, 300, 800, 600), 11)
+        self.assertEqual(native_hit_test_code(300, 598, 800, 600), 15)
         self.assertEqual(native_hit_test_code(2, 2, 800, 600), 13)
+        self.assertEqual(native_hit_test_code(798, 598, 800, 600), 17)
+        self.assertIsNone(native_hit_test_code(-1, 20, 800, 600))
         self.assertIsNone(
             native_hit_test_code(790, 20, 800, 600, on_interactive=True)
         )

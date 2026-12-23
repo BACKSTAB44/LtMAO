@@ -101,17 +101,35 @@ class LtMAOMainWindow(QMainWindow):
         )
 
     def _titlebar_button_at(self, screen_x, screen_y, padding=10):
-        """Find a titlebar control, including its invisible edge hit padding."""
+        """Find a titlebar control, preferring its real rect over padded neighbors."""
+        padded_candidate = None
+        candidate_distance = None
         for child in getattr(qtwidgets, 'titlebar_interactive_widgets', ()):
             if not child.isVisible():
                 continue
             origin = child.mapToGlobal(QPoint(0, 0))
-            if (
-                origin.x() - padding <= screen_x < origin.x() + child.width() + padding
-                and origin.y() - padding <= screen_y < origin.y() + child.height() + padding
-            ):
+            left, top = origin.x(), origin.y()
+            right, bottom = left + child.width(), top + child.height()
+
+            # Always prefer an actual button rectangle before considering
+            # padding, which can overlap the neighboring button's hit region.
+            if left <= screen_x < right and top <= screen_y < bottom:
                 return child
-        return None
+
+            if not (
+                left - padding <= screen_x < right + padding
+                and top - padding <= screen_y < bottom + padding
+            ):
+                continue
+
+            dx = max(left - screen_x, 0, screen_x - (right - 1))
+            dy = max(top - screen_y, 0, screen_y - (bottom - 1))
+            distance = dx * dx + dy * dy
+            if candidate_distance is None or distance < candidate_distance:
+                padded_candidate = child
+                candidate_distance = distance
+
+        return padded_candidate
 
     def schedule_native_window_state_sync(self):
         """Defer Snap synchronization, cancelling work made stale by a user toggle."""
@@ -236,6 +254,8 @@ class LtMAOMainWindow(QMainWindow):
                                 import ctypes
                                 user32 = getattr(qtwidgets, 'windows_user32', None)
                                 if user32 is not None:
+                                    user32.SetCapture.argtypes = (wintypes.HWND,)
+                                    user32.SetCapture.restype = wintypes.HWND
                                     user32.SetCapture(ctypes.c_void_p(int(self.winId())))
                                 return True, 0
 
@@ -251,6 +271,8 @@ class LtMAOMainWindow(QMainWindow):
                         self._native_edge_button_pressed = None
                         user32 = getattr(qtwidgets, 'windows_user32', None)
                         if user32 is not None:
+                            user32.ReleaseCapture.argtypes = ()
+                            user32.ReleaseCapture.restype = wintypes.BOOL
                             user32.ReleaseCapture()
                         if target is pressed:
                             pressed.click()

@@ -367,6 +367,7 @@ class Bum:
         self._resolved_path_cache = None
 
         self._relative_files = {}
+        self._logical_file_paths = {}
         self._custom_file_paths = {}
         self._scan_cache = {}
         self._scan_lock = threading.RLock()
@@ -384,21 +385,19 @@ class Bum:
             self._asset_prefixes = {}
             self._resolved_path_cache = None
             self._relative_files = {}
+            self._logical_file_paths = {}
             self._custom_file_paths = {}
             self._scan_cache = {}
 
     def _index_source_file(self, full_path, relative_path, logical_alias=False):
         relative_path = _relative_path(relative_path)
         key = unify_path(relative_path)
-        existing = self.source_files.get(key)
-        if existing is None:
+        if key not in self.source_files:
             self.source_files[key] = (full_path, relative_path)
-        elif logical_alias:
-            # A hashed_files.json entry aliases the physical hash-named file
-            # to its original, logical BIN path. Both names resolve to the
-            # same WAD hash key. Keep the first usable source file, but store
-            # the logical path so emitted links and output paths stay correct.
-            self.source_files[key] = (existing[0], relative_path)
+        if logical_alias:
+            # Keep the on-disk hash filename in source_files for Windows-safe
+            # output, but retain the original path separately for link matching.
+            self._logical_file_paths.setdefault(key, relative_path)
         self._relative_files.setdefault(relative_path, key)
         # For ordinary paths unify_path() already computed this exact XXH64.
         # Only hashed filenames need a second hash of the full relative path.
@@ -925,7 +924,10 @@ class Bum:
                     existing.add(entry_hash)
             source = self.source_files.get(linked_key)
             if source:
-                merged_relpaths.add(_relative_path(source[1]))
+                logical_path = self._logical_file_paths.get(
+                    linked_key, source[1]
+                )
+                merged_relpaths.add(_relative_path(logical_path))
             if delete_linked_files:
                 try:
                     os.remove(_long_path(linked_path))

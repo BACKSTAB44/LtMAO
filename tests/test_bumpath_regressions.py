@@ -110,9 +110,15 @@ class BumpathRegressionTests(unittest.TestCase):
             linked_key = self.engine._source_key(logical_path)
             self.assertIsNotNone(root_key)
             self.assertIsNotNone(linked_key)
+            # Keep the short, physical hash filename for Windows-safe output
+            # while using the long logical path to resolve dependency links.
             self.assertEqual(
                 self.engine.source_files[linked_key],
-                (hashed_full, bumpath._relative_path(logical_path)),
+                (hashed_full, hashed_name),
+            )
+            self.assertEqual(
+                self.engine._logical_file_paths[linked_key],
+                bumpath._relative_path(logical_path),
             )
             self.assertEqual(
                 self.engine._source_key(hashed_name),

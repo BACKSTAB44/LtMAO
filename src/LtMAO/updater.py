@@ -33,6 +33,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -544,6 +545,16 @@ def build_helper_script(root, directory, pid, version):
     def esc(value):
         return str(value).replace('%', '%%')
 
+    # robocopy can give ROOT the attributes of the staging folder, which
+    # unhides a hidden install folder. Note them now and set them again at the end.
+    attributes = getattr(os.stat(root), 'st_file_attributes', 0)
+    keep = ' '.join(
+        flag for bit, flag in (
+            (stat.FILE_ATTRIBUTE_HIDDEN, '+H'),
+            (stat.FILE_ATTRIBUTE_SYSTEM, '+S'),
+        ) if attributes & bit
+    )
+
     lines = [
         '@echo off',
         'chcp 65001 >nul',
@@ -585,6 +596,7 @@ def build_helper_script(root, directory, pid, version):
         'cd /d "%ROOT%"',
         'start "" "%ROOT%\\cpy\\pythonw.exe" "%ROOT%\\src\\gui.py"',
         ':end',
+        *([f'attrib {keep} "%ROOT%"'] if keep else []),
         '(goto) 2>nul & del "%~f0" & exit',
     ]
     return '\r\n'.join(lines) + '\r\n'

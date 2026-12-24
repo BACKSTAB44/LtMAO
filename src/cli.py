@@ -179,9 +179,8 @@ class CLI:
     def lfi(src):
         from LtMAO import hash_helper, file_inspector
 
-        # Non-BIN formats do not need the large BIN hash tables. WADs only
-        # need game/LCU path mappings; BINs still require all six tables,
-        # including 64-bit FILE mappings.
+        # BINs resolve only hashes present in that file. WADs continue to
+        # use the game/LCU path mappings.
         file_type = file_inspector.get_file_type(src)
         loaded_hashes = None
         hashtables = None

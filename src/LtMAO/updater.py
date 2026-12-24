@@ -60,6 +60,8 @@ MIN_FREE_SPACE = 600 * 1024 * 1024
 HISTORY_DEPTHS = (60, 400, 3000)
 EARLIER_RELEASES = 8   # how many previous releases are consulted for removals
 HASH_CACHE_FILE = os.path.join('pref', 'update_hashcache.json')
+UPDATE_CHECK_CACHE_FILE = os.path.join('pref', 'update_check_cache.json')
+_UPDATE_CHECK_CACHE_LOCK = threading.Lock()
 
 _SHA_RE = re.compile(r'^[0-9a-f]{40}$')
 _BAD_CHARS_RE = re.compile(r'[<>:"|?*\x00-\x1f\\]')
@@ -166,16 +168,66 @@ def _session():
 
 # ----------------------------------------------------- finding the release
 
-def remote_branch_version(session=None):
-    """Version of the newest release on the branch.
+def _load_update_check_cache(root):
+    """Return the last branch SHA/version used by the lightweight startup check."""
+    path = os.path.join(root, UPDATE_CHECK_CACHE_FILE)
+    try:
+        with open(path, 'r', encoding='utf-8') as source:
+            data = json.load(source)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
 
-    Deliberately NOT read from raw.githubusercontent.com/<branch>/version: GitHub
-    caches that URL for several minutes, so right after a push it reports the
-    previous version. The git protocol is never cached and is the same source
-    the installer uses, so "is there an update" and "what gets installed" can
-    never disagree.
+
+def _save_update_check_cache(root, sha, version):
+    """Persist the last successful check; failure to cache must not fail a check."""
+    path = os.path.join(root, UPDATE_CHECK_CACHE_FILE)
+    temporary = f'{path}.{threading.get_ident()}.tmp'
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with _UPDATE_CHECK_CACHE_LOCK:
+            with open(temporary, 'w', encoding='utf-8') as output:
+                json.dump({'sha': sha, 'version': version}, output)
+            os.replace(temporary, path)
+    except OSError:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
+
+
+def remote_branch_version(session=None, root=None):
+    """Return the current branch version without downloading its history/tree.
+
+    The branch SHA is always checked live. If it has not changed since the last
+    successful check, the cached version is already authoritative for that
+    immutable commit. Otherwise, read only the version file at the new SHA.
+    The full history/tree lookup remains in find_release() for actual updates.
     """
-    return find_release(session)[0].version
+    session = session or _session()
+    root = os.path.abspath(root or os.getcwd())
+    remote = gitfetch.GitRemote(session, f'{WEB_URL}/{REPO}.git', USER_AGENT)
+    try:
+        head = remote.ref_sha(f'refs/heads/{BRANCH}')
+    except gitfetch.GitProtocolError as error:
+        raise UpdateError(f'Could not read the LtMAO branch version: {error}')
+
+    cache = _load_update_check_cache(root)
+    cached_version = cache.get('version')
+    if cache.get('sha') == head and isinstance(cached_version, str) and cached_version:
+        return cached_version
+
+    response = session.get(
+        f'{RAW_URL}/{REPO}/{head}/{VERSION_FILE}',
+        timeout=(5, 15),
+    )
+    response.raise_for_status()
+    version = response.text.strip()
+    if not version:
+        raise UpdateError('The latest LtMAO version file is empty.')
+
+    _save_update_check_cache(root, head, version)
+    return version
 
 
 def _tree_lookup(objects, tree_sha, name):

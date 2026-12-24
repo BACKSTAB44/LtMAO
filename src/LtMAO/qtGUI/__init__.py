@@ -536,10 +536,7 @@ def after_window_shown():
     # then start the lightweight version check without the old 500 ms wait.
     updater_ui.init(qtwidgets)
 
-    def start_update_check():
-        helper.SafeThread.start('check_updates', updater_ui.startup_check)
-
-    QTimer.singleShot(10, start_update_check)
+    helper.SafeThread.start('check_updates', updater_ui.startup_check)
 
 
 

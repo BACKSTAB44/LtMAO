@@ -190,6 +190,7 @@ class Storage:
     def read_all_hashes(): CustomHashes.read_all_hashes()
     def read_wad_hashes(): CustomHashes.read_wad_hashes()
     def read_bin_hashes(): CustomHashes.read_bin_hashes()
+    def read_hashes_for_bin(obj): return CustomHashes.read_hashes_for_bin(obj)
     def free_all_hashes(): CustomHashes.free_all_hashes()
     def free_wad_hashes(): CustomHashes.free_wad_hashes()
     def free_bin_hashes(): CustomHashes.free_bin_hashes()
@@ -1166,6 +1167,125 @@ class CustomHashes:
                 if key and value:
                     table[key] = value
         return table
+
+    @staticmethod
+    def _read_matching_table(path, filename, wanted):
+        """Read only requested hash rows without building the full table."""
+        if not wanted or not os.path.isfile(path):
+            return {}
+
+        separator = get_hash_separator(filename)
+        wanted_bytes = {key.encode('ascii') for key in wanted}
+        table = {}
+        with open(path, 'rb') as source:
+            for line in source:
+                key = line[:separator]
+                if key not in wanted_bytes:
+                    continue
+                value = line[separator + 1:].rstrip(b'\r\n')
+                if value:
+                    table[key.decode('ascii')] = value.decode(
+                        'utf-8', errors='replace'
+                    )
+        return table
+
+    @staticmethod
+    def _collect_bin_hashes(value, hashes32, hashes64, seen):
+        """Collect hash-shaped strings from the parsed BIN object tree."""
+        if isinstance(value, str):
+            if len(value) not in (8, 16):
+                return
+            try:
+                int(value, 16)
+            except ValueError:
+                return
+            (hashes32 if len(value) == 8 else hashes64).add(value)
+            return
+
+        if value is None or isinstance(
+            value, (int, float, bool, bytes, bytearray, memoryview)
+        ):
+            return
+
+        identity = id(value)
+        if identity in seen:
+            return
+        seen.add(identity)
+
+        if isinstance(value, dict):
+            for key, item in value.items():
+                CustomHashes._collect_bin_hashes(key, hashes32, hashes64, seen)
+                CustomHashes._collect_bin_hashes(item, hashes32, hashes64, seen)
+            return
+
+        if isinstance(value, (list, tuple, set, frozenset)):
+            for item in value:
+                CustomHashes._collect_bin_hashes(
+                    item, hashes32, hashes64, seen
+                )
+            return
+
+        slots = getattr(type(value), '__slots__', ())
+        if isinstance(slots, str):
+            slots = (slots,)
+        for name in slots:
+            try:
+                item = getattr(value, name)
+            except AttributeError:
+                continue
+            CustomHashes._collect_bin_hashes(
+                item, hashes32, hashes64, seen
+            )
+
+    @staticmethod
+    def read_hashes_for_bin(obj):
+        """Load only hash mappings referenced by one parsed BIN.
+
+        Lookup order mirrors BINHasher.hex_to_raw: binfields, bintypes,
+        binhashes, binentries for 32-bit values, then lcu and game for
+        64-bit values. Within each table, extracted mappings take
+        precedence over CDTB, which takes precedence over custom mappings.
+        """
+        hashes32 = set()
+        hashes64 = set()
+        CustomHashes._collect_bin_hashes(
+            obj, hashes32, hashes64, set()
+        )
+
+        hashtables = {filename: {} for filename in ALL_HASHES}
+        source_dirs = (
+            ExtractedHashes.local_dir,
+            CDTBHashes.local_dir,
+            CustomHashes.local_dir,
+        )
+
+        remaining = set(hashes32)
+        for filename in reversed(BIN_HASHES):
+            table = {}
+            for directory in source_dirs:
+                if not remaining:
+                    break
+                found = CustomHashes._read_matching_table(
+                    lepath.join(directory, filename), filename, remaining
+                )
+                table.update(found)
+                remaining.difference_update(found)
+            hashtables[filename] = table
+
+        remaining = set(hashes64)
+        for filename in reversed(WAD_HASHES):
+            table = {}
+            for directory in source_dirs:
+                if not remaining:
+                    break
+                found = CustomHashes._read_matching_table(
+                    lepath.join(directory, filename), filename, remaining
+                )
+                table.update(found)
+                remaining.difference_update(found)
+            hashtables[filename] = table
+
+        return hashtables
 
     @staticmethod
     def _read_keys(path, filename, wanted):

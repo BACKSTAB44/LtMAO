@@ -113,7 +113,7 @@ def _read_wad_chunk_extensions(path, wad, mapped=None):
             chunk.extension = prefix_cache[cache_key]
 
 
-def inspect(path, hashtables=None, file_type=None):
+def inspect(path, hashtables=None, file_type=None, hash_loader=None):
     if file_type is None:
         file_type = get_file_type(path)
 
@@ -154,6 +154,8 @@ def inspect(path, hashtables=None, file_type=None):
                     path, pyRitoFile.bin.BIN(), 'read', mapped,
                     fast_hash_width=True,
                 )
+                if hash_loader is not None:
+                    hashtables = hash_loader(obj)
                 obj.un_hash(hashtables)
                 label = 'BIN'
             elif file_type == 'bnk':

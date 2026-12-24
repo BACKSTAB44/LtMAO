@@ -184,23 +184,22 @@ class CLI:
         # including 64-bit FILE mappings.
         file_type = file_inspector.get_file_type(src)
         loaded_hashes = None
+        hashtables = None
+        hash_loader = None
         try:
             if file_type == 'bin':
-                hash_helper.Storage.read_all_hashes()
-                loaded_hashes = 'all'
+                # Load only mappings actually referenced by this BIN.
+                hash_loader = hash_helper.Storage.read_hashes_for_bin
             elif file_type == 'wad':
                 hash_helper.Storage.read_wad_hashes()
                 loaded_hashes = 'wad'
+                hashtables = hash_helper.Storage.hashtables
 
-            hashtables = (
-                hash_helper.Storage.hashtables
-                if loaded_hashes is not None else None
+            file_inspector.inspect(
+                src, hashtables, file_type=file_type, hash_loader=hash_loader
             )
-            file_inspector.inspect(src, hashtables, file_type=file_type)
         finally:
-            if loaded_hashes == 'all':
-                hash_helper.Storage.free_all_hashes()
-            elif loaded_hashes == 'wad':
+            if loaded_hashes == 'wad':
                 hash_helper.Storage.free_wad_hashes()
         
     @staticmethod

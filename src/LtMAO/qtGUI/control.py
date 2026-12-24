@@ -1045,6 +1045,8 @@ def build_mask_viewer(widget: QWidget):
     weight_validate = WeightValidate()
     table.setItemDelegate(weight_validate)
     qtwidgets.mask_viewer_bin_file = None
+    # Keep original BIN hash keys separate from human-readable headers.
+    mask_column_keys = []
 
     # action button
     layout2 = QHBoxLayout()
@@ -1071,11 +1073,11 @@ def build_mask_viewer(widget: QWidget):
 
     # action cmds
     def load_table(skl_line, anm_bin_line, table: QTableWidget):
+        nonlocal mask_column_keys
         skl_path = skl_line.text()
         animation_path = anm_bin_line.text()
 
-        # SKL joint names are stored directly in the SKL; no BIN hash tables
-        # are needed to read them.
+        # SKL joint names are already stored as strings inside the SKL.
         with file_inspector._mapped_file(skl_path) as mapped:
             skl_file = file_inspector._read_parser(
                 skl_path, pyRitoFile.skl.SKL(), 'read', mapped
@@ -1085,20 +1087,27 @@ def build_mask_viewer(widget: QWidget):
             for joint_id, joint in enumerate(skl_file.joints)
         ]
 
-        # Parse the Animation BIN with mmap and the lazy HASH-width path.
-        # Resolve only hashes referenced by this BIN, rather than loading the
-        # complete BIN hash tables just to display the mask names.
+        # Parse the Animation BIN with memory mapping and the fast HASH-width
+        # path. Keep its original hashes intact for safe saving.
         with file_inspector._mapped_file(animation_path) as mapped:
             bin_file = file_inspector._read_parser(
                 animation_path, pyRitoFile.bin.BIN(), 'read', mapped,
                 fast_hash_width=True,
             )
-        hashtables = hash_helper.Storage.read_hashes_for_bin(bin_file)
-        bin_file.un_hash(hashtables)
+
+        # Only maskData map keys become column names. Read only
+        # hashes.binhashes.txt; no other hash table is accessed here.
+        mask_data = mask_viewer.get_weights(bin_file)
+        mask_column_keys = list(mask_data)
+        mask_name_lookup = hash_helper.Storage.read_mask_viewer_hashes(
+            mask_column_keys
+        )
+        mask_names = [
+            mask_name_lookup.get(key, key) for key in mask_column_keys
+        ]
+        weights = [mask_data[key] for key in mask_column_keys]
 
         qtwidgets.mask_viewer_bin_file = bin_file
-        mask_data = mask_viewer.get_weights(bin_file)
-        mask_names, weights = list(mask_data.keys()), list(mask_data.values())
 
         # Avoid repeated repaints while creating the weight matrix.
         updates_enabled = table.updatesEnabled()
@@ -1137,16 +1146,20 @@ def build_mask_viewer(widget: QWidget):
         if len(filepath[0]) > 0:
             final_path = filepath[0]
             mask_data = {}
-            for j in range(table.columnCount()):
-                mask_name = table.horizontalHeaderItem(j).text()
-                weights = [float(table.item(i, j).text()) for i in range(table.rowCount())]
-                mask_data[mask_name] = weights
+            for j, mask_key in enumerate(mask_column_keys):
+                weights = [
+                    float(table.item(i, j).text())
+                    for i in range(table.rowCount())
+                ]
+                mask_data[mask_key] = weights
             mask_viewer.set_weights(qtwidgets.mask_viewer_bin_file, mask_data)
             qtwidgets.mask_viewer_bin_file.write(final_path)
             print(f'mask_viewer: Finish: Save table: {final_path}')
 
     def clear_table(table: QTableWidget):
+        nonlocal mask_column_keys
         qtwidgets.mask_viewer_bin_file = None
+        mask_column_keys = []
         table.clear()
         table.setRowCount(0)
         table.setColumnCount(0)

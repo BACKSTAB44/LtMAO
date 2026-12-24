@@ -185,12 +185,16 @@ class Storage:
     # lookup view used by the rest of LtMAO.
     custom_hashtables = {}
     _loaded_signatures = {}
+    _mask_viewer_hash_signature = None
+    _mask_viewer_hash_cache = {}
+    _mask_viewer_hash_missing = set()
     bin_hashes = Bin_Hashes()
 
     def read_all_hashes(): CustomHashes.read_all_hashes()
     def read_wad_hashes(): CustomHashes.read_wad_hashes()
     def read_bin_hashes(): CustomHashes.read_bin_hashes()
     def read_hashes_for_bin(obj): return CustomHashes.read_hashes_for_bin(obj)
+    def read_mask_viewer_hashes(keys): return CustomHashes.read_mask_viewer_hashes(keys)
     def free_all_hashes(): CustomHashes.free_all_hashes()
     def free_wad_hashes(): CustomHashes.free_wad_hashes()
     def free_bin_hashes(): CustomHashes.free_bin_hashes()
@@ -1188,6 +1192,51 @@ class CustomHashes:
                         'utf-8', errors='replace'
                     )
         return table
+
+    @staticmethod
+    def read_mask_viewer_hashes(mask_hashes):
+        """Resolve Mask Viewer column names using hashes.binhashes.txt only.
+
+        Cache hits and misses while the three source files remain unchanged.
+        Source priority matches the normal hash layering:
+        extracted, then CDTB, then custom.
+        """
+        filename = 'hashes.binhashes.txt'
+        wanted = {
+            value for value in mask_hashes
+            if isinstance(value, str) and len(value) == 8
+        }
+        if not wanted:
+            return {}
+
+        paths = (
+            lepath.join(ExtractedHashes.local_dir, filename),
+            lepath.join(CDTBHashes.local_dir, filename),
+            lepath.join(CustomHashes.local_dir, filename),
+        )
+        signature = (paths, CustomHashes._file_signature(paths))
+        if Storage._mask_viewer_hash_signature != signature:
+            Storage._mask_viewer_hash_signature = signature
+            Storage._mask_viewer_hash_cache = {}
+            Storage._mask_viewer_hash_missing = set()
+
+        cache = Storage._mask_viewer_hash_cache
+        missing = Storage._mask_viewer_hash_missing
+        remaining = wanted.difference(cache).difference(missing)
+
+        # This deliberately opens no other hash table, and stops checking
+        # lower-priority sources as soon as every requested key is found.
+        for path in paths:
+            if not remaining:
+                break
+            found = CustomHashes._read_matching_table(
+                path, filename, remaining
+            )
+            cache.update(found)
+            remaining.difference_update(found)
+
+        missing.update(remaining)
+        return {key: cache[key] for key in wanted if key in cache}
 
     @staticmethod
     def _collect_bin_hashes(value, hashes32, hashes64, seen):

@@ -196,6 +196,29 @@ def _save_update_check_cache(root, sha, version):
             pass
 
 
+def remote_branch_version_fast(session=None):
+    """Read the branch version with one cache-busted request.
+
+    This is only for the startup notification. The actual update still uses
+    find_release() and its immutable commit/tree verification before staging.
+    """
+    session = session or _session()
+    url = f'{RAW_URL}/{REPO}/{BRANCH}/{VERSION_FILE}'
+    response = session.get(
+        f'{url}?_={time.time_ns()}',
+        headers={
+            'Cache-Control': 'no-cache',
+            'Pragma': 'no-cache',
+        },
+        timeout=(3, 8),
+    )
+    response.raise_for_status()
+    version = response.text.strip()
+    if not version:
+        raise UpdateError('The latest LtMAO version file is empty.')
+    return version
+
+
 def remote_branch_version(session=None, root=None):
     """Return the current branch version without downloading its history/tree.
 

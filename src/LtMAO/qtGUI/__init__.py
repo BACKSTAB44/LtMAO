@@ -128,7 +128,15 @@ def read_background_rgba(path):
 
 
 def load_theme_pixmap(path):
-    """Build a complete QPixmap synchronously so no black frame is shown."""
+    """Load the complete background before showing the window, avoiding extra copies."""
+    # Qt can load WebP directly on builds with its image-format plugin. This
+    # avoids Pillow conversion and multiple full-image memory copies.
+    pixmap = QPixmap(path)
+    if not pixmap.isNull():
+        return pixmap
+
+    # Keep the Pillow path as a compatibility fallback for builds without
+    # Qt's WebP image-format support.
     width, height, pixels = read_background_rgba(path)
     image = QImage(
         pixels,

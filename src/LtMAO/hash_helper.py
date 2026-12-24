@@ -1617,9 +1617,10 @@ class CustomHashes:
         print('hash_helper: Finish: Clear Custom Hashes.')
 
 
-def init():
-    # Startup sync and the first GUI page can request initialization together.
-    # Keep path resolution and directory creation as one small, idempotent step.
+def init(create_dirs=True):
+    # Resolve configured paths independently from creating their directories.
+    # The first GUI page can therefore be built without touching pref/hashes;
+    # the startup sync creates the directories after the window is visible.
     with _HASH_INIT_LOCK:
         def resolve_path(value):
             return value if os.path.isabs(value) else os.path.abspath(os.path.join(ROOT_DIR, value))
@@ -1638,6 +1639,7 @@ def init():
             setting.get('CustomHashes.local_dir', CustomHashes.local_dir)
         )
 
-        os.makedirs(CDTBHashes.local_dir, exist_ok=True)
-        os.makedirs(ExtractedHashes.local_dir, exist_ok=True)
-        os.makedirs(CustomHashes.local_dir, exist_ok=True)
+        if create_dirs:
+            os.makedirs(CDTBHashes.local_dir, exist_ok=True)
+            os.makedirs(ExtractedHashes.local_dir, exist_ok=True)
+            os.makedirs(CustomHashes.local_dir, exist_ok=True)

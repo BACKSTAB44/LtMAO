@@ -2837,6 +2837,9 @@ def build_troygrade(widget: QWidget):
     import os
     from .. import troygrade
 
+    default_folder = setting.get("qtGUI.default_folder", "")
+    dialog_folders = {"input": default_folder, "output": ""}
+
     layout = QVBoxLayout()
     layout.setContentsMargins(8, 8, 8, 8)
     layout.setSpacing(6)
@@ -2867,7 +2870,7 @@ def build_troygrade(widget: QWidget):
     dest_edit = QLineEdit()
     dest_edit.setReadOnly(True)
     dest_edit.setPlaceholderText("Used by Extract / Extract All")
-    dest_edit.setText(setting.get("troygrade.output_folder", ""))
+    dest_edit.setText("")
     dest_row.addWidget(dest_edit, 1)
     dest_button = QToolButton()
     dest_button.setText("Browse…")
@@ -3085,33 +3088,31 @@ def build_troygrade(widget: QWidget):
     def choose_files():
         paths, _ = QFileDialog.getOpenFileNames(
             widget, "Select Troybin files",
-            setting.get("troygrade.input_folder", setting.get("qtGUI.default_folder", "")),
+            dialog_folders["input"] or default_folder,
             "Troybin Files (*.troybin)"
         )
         if paths:
-            setting.set("troygrade.input_folder", os.path.dirname(paths[0]))
-            setting.save()
+            dialog_folders["input"] = os.path.dirname(paths[0])
             add_paths(paths)
 
     def choose_folder():
         path = QFileDialog.getExistingDirectory(
             widget, "Select Troybin folder",
-            setting.get("troygrade.input_folder", setting.get("qtGUI.default_folder", ""))
+            dialog_folders["input"] or default_folder
         )
         if path:
-            setting.set("troygrade.input_folder", path)
-            setting.save()
+            dialog_folders["input"] = path
             add_paths([path])
 
     def choose_destination():
         path = QFileDialog.getExistingDirectory(
             widget, "Select BIN output folder",
-            dest_edit.text() or setting.get("troygrade.output_folder", setting.get("troygrade.input_folder", setting.get("qtGUI.default_folder", "")))
+            dest_edit.text().strip() or dialog_folders["output"]
+            or dialog_folders["input"] or default_folder
         )
         if path:
             dest_edit.setText(path)
-            setting.set("troygrade.output_folder", path)
-            setting.save()
+            dialog_folders["output"] = path
 
     def clear_list():
         records.clear()
@@ -3203,13 +3204,13 @@ def build_troygrade(widget: QWidget):
         if not output_dir:
             output_dir = QFileDialog.getExistingDirectory(
                 widget, "Select BIN output folder",
-                setting.get("troygrade.output_folder", setting.get("troygrade.input_folder", setting.get("qtGUI.default_folder", "")))
+                dialog_folders["output"] or dialog_folders["input"]
+                or default_folder
             )
             if not output_dir:
                 return
             dest_edit.setText(output_dir)
-            setting.set("troygrade.output_folder", output_dir)
-            setting.save()
+            dialog_folders["output"] = output_dir
 
         source_dirs = [os.path.dirname(path) for path in paths]
         try:

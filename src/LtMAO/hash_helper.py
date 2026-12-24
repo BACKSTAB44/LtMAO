@@ -194,6 +194,7 @@ class Storage:
     def read_wad_hashes(): CustomHashes.read_wad_hashes()
     def read_bin_hashes(): CustomHashes.read_bin_hashes()
     def read_hashes_for_bin(obj): return CustomHashes.read_hashes_for_bin(obj)
+    def read_hashes_for_wad(obj): return CustomHashes.read_hashes_for_wad(obj)
     def read_mask_viewer_hashes(keys): return CustomHashes.read_mask_viewer_hashes(keys)
     def free_all_hashes(): CustomHashes.free_all_hashes()
     def free_wad_hashes(): CustomHashes.free_wad_hashes()
@@ -1323,6 +1324,44 @@ class CustomHashes:
 
         remaining = set(hashes64)
         for filename in reversed(WAD_HASHES):
+            table = {}
+            for directory in source_dirs:
+                if not remaining:
+                    break
+                found = CustomHashes._read_matching_table(
+                    lepath.join(directory, filename), filename, remaining
+                )
+                table.update(found)
+                remaining.difference_update(found)
+            hashtables[filename] = table
+
+        return hashtables
+
+    @staticmethod
+    def read_hashes_for_wad(obj):
+        """Load only game/LCU mappings referenced by this WAD's chunk TOC.
+
+        Preserve the existing WAD lookup order (LCU before game) and the
+        extracted/CDTB/custom source precedence without building dictionaries
+        for unrelated archive paths.
+        """
+        wanted = {
+            chunk.hash for chunk in obj.chunks
+            if isinstance(chunk.hash, str)
+            and len(chunk.hash) == 16
+        }
+        if not wanted:
+            return {filename: {} for filename in ALL_HASHES}
+
+        hashtables = {filename: {} for filename in ALL_HASHES}
+        source_dirs = (
+            ExtractedHashes.local_dir,
+            CDTBHashes.local_dir,
+            CustomHashes.local_dir,
+        )
+
+        for filename in reversed(WAD_HASHES):
+            remaining = set(wanted)
             table = {}
             for directory in source_dirs:
                 if not remaining:

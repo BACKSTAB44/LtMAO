@@ -2359,7 +2359,7 @@ Steps to install lemon3d maya:
     2. Click Install button below, select Documents/maya/<version> folder to install lemon3d.
     3. Open maya, on toolbar select Windows -> Settings/Preferences -> Plug-in Manager. 
     4. Tick Loaded/Auto Load on lemon3d.py inside Plug-in Manager panel.
-Note: lemon3d is bundled with LtMAO-nxt. Keep the full application folder intact; do not delete or move the `src/LtMAO` package. 
+Note: lemon3d is bundled with LtMAO. Keep the full application folder intact; do not delete or move the `src/LtMAO` package. 
       otherwise lemon3d need to reinstalled through below button again.                
 """))
     button = QToolButton()
@@ -3859,7 +3859,7 @@ def build_setting(widget: QWidget):
     layout2.addWidget(minimize_to_tray_checkbox)
     layout2.addWidget(
         QLabel(
-            'Use the title-bar minimize button to hide LtMAO-nxt in the system tray.'
+            'Use the title-bar minimize button to hide LtMAO in the system tray.'
         )
     )
     layout2.addStretch()
@@ -3892,7 +3892,7 @@ def build_setting(widget: QWidget):
     # restart + update + support
     layout2 = QHBoxLayout()
     button = QToolButton()
-    button.setText('♻️ Restart LtMAO-nxt')
+    button.setText('♻️ Restart LtMAO')
     def restart_cmd():
         import subprocess
         from . import updater_ui
@@ -3916,11 +3916,11 @@ def build_setting(widget: QWidget):
                 close_fds=True,
             )
         except OSError as error:
-            print(f'Restart LtMAO-nxt: Error: Could not launch: {error}')
+            print(f'Restart LtMAO: Error: Could not launch: {error}')
             QMessageBox.warning(
                 widget,
                 'Restart failed',
-                f'Could not start LtMAO-nxt:\n\n{error}\n\n'
+                f'Could not start LtMAO:\n\n{error}\n\n'
                 'The current instance will remain open.',
             )
             return

@@ -1316,6 +1316,7 @@ def build_mask_viewer(widget: QWidget):
         elif result_is_current(result):
             preload['result'] = result
             preload['error'] = None
+            preload['requested'] = False
             if preload['pending_load']:
                 preload['pending_load'] = False
                 load_button.setEnabled(True)
@@ -1474,15 +1475,20 @@ def build_mask_viewer(widget: QWidget):
             return
 
         preload['pending_load'] = True
-        preload['requested'] = True
         load_button.setEnabled(False)
         load_button.setText('⌛ Loading...')
         debounce_timer.stop()
 
-        # If the worker is already parsing or resolving hashes, just wait for
-        # that exact operation. Never start a duplicate parse/hash scan.
+        # If this selection is already being prepared, attach to that work.
+        # Only queue another preload when the active worker belongs to an
+        # older selection whose result will be discarded.
         if preload['active']:
+            preload['requested'] = (
+                preload['active_generation'] != preload['generation']
+            )
             return
+
+        preload['requested'] = True
         start_preload()
 
     def save_table():

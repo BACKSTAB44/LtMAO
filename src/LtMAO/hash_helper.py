@@ -1,10 +1,10 @@
 # requests costs ~0.5 s to import on Windows. It is imported lazily inside the
 # sync worker so importing hash_helper never delays the GUI.
-import os, os.path, json, hashlib, traceback, threading, sys
+import os, os.path, json, hashlib, threading, sys
 from time import time
 from operator import itemgetter
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
-from . import lepath, pyRitoFile, setting
+from concurrent.futures import Future, ThreadPoolExecutor, wait, FIRST_COMPLETED
+from . import hash_github, lepath, pyRitoFile, setting
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
@@ -23,6 +23,60 @@ def _startup_log(message):
         stream.flush()
     except Exception:
         pass
+
+
+class _SyncLog:
+    """Console output of one hash sync: a start line once data arrives, the
+    running total every few seconds, and nothing per file or per chunk."""
+    INTERVAL_SECONDS = 5
+
+    def __init__(self, total_files):
+        self.total_files = total_files
+        self.files_done = 0
+        self.bytes = 0
+        self.started = time()
+        self._lock = threading.Lock()
+        self._finished = threading.Event()
+        self._reporter = None
+        self._fallback_reported = False
+
+    def add(self, size):
+        with self._lock:
+            self.bytes += size
+            if self._reporter is None:
+                _startup_log('hash_helper: Start: Downloading hashes.')
+                self._reporter = threading.Thread(target=self._report, daemon=True)
+                self._reporter.start()
+
+    def _report(self):
+        while not self._finished.wait(self.INTERVAL_SECONDS):
+            if self.bytes < 64 * 1024:    # only keep-alive messages so far
+                _startup_log('hash_helper: Downloading: waiting for the server.')
+                continue
+            _startup_log(
+                f'hash_helper: Downloading: {to_human(self.bytes)} so far, '
+                f'{self.files_done} of {self.total_files} files done.'
+            )
+
+    def file_done(self):
+        with self._lock:
+            self.files_done += 1
+
+    def fallback(self, error):
+        with self._lock:
+            if self._fallback_reported:
+                return
+            self._fallback_reported = True
+        reason = error if isinstance(error, RuntimeError) else type(error).__name__
+        _startup_log(
+            f'hash_helper: GitHub download failed ({reason}); '
+            f'using raw.communitydragon.org instead.'
+        )
+
+    def stop(self):
+        self._finished.set()
+        if self._reporter is not None:
+            self._reporter.join()
 
 
 def get_hash_separator(filename):
@@ -250,17 +304,74 @@ class CDTBHashes:
     ETAG = {}
     _sync_lock = threading.Lock()
 
+    GITHUB_DOWNLOADS = 8    # at the same time
+
     @staticmethod
     def sync_hashes(*filenames, changed_files=None):
         sync_success = {}
         sync_success_lock = threading.Lock()
+        updated = []
+        errors = []
+        log = _SyncLog(len(filenames))
+        download_slots = threading.Semaphore(CDTBHashes.GITHUB_DOWNLOADS)
+        thread_local = threading.local()
+
+        def get_session():
+            # One per thread, so connections are reused safely.
+            if not hasattr(thread_local, 'session'):
+                import requests
+                thread_local.session = requests.Session()
+            return thread_local.session
+
+        def submit(function):
+            # Daemon threads, so a download never keeps LtMAO open after closing.
+            future = Future()
+
+            def run():
+                with download_slots:
+                    try:
+                        future.set_result(function())
+                    except BaseException as error:
+                        future.set_exception(error)
+
+            threading.Thread(target=run, daemon=True).start()
+            return future
+
+        # What GitHub has now (see hash_github); None if it cannot be reached.
+        snapshot = None
+        try:
+            snapshot = hash_github.Snapshot(
+                get_session(),
+                {
+                    filename: (CDTBHashes.local_file(filename), CDTBHashes.ETAG.get(filename))
+                    for filename in filenames
+                },
+                log,
+            )
+        except Exception as e:
+            log.fallback(e)
 
         def sync_hash(filename):
             try:
-                import requests
                 local_file = CDTBHashes.local_file(filename)
+                if snapshot is not None:
+                    try:
+                        file_changed, record = snapshot.update(filename, submit, get_session)
+                        with sync_success_lock:
+                            sync_success[filename] = True
+                            CDTBHashes.ETAG[filename] = record
+                            if file_changed:
+                                updated.append(filename)
+                        log.file_done()
+                        return
+                    except Exception as e:
+                        log.fallback(e)
+
+                import requests
                 remote_file = CDTBHashes.remote_file(filename)
                 etag_local = CDTBHashes.ETAG.get(filename)
+                if etag_local and etag_local.startswith(('git:', 'github:')):
+                    etag_local = None
                 local_exists = os.path.isfile(local_file)
                 file_changed = False
 
@@ -280,9 +391,7 @@ class CDTBHashes:
                         if local_exists:
                             with sync_success_lock:
                                 sync_success[filename] = True
-                            _startup_log(
-                                f'hash_helper: Finish: Sync hash: {local_file}'
-                            )
+                            log.file_done()
                             return
                         raise RuntimeError(
                             f'Received HTTP 304 without a local hash table: {filename}'
@@ -309,24 +418,11 @@ class CDTBHashes:
                         os.makedirs(os.path.dirname(local_file), exist_ok=True)
                         temp_file = local_file + '.download.tmp'
                         try:
-                            bytes_downloaded = 0
-                            chunk_size = 1024**2
-                            bytes_downloaded_log = 0
-                            bytes_downloaded_log_limit = 1024**2
+                            log.add(0)
                             with open(temp_file, 'wb') as output:
-                                for chunk in response.iter_content(chunk_size):
-                                    if not chunk:
-                                        continue
-                                    chunk_length = len(chunk)
-                                    bytes_downloaded += chunk_length
+                                for chunk in response.iter_content(256 * 1024):
                                     output.write(chunk)
-                                    bytes_downloaded_log += chunk_length
-                                    if bytes_downloaded_log > bytes_downloaded_log_limit:
-                                        _startup_log(
-                                            f'hash_helper: Downloading: {remote_file}: '
-                                            f'{to_human(bytes_downloaded)}'
-                                        )
-                                        bytes_downloaded_log = 0
+                                    log.add(len(chunk))
                             same_content = (
                                 local_exists and _files_equal(temp_file, local_file)
                             )
@@ -348,16 +444,13 @@ class CDTBHashes:
 
                 with sync_success_lock:
                     sync_success[filename] = True
-                    if file_changed and changed_files is not None:
-                        changed_files.append(filename)
-                _startup_log(f'hash_helper: Finish: Sync hash: {local_file}')
+                    if file_changed:
+                        updated.append(filename)
+                log.file_done()
             except Exception as e:
                 with sync_success_lock:
                     sync_success[filename] = False
-                _startup_log(
-                    f'hash_helper: Error: Sync hash: {filename}: {e}'
-                )
-                _startup_log(traceback.format_exc())
+                    errors.append(e)
             
         threads = [
             threading.Thread(
@@ -370,7 +463,30 @@ class CDTBHashes:
             thread.start()
         for thread in threads:
             thread.join()
-        return all(sync_success.get(filename, False) for filename in filenames)
+        if snapshot is not None:
+            snapshot.close()
+        log.stop()
+
+        if changed_files is not None:
+            changed_files.extend(updated)
+        failed = sum(not sync_success.get(filename, False) for filename in filenames)
+        if failed:
+            # One line, not one per file: they usually share a cause.
+            reason = errors[0] if errors else 'unknown error'
+            if not isinstance(reason, (RuntimeError, OSError)) or hasattr(reason, 'request'):
+                reason = type(reason).__name__
+            _startup_log(
+                f'hash_helper: Error: {failed} of {len(filenames)} hash files could '
+                f'not be downloaded ({reason}); will try again next launch.'
+            )
+        elif updated:
+            _startup_log(
+                f'hash_helper: Finish: Updated {len(updated)} of {len(filenames)} hash files '
+                f'({to_human(log.bytes)} in {time() - log.started:.0f}s).'
+            )
+        else:
+            _startup_log('hash_helper: Finish: Hashes are up to date.')
+        return not failed
 
     @staticmethod
     def sync_all(force=False, report_up_to_date=False):
@@ -451,10 +567,6 @@ class CDTBHashes:
                 # untouched files from edits made before this upgrade, so force
                 # one unconditional refresh of the six authoritative CDTB tables.
                 modified_tables = list(ALL_HASHES)
-                _startup_log(
-                    'hash_helper: Previous sync has no local table snapshot; '
-                    'refreshing CDTB tables once.'
-                )
 
             if (
                 not force
@@ -466,28 +578,22 @@ class CDTBHashes:
             ):
                 age = max(0, int(time() - marker_timestamp))
                 _startup_log(
-                    f'hash_helper: Finish: Sync all hashes (local cache, '
-                    f'{age // 3600}h {(age % 3600) // 60}m old).'
+                    f'hash_helper: Finish: Hashes are up to date (checked '
+                    f'{age // 3600}h {(age % 3600) // 60}m ago).'
                 )
                 return True
-
-            if etag_fingerprint is None:
-                _startup_log(
-                    'hash_helper: ETag cache is missing or invalid; checking all hashes.'
-                )
 
             CDTBHashes.ETAG = etag_data
             for filename in modified_tables:
                 CDTBHashes.ETAG.pop(filename, None)
+            # Only worth mentioning for files that a previous sync had written.
+            if isinstance(marker_txt_files, list) and modified_tables:
                 _startup_log(
-                    f'hash_helper: Local CDTB table modified; refreshing: {filename}'
+                    f'hash_helper: Local hash files changed, checking them again: '
+                    f'{", ".join(modified_tables)}'
                 )
 
-            changed_files = []
-            sync_succeeded = CDTBHashes.sync_hashes(
-                *ALL_HASHES,
-                changed_files=changed_files,
-            )
+            sync_succeeded = CDTBHashes.sync_hashes(*ALL_HASHES)
 
             # Save validators atomically, including any learned from successful
             # requests when another table failed.
@@ -520,10 +626,6 @@ class CDTBHashes:
                 marker.write(marker_bytes)
             os.replace(temporary_marker, CDTBHashes.sync_marker_path)
 
-            if report_up_to_date and sync_succeeded and not changed_files:
-                _startup_log('hash_helper: Hashes are already up to date.')
-            else:
-                _startup_log('hash_helper: Finish: Sync all hashes.')
             return sync_succeeded
 
 class ExtractedHashes:

@@ -38,25 +38,24 @@ class CLI:
 
     @staticmethod
     def wadunpack(src, dst):
-        from LtMAO import lepath, wad_tool, hash_helper
+        from LtMAO import lepath, wad_tool
         if dst == None:
             dst = lepath.ext(src, '.wad.client', '.wad')
-        hash_helper.Storage.read_wad_hashes()
-        wad_tool.unpack(src, dst, hash_helper.Storage.hashtables)
-        hash_helper.Storage.free_wad_hashes()
+        wad_tool.unpack(src, dst, wad_tool.read_hashtables([src]))
 
     @staticmethod
     def wadunpack_all(src, dst):
-        from LtMAO import lepath, wad_tool, hash_helper
+        from LtMAO import lepath, wad_tool
         import os
-        hash_helper.Storage.read_wad_hashes()
-        for root, dirs, files in os.walk(src):
-            for file in files:
-                if file.endswith('.wad.client'):
-                    wad = lepath.join(root, file)
-                    dir = lepath.ext(wad, '.wad.client', '.wad')
-                    wad_tool.unpack(wad, dir, hash_helper.Storage.hashtables)
-        hash_helper.Storage.free_wad_hashes()
+        wads = [
+            lepath.join(root, file)
+            for root, dirs, files in os.walk(src)
+            for file in files
+            if file.endswith('.wad.client')
+        ]
+        hashtables = wad_tool.read_hashtables(wads)
+        for wad in wads:
+            wad_tool.unpack(wad, lepath.ext(wad, '.wad.client', '.wad'), hashtables)
 
     @staticmethod
     def ritobin(src, dst):

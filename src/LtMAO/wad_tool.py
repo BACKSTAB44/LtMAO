@@ -1,18 +1,41 @@
-from . import lepath, pyRitoFile
+from . import hash_helper, lepath, pyRitoFile
 import os, json, threading, time
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
-# Average compressed chunk size above which threaded extraction beats inline.
+# Threads are used when chunks average at least this many compressed bytes, or
+# when the first SAMPLE_CHUNKS take at least this long each.
 THREADED_MIN_AVG_CHUNK_BYTES = 256 * 1024
+THREADED_MIN_SECONDS_PER_CHUNK = 0.00025
+SAMPLE_CHUNKS = 64
+BATCH_CHUNKS = 16
+
+
+def read_hashtables(wad_files):
+    """Names for just the files inside `wad_files`, to pass to unpack().
+
+    Much faster and lighter than loading every row of the hash tables.
+    """
+    chunks = []
+    for wad_file in wad_files:
+        try:
+            chunks.extend(pyRitoFile.wad.WAD().read(wad_file).chunks)
+        except Exception:
+            continue    # unpack() reports the error for this file
+    # One pass over the tables covers every WAD.
+    return hash_helper.Storage.read_hashes_for_wad(pyRitoFile.wad.WAD(chunks=chunks))
 
 
 def unpack(wad_file, raw_dir, hashtables, filter=None):
     print(f'wad_tool: Start:  Unpack WAD: {wad_file}')
     wad = pyRitoFile.wad.WAD().read(wad_file)
     wad.un_hash(hashtables)
-    chunks = wad.chunks if filter is None else [
-        chunk for chunk in wad.chunks if chunk.hash in filter
-    ]
+    if filter is None:
+        chunks = wad.chunks
+    else:
+        # A set: checking every chunk against a list takes quadratic time.
+        wanted = set(filter)
+        chunks = [chunk for chunk in wad.chunks if chunk.hash in wanted]
     hashed_files = {}
     satellite_redirects = {}
     satellite_redirect_errors = {}
@@ -39,6 +62,7 @@ def unpack(wad_file, raw_dir, hashtables, filter=None):
     worker_local = threading.local()
     opened_streams = []
     streams_lock = threading.Lock()
+    stop = threading.Event()
 
     def read_chunk(chunk):
         stream = getattr(worker_local, 'stream', None)
@@ -51,24 +75,19 @@ def unpack(wad_file, raw_dir, hashtables, filter=None):
             chunk.read_data(stream)
         except Exception as error:
             if chunk.compression_type == pyRitoFile.wad.WADCompressionType.Satellite:
-                return chunk, str(error)
+                return str(error)
             raise
-        return chunk, None
+        return None
 
-    def write_chunk(result):
-        chunk, read_error = result
+    def extract(chunk):
+        """Write one chunk. Returns what belongs in the JSON reports, if any."""
+        read_error = read_chunk(chunk)
         if chunk.compression_type == pyRitoFile.wad.WADCompressionType.Satellite:
-            if read_error is None:
-                satellite_redirects[chunk.hash] = chunk.redirect
-            else:
-                satellite_redirect_errors[chunk.hash] = read_error
             chunk.free_data()
-            return
+            if read_error is None:
+                return satellite_redirects, chunk.hash, chunk.redirect
+            return satellite_redirect_errors, chunk.hash, read_error
 
-        if read_error is not None:
-            raise RuntimeError(
-                f'wad_tool: Failed to read chunk {chunk.hash}: {read_error}'
-            )
         if chunk.data is None:
             raise ValueError(
                 f'wad_tool: Chunk {chunk.hash} produced no data and is not a redirect.'
@@ -80,81 +99,107 @@ def unpack(wad_file, raw_dir, hashtables, filter=None):
             if not file_path.endswith(ext):
                 file_path += ext
 
-        should_be_hashed = (
-            len(os.path.basename(file_path)) > 255 or file_path in all_dirs
-        )
-        hashed_path = None
-        if should_be_hashed:
+        def hashed_name():
             basename = pyRitoFile.wad.WADHasher.raw_to_hex(chunk.hash)
             if chunk.extension is not None:
                 basename += f'.{chunk.extension}'
-            hashed_path = lepath.join(raw_dir, basename)
-            hashed_files[basename] = chunk.hash
-            file_path = hashed_path
+            return basename
+
+        renamed = None
+        if len(os.path.basename(file_path)) > 255 or file_path in all_dirs:
+            renamed = hashed_name()
+            file_path = lepath.join(raw_dir, renamed)
         try:
             with open(file_path, 'wb') as output:
                 output.write(chunk.data)
         except (IsADirectoryError, PermissionError):
             # Path collides with a directory that already existed on disk
             # (Windows reports this as PermissionError).
-            if hashed_path is not None or not os.path.isdir(file_path):
+            if renamed is not None or not os.path.isdir(file_path):
                 raise
-            basename = pyRitoFile.wad.WADHasher.raw_to_hex(chunk.hash)
-            if chunk.extension is not None:
-                basename += f'.{chunk.extension}'
-            hashed_files[basename] = chunk.hash
-            with open(lepath.join(raw_dir, basename), 'wb') as output:
+            renamed = hashed_name()
+            file_path = lepath.join(raw_dir, renamed)
+            with open(file_path, 'wb') as output:
                 output.write(chunk.data)
         chunk.free_data()
+        if renamed is not None:
+            return hashed_files, renamed, chunk.hash
+        return None
+
+    def extract_batch(batch):
+        results = []
+        try:
+            for chunk in batch:
+                if stop.is_set():
+                    break
+                results.append(extract(chunk))
+        except BaseException:
+            stop.set()
+            raise
+        return results
 
     completed = 0
     total = len(chunks)
     last_report = time.monotonic()
 
-    def report(force=False):
-        nonlocal last_report
+    def record(result):
+        nonlocal completed, last_report
+        if result is not None:
+            report, key, value = result
+            report[key] = value
+        completed += 1
         now = time.monotonic()
-        if force or completed % 100 == 0 or now - last_report >= 2:
+        if completed == total or completed % 100 == 0 or now - last_report >= 2:
             print(f'wad_tool: Unpack progress: {completed}/{total} chunks')
             last_report = now
 
-    # Threads only pay off when chunks are big enough that decompression
-    # dominates; for many small chunks the hand-off overhead is larger than the
-    # work (measured ~2-3x slower than serial), so extract them inline.
+    # Threads help when each file takes long (big chunks, or slow file writes
+    # such as antivirus scanning) and hurt when files are tiny and writes are
+    # fast, so decide from how long the first files actually take.
     workers = max(1, min(8, os.cpu_count() or 1))
+    # Two chunks with the same path must be written in order.
+    if workers > 1 and len({chunk.hash.lower() for chunk in chunks}) != total:
+        workers = 1
     compressed_total = sum(chunk.compressed_size or 0 for chunk in chunks)
-    use_threads = (
-        workers > 1
-        and total >= workers
-        and compressed_total / max(total, 1) >= THREADED_MIN_AVG_CHUNK_BYTES
-    )
+    big_chunks = compressed_total / max(total, 1) >= THREADED_MIN_AVG_CHUNK_BYTES
+    sample = 0 if big_chunks and workers > 1 else min(SAMPLE_CHUNKS, total)
 
     try:
-        if not use_threads:
-            for chunk in chunks:
-                write_chunk(read_chunk(chunk))
-                completed += 1
-                report(completed == total)
+        started = time.perf_counter()
+        for chunk in chunks[:sample]:
+            record(extract(chunk))
+        slow = sample > 0 and (
+            (time.perf_counter() - started) / sample >= THREADED_MIN_SECONDS_PER_CHUNK
+        )
+
+        rest = chunks[sample:]
+        if workers == 1 or not (big_chunks or slow):
+            for chunk in rest:
+                record(extract(chunk))
         else:
-            max_pending = workers * 2
-            pending = set()
-            iterator = iter(chunks)
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='wad-extract') as pool:
-                for _ in range(min(max_pending, total)):
-                    try:
-                        pending.add(pool.submit(read_chunk, next(iterator)))
-                    except StopIteration:
-                        break
-                while pending:
-                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                    for future in done:
-                        write_chunk(future.result())
-                        completed += 1
-                        report(completed == total)
-                        try:
-                            pending.add(pool.submit(read_chunk, next(iterator)))
-                        except StopIteration:
-                            pass
+                # Only a few batches are queued at a time, so closing LtMAO does
+                # not leave it unpacking the rest of the WAD in the background.
+                pending = deque()
+
+                def collect():
+                    for result in pending.popleft().result():
+                        record(result)
+
+                try:
+                    # Collected in submission order, so the JSON reports stay in
+                    # WAD order.
+                    for index in range(0, len(rest), BATCH_CHUNKS):
+                        pending.append(pool.submit(extract_batch, rest[index:index + BATCH_CHUNKS]))
+                        if len(pending) >= workers * 2:
+                            collect()
+                    while pending:
+                        collect()
+                except BaseException:
+                    stop.set()
+                    for future in pending:
+                        future.cancel()
+                    raise
     finally:
         for stream in opened_streams:
             try:

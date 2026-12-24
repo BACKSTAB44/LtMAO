@@ -2291,12 +2291,10 @@ def build_wad_tool(widget: QWidget):
         )
         if len(filepath[0]) > 0:
             def wad_thrd(): 
-                hash_helper.Storage.read_wad_hashes()
                 src = filepath[0]
                 dst = lepath.ext(src, '.wad.client', '.wad')
-                wad_tool.unpack(src, dst, hash_helper.Storage.hashtables)
+                wad_tool.unpack(src, dst, wad_tool.read_hashtables([src]))
                 print(f'wad_tool: Finish: Unpack {src}')
-                hash_helper.Storage.free_wad_hashes()
             helper.SafeThread.start('wad_tool', wad_thrd)
     button.clicked.connect(wad_to_dir)
     layout2.addWidget(button)
@@ -2402,17 +2400,20 @@ def build_wad_tool(widget: QWidget):
         if len(final_paths) > 0:
             def wad_thrd():
                 print('wad_tool: Start: Load WADs.')
-                hash_helper.Storage.read_wad_hashes()
-                for wad_path in final_paths:
+                wads = []
+                for wad_path in dict.fromkeys(final_paths):
                     try:
                         if wad_path not in qtwidgets.text_wad_paths:
-                            wad = pyRitoFile.wad.WAD().read(wad_path)
-                            wad.un_hash(hash_helper.Storage.hashtables)
-                            qtwidgets.text_wad_paths.append(wad_path)
-                            qtwidgets.text_chunk_hashes.extend(chunk.hash for chunk in wad.chunks)
+                            wads.append((wad_path, pyRitoFile.wad.WAD().read(wad_path)))
                     except:
                         pass
-                hash_helper.Storage.free_wad_hashes()
+                hashtables = hash_helper.Storage.read_hashes_for_wad(pyRitoFile.wad.WAD(
+                    chunks=[chunk for _, wad in wads for chunk in wad.chunks]
+                ))
+                for wad_path, wad in wads:
+                    wad.un_hash(hashtables)
+                    qtwidgets.text_wad_paths.append(wad_path)
+                    qtwidgets.text_chunk_hashes.extend(chunk.hash for chunk in wad.chunks)
                 print('wad_tool: Finish: Load WADs.')
                 wadchunk_text.setPlainText('\n'.join(qtwidgets.text_wad_paths), '\n'.join(qtwidgets.text_chunk_hashes))
 
@@ -2471,10 +2472,10 @@ def build_wad_tool(widget: QWidget):
                 chunk_hashes = None
             if len(wad_paths) > 0:
                 def bulk_unpack_thrd():
-                    hash_helper.Storage.read_wad_hashes()
+                    hashtables = wad_tool.read_hashtables(wad_paths)
+                    wanted = None if chunk_hashes is None else set(chunk_hashes)
                     for wad_path in wad_paths:
-                        wad_tool.unpack(wad_path, dirpath, hash_helper.Storage.hashtables, filter=chunk_hashes)
-                    hash_helper.Storage.free_wad_hashes()
+                        wad_tool.unpack(wad_path, dirpath, hashtables, filter=wanted)
                     print(f'wad_tool: Finish: Unpack to {dirpath}')
                 helper.SafeThread.start('wad_tool', bulk_unpack_thrd)
     unpack_button.clicked.connect(bulk_unpack)
@@ -2495,13 +2496,12 @@ def build_wad_tool(widget: QWidget):
         def wad_thrd(): 
             # wad to dir
             if len(wad_files) > 0:
-                hash_helper.Storage.read_wad_hashes()
+                hashtables = wad_tool.read_hashtables(wad_files)
                 for wad_file in wad_files:
                     src = wad_file
                     dst = lepath.ext(src, '.wad.client', '.wad')
-                    wad_tool.unpack(src, dst, hash_helper.Storage.hashtables)
+                    wad_tool.unpack(src, dst, hashtables)
                     print(f'wad_tool: Finish: Unpack {src}')
-                hash_helper.Storage.free_wad_hashes()
             # dir to wad
             if len(wad_dirs) > 0:
                 for wad_dir in wad_dirs:

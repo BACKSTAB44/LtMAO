@@ -122,8 +122,14 @@ def _apply_delta(base, delta):
     return bytes(out)
 
 
-def parse_pack(data):
-    """Return {sha_hex: (type_name, content)} for every object in a pack."""
+def parse_pack(data, bases=None, keep=None):
+    """Return {sha_hex: (type_name, content)} for every object in a pack.
+
+    `bases` is for thin packs: {blob sha: function returning its content} of
+    files the caller already has. Deltas that need something else are left out.
+    To save memory, `keep(sha, content)` can store each file elsewhere and
+    return a function that reads it back; that function is then its content.
+    """
     if data[:4] != b'PACK' or len(data) < 12:
         raise GitProtocolError('Not a git pack.')
     count = int.from_bytes(data[8:12], 'big')
@@ -133,12 +139,21 @@ def parse_pack(data):
     by_offset = {}   # offset -> (type_no, content)
     by_sha = {}      # sha -> (type_name, content)
     pending = []     # deltas whose base has not been seen yet
+
+    def register(offset, type_no, content):
+        name = _TYPE_NAMES[type_no]
+        sha = hashlib.sha1(b'%s %d\0' % (name, len(content)) + content).hexdigest()
+        if keep is not None and name == b'blob':
+            content = keep(sha, content)
+        by_offset[offset] = (type_no, content)
+        by_sha[sha] = (type_no, content)
+
     for _ in range(count):
         start = pos
         obj_type, _size, pos = _read_varint_header(data, pos)
         if obj_type in _TYPE_NAMES:
             content, pos = _inflate(data, pos)
-            by_offset[start] = (obj_type, content)
+            register(start, obj_type, content)
         elif obj_type == 6:      # OFS_DELTA
             byte = data[pos]
             pos += 1
@@ -157,15 +172,6 @@ def parse_pack(data):
         else:
             raise GitProtocolError('Unsupported object type in pack.')
 
-    def register(offset, type_no, content):
-        by_offset[offset] = (type_no, content)
-        name = _TYPE_NAMES[type_no]
-        sha = hashlib.sha1(b'%s %d\0' % (name, len(content)) + content).hexdigest()
-        by_sha[sha] = (type_no, content)
-
-    for offset, (type_no, content) in list(by_offset.items()):
-        register(offset, type_no, content)
-
     progress = True
     while pending and progress:
         progress = False
@@ -175,13 +181,16 @@ def parse_pack(data):
                 base = by_offset.get(base_ref[1])
             else:
                 base = by_sha.get(base_ref[1])
+                if base is None and bases and base_ref[1] in bases:
+                    base = (3, bases[base_ref[1]])
             if base is None:
                 remaining.append((offset, base_ref, delta))
                 continue
-            register(offset, base[0], _apply_delta(base[1], delta))
+            content = base[1]() if callable(base[1]) else base[1]
+            register(offset, base[0], _apply_delta(content, delta))
             progress = True
         pending = remaining
-    if pending:
+    if pending and bases is None:
         raise GitProtocolError('Pack has deltas with missing bases.')
     return {sha: (_TYPE_NAMES[t], c) for sha, (t, c) in by_sha.items()}
 
@@ -266,10 +275,26 @@ class GitRemote:
 
     def fetch_history(self, sha, depth):
         """Fetch `depth` commits (and their directory trees, no file data)."""
-        data = self._request('fetch', [
+        return parse_pack(self._fetch_pack([
             'no-progress', 'ofs-delta', 'filter blob:none',
             f'deepen {depth}', f'want {sha}', 'done',
-        ])
+        ]))
+
+    def fetch_update(self, sha, old_shas, bases, keep=None):
+        """Fetch what changed up to `sha` from the commits in `old_shas`, as
+        differences against the files given in `bases` (see parse_pack)."""
+        return parse_pack(self._fetch_pack(
+            ['thin-pack', 'no-progress', 'ofs-delta']
+            # Only those commits' own files are here, not their history.
+            + [f'shallow {old}' for old in old_shas]
+            + [f'want {sha}']
+            + [f'have {old}' for old in old_shas]
+            # The newest commit only, not every version in between.
+            + ['deepen 1', 'done']
+        ), bases, keep)
+
+    def _fetch_pack(self, args):
+        data = self._request('fetch', args)
         pack = bytearray()
         in_pack = False
         for kind, payload in iter_pkts(data):
@@ -285,4 +310,4 @@ class GitRemote:
                 raise GitProtocolError(chunk.decode(errors='replace').strip())
         if not pack:
             raise GitProtocolError('The git server sent no data.')
-        return parse_pack(bytes(pack))
+        return bytes(pack)

@@ -369,6 +369,7 @@ def _refresh_changelog():
     """Refresh the remote changelog without holding up the cached display."""
     import requests
 
+    cached_text = None
     local_file = './pref/changelog.txt'
     etag_file = './pref/changelog_etag.txt'
 
@@ -436,10 +437,16 @@ def _refresh_changelog():
 
     except Exception as error:
         print(f'get_changelog: Error: {error}; keeping the cached changelog.')
+        if cached_text is None:
+            qtwidgets.changelog_bridge.text_ready.emit(
+                'get_changelog: Error: Download changelog failed, no local changelog to read.'
+            )
 
 
 def sync_changelog():
     """Load the local changelog immediately and refresh it separately if stale."""
+    import time
+
     local_file = './pref/changelog.txt'
     cached_text = None
 
@@ -456,7 +463,7 @@ def sync_changelog():
         print('qtGUI: Finish: Sync changelog.')
 
         try:
-            cache_age = max(0.0, __import__('time').time() - os.path.getmtime(local_file))
+            cache_age = max(0.0, time.time() - os.path.getmtime(local_file))
         except OSError:
             cache_age = CHANGELOG_CACHE_MAX_AGE + 1
 

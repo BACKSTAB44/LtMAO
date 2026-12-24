@@ -609,7 +609,13 @@ def on_page_id_changed(event, page_id):
             else:
                 c.widget.setChecked(False)
 
-    if setting.get('qtGUI.page_id', None) != page_id:
+    stored_page_id = setting.get('qtGUI.page_id', None)
+    default_page_id = all[0].page_id if all else 100
+    # Do not create pref/settings.json merely to persist the default page.
+    # Non-default selections and corrections to stored values are persisted.
+    if stored_page_id != page_id and (
+        stored_page_id is not None or page_id != default_page_id
+    ):
         setting.set('qtGUI.page_id', page_id)
         setting.save()
 
@@ -725,7 +731,7 @@ all = [
 
 def build_hash_helper(widget: QWidget):
     from .. import hash_helper, pyRitoFile
-    hash_helper.init()
+    hash_helper.init(create_dirs=False)
 
     layout = QVBoxLayout()
 
@@ -764,6 +770,10 @@ def build_hash_helper(widget: QWidget):
             )
 
         def calculate_sizes():
+            # Directory creation and recursive scans run only after the GUI
+            # has been shown. The startup hash-sync worker may call init too;
+            # its lock keeps path setup and directory creation consistent.
+            hash_helper.init()
             calculators = (
                 hash_helper.CDTBHashes.calculate_size,
                 hash_helper.ExtractedHashes.calculate_size,
@@ -827,12 +837,16 @@ def build_hash_helper(widget: QWidget):
             refresh_hash_sizes()
 
     def open_hash_path(hash_id):
-        if hash_id == 0:
-            os.startfile(lepath.abs(hash_helper.CDTBHashes.local_dir))
-        elif hash_id == 1:
-            os.startfile(lepath.abs(hash_helper.ExtractedHashes.local_dir))
-        else:
-            os.startfile(lepath.abs(hash_helper.CustomHashes.local_dir))
+        paths = (
+            hash_helper.CDTBHashes.local_dir,
+            hash_helper.ExtractedHashes.local_dir,
+            hash_helper.CustomHashes.local_dir,
+        )
+        path = lepath.abs(paths[hash_id])
+        # On a fresh install these directories are created after the first
+        # frame; preserve the Open button's original create-if-missing behavior.
+        os.makedirs(path, exist_ok=True)
+        os.startfile(path)
     
     for hash_id, hash_name in enumerate(hash_names):
         layout2 = QHBoxLayout()
@@ -852,8 +866,9 @@ def build_hash_helper(widget: QWidget):
         layout2.addWidget(button, stretch=1)
         layout.addLayout(layout2)
 
-    # Directory size scans can touch thousands of files. Keep them off the UI thread.
-    refresh_hash_sizes()
+    # Defer directory creation and recursive size scans until the event
+    # loop resumes after the complete first window has been shown.
+    QTimer.singleShot(0, refresh_hash_sizes)
 
     layout2 = QHBoxLayout()
     button = QToolButton()
@@ -1029,7 +1044,7 @@ def build_hash_helper(widget: QWidget):
 
 def build_mask_viewer(widget: QWidget):
     from .. import hash_helper, mask_viewer, pyRitoFile, file_inspector
-    hash_helper.init()
+    hash_helper.init(create_dirs=False)
     layout = QVBoxLayout()
 
     # Browse layout.
@@ -2257,7 +2272,7 @@ def build_bumpath(widget: QWidget):
 
 def build_wad_tool(widget: QWidget):
     from .. import hash_helper, pyRitoFile, wad_tool
-    hash_helper.init()
+    hash_helper.init(create_dirs=False)
     layout = QVBoxLayout()
 
     qtwidgets.text_wad_paths = []

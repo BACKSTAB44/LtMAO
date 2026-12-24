@@ -67,6 +67,33 @@ class _BumpathScanBridge(QObject):
 
 
 
+class _MaskViewerPreloadBridge(QObject):
+    """Deliver Mask Viewer preload stages to the Qt thread."""
+    parsed = Signal(int, object, object)
+    completed = Signal(int, object, object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.parsed_callback = None
+        self.completed_callback = None
+        self.parsed.connect(
+            self._dispatch_parsed, Qt.ConnectionType.QueuedConnection
+        )
+        self.completed.connect(
+            self._dispatch_completed, Qt.ConnectionType.QueuedConnection
+        )
+
+    @Slot(int, object, object)
+    def _dispatch_parsed(self, generation, result, error):
+        if self.parsed_callback is not None:
+            self.parsed_callback(generation, result, error)
+
+    @Slot(int, object, object)
+    def _dispatch_completed(self, generation, result, error):
+        if self.completed_callback is not None:
+            self.completed_callback(generation, result, error)
+
+
 class _BumpathWorkerClient(QObject):
     """Small asynchronous RPC client for one persistent Bumpath process."""
 
@@ -1003,113 +1030,147 @@ def build_mask_viewer(widget: QWidget):
     from .. import hash_helper, mask_viewer, pyRitoFile, file_inspector
     hash_helper.init()
     layout = QVBoxLayout()
-    
-    # browse layout
+
+    # Browse layout.
     layout2 = QGridLayout()
+
     def browse(line, title, file_type):
         dialog = QFileDialog()
         filepath = dialog.getOpenFileName(
-            widget, 
+            widget,
             title,
             setting.get('qtGUI.default_folder', ''),
             f'{file_type} Files (*.{file_type.lower()})'
         )
-        if len(filepath[0]) > 0:
-            final_path = filepath[0]
-            line.setText(final_path)
-    # skl
+        if filepath[0]:
+            line.setText(filepath[0])
+
     skl_line = QLineEdit()
     layout2.addWidget(skl_line, 0, 0)
     button = QToolButton()
-    button.setText('🦴 Browse SKL')    
+    button.setText('🦴 Browse SKL')
     button.setMinimumWidth(260)
-    button.clicked.connect(lambda event, line=skl_line: browse(line, 'Select SKL', 'SKL'))
+    button.clicked.connect(
+        lambda event, line=skl_line:
+            browse(line, 'Select SKL', 'SKL')
+    )
     layout2.addWidget(button, 0, 1)
-    # bin
+
     anm_bin_line = QLineEdit()
     layout2.addWidget(anm_bin_line, 1, 0)
     button = QToolButton()
-    button.setText('📝 Browse Animation BIN')    
+    button.setText('📝 Browse Animation BIN')
     button.setMinimumWidth(260)
-    button.clicked.connect(lambda event, line=anm_bin_line: browse(line, 'Select Animation BIN', 'BIN'))
+    button.clicked.connect(
+        lambda event, line=anm_bin_line:
+            browse(line, 'Select Animation BIN', 'BIN')
+    )
     layout2.addWidget(button, 1, 1)
     layout.addLayout(layout2)
 
-    # table init 
     table = QTableWidget()
+
     class WeightValidate(QItemDelegate):
         def createEditor(self, parent, option, index):
-            w = QLineEdit(parent)
-            w.setInputMask('0.000')
-            return w
+            editor = QLineEdit(parent)
+            editor.setInputMask('0.000')
+            return editor
+
     weight_validate = WeightValidate()
     table.setItemDelegate(weight_validate)
     qtwidgets.mask_viewer_bin_file = None
     # Keep original BIN hash keys separate from human-readable headers.
     mask_column_keys = []
 
-    # action button
-    layout2 = QHBoxLayout()
-    button = QToolButton()
-    button.setText('🗿 Load')
-    button.clicked.connect(lambda event: load_table(skl_line, anm_bin_line, table))
-    layout2.addWidget(button)
-    
-    button = QToolButton()
-    button.setText('❌ Clear')
-    button.clicked.connect(lambda event: clear_table(table))
-    layout2.addWidget(button)
+    action_layout = QHBoxLayout()
+    load_button = QToolButton()
+    load_button.setText('🗿 Load')
+    action_layout.addWidget(load_button)
 
-    button = QToolButton()
-    button.setText('💾 Save as')
-    button.clicked.connect(lambda event: save_table(table))
-    layout2.addWidget(button)
+    clear_button = QToolButton()
+    clear_button.setText('❌ Clear')
+    action_layout.addWidget(clear_button)
 
-    layout2.addWidget(QLabel('💡 Correct weight value range: [0.000-1.000]'))
-    layout2.addStretch()
-    layout.addLayout(layout2)
+    save_button = QToolButton()
+    save_button.setText('💾 Save as')
+    action_layout.addWidget(save_button)
 
+    action_layout.addWidget(
+        QLabel('💡 Correct weight value range: [0.000-1.000]')
+    )
+    action_layout.addStretch()
+    layout.addLayout(action_layout)
     layout.addWidget(table, stretch=1)
 
-    # action cmds
-    def load_table(skl_line, anm_bin_line, table: QTableWidget):
-        nonlocal mask_column_keys
-        skl_path = skl_line.text()
-        animation_path = anm_bin_line.text()
+    # A preload is split into two stages. Parsing produces reusable BIN/SKL
+    # data first; hash-name resolution then runs independently. Pressing Load
+    # during stage two only waits for that lookup and never parses the files
+    # again.
+    preload = {
+        'generation': 0,
+        'active': False,
+        'active_generation': None,
+        'phase': None,
+        'requested': False,
+        'pending_load': False,
+        'parsed': None,
+        'result': None,
+        'error': None,
+    }
 
-        # SKL joint names are already stored as strings inside the SKL.
-        with file_inspector._mapped_file(skl_path) as mapped:
-            skl_file = file_inspector._read_parser(
-                skl_path, pyRitoFile.skl.SKL(), 'read', mapped
-            )
-        joint_names = [
-            f'[{joint_id}] {joint.name}'
-            for joint_id, joint in enumerate(skl_file.joints)
-        ]
-
-        # Parse the Animation BIN with memory mapping and the fast HASH-width
-        # path. Keep its original hashes intact for safe saving.
-        with file_inspector._mapped_file(animation_path) as mapped:
-            bin_file = file_inspector._read_parser(
-                animation_path, pyRitoFile.bin.BIN(), 'read', mapped,
-                fast_hash_width=True,
-            )
-
-        # Only maskData map keys become column names. Read only
-        # hashes.binhashes.txt; no other hash table is accessed here.
-        mask_data = mask_viewer.get_weights(bin_file)
-        mask_column_keys = list(mask_data)
-        mask_name_lookup = hash_helper.Storage.read_mask_viewer_hashes(
-            mask_column_keys
+    def path_signature(path):
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return (
+            os.path.normcase(os.path.abspath(path)),
+            stat.st_size,
+            getattr(stat, 'st_mtime_ns', int(stat.st_mtime * 1_000_000_000)),
+            getattr(stat, 'st_ino', 0),
         )
-        mask_names = [
-            mask_name_lookup.get(key, key) for key in mask_column_keys
-        ]
-        weights = [mask_data[key] for key in mask_column_keys]
 
-        qtwidgets.mask_viewer_bin_file = bin_file
+    def current_paths():
+        return skl_line.text().strip(), anm_bin_line.text().strip()
 
-        # Avoid repeated repaints while creating the weight matrix.
+    def hash_file_signature():
+        filename = 'hashes.binhashes.txt'
+        paths = (
+            os.path.join(hash_helper.ExtractedHashes.local_dir, filename),
+            os.path.join(hash_helper.CDTBHashes.local_dir, filename),
+            os.path.join(hash_helper.CustomHashes.local_dir, filename),
+        )
+        return (paths, hash_helper.CustomHashes._file_signature(paths))
+
+    def parsed_is_current(parsed):
+        if not parsed:
+            return False
+        skl_path, animation_path = current_paths()
+        return (
+            parsed['skl_path'] == skl_path
+            and parsed['animation_path'] == animation_path
+            and parsed['skl_signature'] == path_signature(skl_path)
+            and parsed['animation_signature'] == path_signature(animation_path)
+        )
+
+    def result_is_current(result):
+        return (
+            result is not None
+            and parsed_is_current(result)
+            and result['hash_signature'] == hash_file_signature()
+        )
+
+    bridge = _MaskViewerPreloadBridge(widget)
+
+    def render_table(result):
+        nonlocal mask_column_keys
+        mask_column_keys = result['mask_column_keys']
+        qtwidgets.mask_viewer_bin_file = result['bin_file']
+
+        joint_names = result['joint_names']
+        mask_names = result['mask_names']
+        weights = result['weights']
+
         updates_enabled = table.updatesEnabled()
         sorting_enabled = table.isSortingEnabled()
         table.setUpdatesEnabled(False)
@@ -1133,52 +1194,350 @@ def build_mask_viewer(widget: QWidget):
             table.setSortingEnabled(sorting_enabled)
             table.setUpdatesEnabled(updates_enabled)
 
-        print(f'mask_viewer: Finish: Load table: {animation_path}')
+        print(
+            f"mask_viewer: Finish: Load table: {result['animation_path']}"
+        )
 
-    def save_table(table: QTableWidget):
+    def finish_pending_error(error):
+        preload['pending_load'] = False
+        load_button.setEnabled(True)
+        load_button.setText('🗿 Load')
+        QMessageBox.warning(
+            widget,
+            'Mask Viewer',
+            f'Could not prepare the selected files: {error}',
+        )
+
+    def start_hash_lookup(generation, parsed):
+        if preload['active']:
+            return
+        if generation != preload['generation'] or not parsed_is_current(parsed):
+            preload['parsed'] = None
+            preload['result'] = None
+            preload['requested'] = True
+            start_preload()
+            return
+
+        preload['active'] = True
+        preload['active_generation'] = generation
+        preload['phase'] = 'hashes'
+
+        def hash_worker():
+            result = None
+            error = None
+            try:
+                signature_before = hash_file_signature()
+                lookup = hash_helper.Storage.read_mask_viewer_hashes(
+                    parsed['mask_column_keys']
+                )
+                signature_after = hash_file_signature()
+
+                # If the table files changed during lookup, let the existing
+                # signature-aware cache refresh once against the new files.
+                if signature_after != signature_before:
+                    lookup = hash_helper.Storage.read_mask_viewer_hashes(
+                        parsed['mask_column_keys']
+                    )
+                    signature_after = hash_file_signature()
+
+                result = dict(parsed)
+                result['mask_names'] = [
+                    lookup.get(key, key)
+                    for key in parsed['mask_column_keys']
+                ]
+                result['hash_signature'] = signature_after
+            except Exception as exception:
+                error = str(exception) or exception.__class__.__name__
+
+            bridge.completed.emit(generation, result, error)
+
+        threading.Thread(
+            target=hash_worker,
+            name='ltmao-mask-viewer-hashes',
+            daemon=True,
+        ).start()
+
+    def apply_parsed(generation, parsed, error):
+        if preload['active_generation'] != generation:
+            return
+
+        preload['active'] = False
+        preload['active_generation'] = None
+        preload['phase'] = None
+
+        if generation != preload['generation']:
+            if preload['requested']:
+                start_preload()
+            return
+
+        if error:
+            preload['error'] = error
+            if preload['pending_load']:
+                finish_pending_error(error)
+            else:
+                print(f'mask_viewer: Error: Preload parsing: {error}')
+            return
+
+        if not parsed_is_current(parsed):
+            preload['parsed'] = None
+            preload['result'] = None
+            preload['error'] = 'The selected files changed while being read.'
+            if preload['pending_load']:
+                finish_pending_error(preload['error'])
+            return
+
+        preload['parsed'] = parsed
+        preload['result'] = None
+        preload['error'] = None
+        start_hash_lookup(generation, parsed)
+
+    def apply_hashes(generation, result, error):
+        if preload['active_generation'] != generation:
+            return
+
+        preload['active'] = False
+        preload['active_generation'] = None
+        preload['phase'] = None
+
+        if generation != preload['generation']:
+            if preload['requested']:
+                start_preload()
+            return
+
+        if error:
+            # Keep the parsed files so another Load attempt resumes at the
+            # hash stage rather than repeating SKL/BIN parsing.
+            preload['result'] = None
+            preload['error'] = error
+            if preload['pending_load']:
+                finish_pending_error(error)
+            else:
+                print(f'mask_viewer: Error: Hash preload: {error}')
+        elif result_is_current(result):
+            preload['result'] = result
+            preload['error'] = None
+            if preload['pending_load']:
+                preload['pending_load'] = False
+                load_button.setEnabled(True)
+                load_button.setText('🗿 Load')
+                render_table(result)
+        else:
+            # A hash source changed during the job. Reuse the parsed BIN and
+            # rerun only the lightweight targeted hash lookup.
+            preload['result'] = None
+            preload['error'] = None
+            start_hash_lookup(generation, preload['parsed'])
+
+    bridge.parsed_callback = apply_parsed
+    bridge.completed_callback = apply_hashes
+
+    def start_preload():
+        if preload['active']:
+            return
+
+        skl_path, animation_path = current_paths()
+        if (
+            not skl_path or not animation_path
+            or not os.path.isfile(skl_path)
+            or not os.path.isfile(animation_path)
+        ):
+            preload['requested'] = False
+            if preload['pending_load']:
+                finish_pending_error(
+                    'Select an existing SKL and Animation BIN first.'
+                )
+            return
+
+        generation = preload['generation']
+        preload['requested'] = False
+        preload['error'] = None
+
+        # If the files are already parsed, a stale/missing hash result only
+        # needs the hash stage. This is also how Load resumes after a lookup
+        # error without resetting the parsed Animation BIN.
+        if parsed_is_current(preload['parsed']):
+            if result_is_current(preload['result']):
+                if preload['pending_load']:
+                    preload['pending_load'] = False
+                    load_button.setEnabled(True)
+                    load_button.setText('🗿 Load')
+                    render_table(preload['result'])
+                return
+            start_hash_lookup(generation, preload['parsed'])
+            return
+
+        preload['parsed'] = None
+        preload['result'] = None
+        preload['active'] = True
+        preload['active_generation'] = generation
+        preload['phase'] = 'parsing'
+        skl_signature = path_signature(skl_path)
+        animation_signature = path_signature(animation_path)
+
+        def parse_worker():
+            parsed = None
+            error = None
+            try:
+                # SKL joint names are already plain strings in the SKL.
+                with file_inspector._mapped_file(skl_path) as mapped:
+                    skl_file = file_inspector._read_parser(
+                        skl_path, pyRitoFile.skl.SKL(), 'read', mapped
+                    )
+                joint_names = [
+                    f'[{joint_id}] {joint.name}'
+                    for joint_id, joint in enumerate(skl_file.joints)
+                ]
+
+                # Keep the BIN's original hashes intact for safe saving.
+                with file_inspector._mapped_file(animation_path) as mapped:
+                    bin_file = file_inspector._read_parser(
+                        animation_path, pyRitoFile.bin.BIN(), 'read', mapped,
+                        fast_hash_width=True,
+                    )
+
+                # Extract the map keys, but do not read any hash table here.
+                mask_data = mask_viewer.get_weights(bin_file)
+                mask_column_keys = list(mask_data)
+                parsed = {
+                    'skl_path': skl_path,
+                    'animation_path': animation_path,
+                    'skl_signature': skl_signature,
+                    'animation_signature': animation_signature,
+                    'bin_file': bin_file,
+                    'joint_names': joint_names,
+                    'mask_column_keys': mask_column_keys,
+                    'weights': [
+                        mask_data[key] for key in mask_column_keys
+                    ],
+                }
+                if (
+                    path_signature(skl_path) != skl_signature
+                    or path_signature(animation_path) != animation_signature
+                ):
+                    raise RuntimeError(
+                        'A selected file changed while it was being parsed.'
+                    )
+            except Exception as exception:
+                error = str(exception) or exception.__class__.__name__
+
+            bridge.parsed.emit(generation, parsed, error)
+
+        threading.Thread(
+            target=parse_worker,
+            name='ltmao-mask-viewer-parse',
+            daemon=True,
+        ).start()
+
+    def paths_changed(*_args):
+        preload['generation'] += 1
+        preload['parsed'] = None
+        preload['result'] = None
+        preload['error'] = None
+        preload['pending_load'] = False
+        preload['requested'] = False
+        debounce_timer.stop()
+        load_button.setEnabled(True)
+        load_button.setText('🗿 Load')
+
+        skl_path, animation_path = current_paths()
+        if (
+            skl_path and animation_path
+            and os.path.isfile(skl_path)
+            and os.path.isfile(animation_path)
+        ):
+            preload['requested'] = True
+            debounce_timer.start()
+
+    debounce_timer = QTimer(widget)
+    debounce_timer.setSingleShot(True)
+    debounce_timer.setInterval(180)
+    debounce_timer.timeout.connect(start_preload)
+    skl_line.textChanged.connect(paths_changed)
+    anm_bin_line.textChanged.connect(paths_changed)
+
+    def load_table():
+        skl_path, animation_path = current_paths()
+        if (
+            not skl_path or not animation_path
+            or not os.path.isfile(skl_path)
+            or not os.path.isfile(animation_path)
+        ):
+            QMessageBox.warning(
+                widget,
+                'Mask Viewer',
+                'Select an existing SKL and Animation BIN first.',
+            )
+            return
+
+        if result_is_current(preload['result']):
+            render_table(preload['result'])
+            return
+
+        preload['pending_load'] = True
+        preload['requested'] = True
+        load_button.setEnabled(False)
+        load_button.setText('⌛ Loading...')
+        debounce_timer.stop()
+
+        # If the worker is already parsing or resolving hashes, just wait for
+        # that exact operation. Never start a duplicate parse/hash scan.
+        if preload['active']:
+            return
+        start_preload()
+
+    def save_table():
+        if qtwidgets.mask_viewer_bin_file is None:
+            return
         dialog = QFileDialog()
         filepath = dialog.getSaveFileName(
-            widget, 
+            widget,
             'Save Animation BIN as',
             setting.get('qtGUI.default_folder', ''),
-            f'BIN Files (*.bin)'
+            'BIN Files (*.bin)'
         )
-        if len(filepath[0]) > 0:
+        if filepath[0]:
             final_path = filepath[0]
             mask_data = {}
-            for j, mask_key in enumerate(mask_column_keys):
+            for column, mask_key in enumerate(mask_column_keys):
                 weights = [
-                    float(table.item(i, j).text())
-                    for i in range(table.rowCount())
+                    float(table.item(row, column).text())
+                    for row in range(table.rowCount())
                 ]
                 mask_data[mask_key] = weights
-            mask_viewer.set_weights(qtwidgets.mask_viewer_bin_file, mask_data)
+            mask_viewer.set_weights(
+                qtwidgets.mask_viewer_bin_file, mask_data
+            )
             qtwidgets.mask_viewer_bin_file.write(final_path)
             print(f'mask_viewer: Finish: Save table: {final_path}')
 
-    def clear_table(table: QTableWidget):
+    def clear_table():
         nonlocal mask_column_keys
+        preload['pending_load'] = False
+        load_button.setEnabled(True)
+        load_button.setText('🗿 Load')
         qtwidgets.mask_viewer_bin_file = None
         mask_column_keys = []
         table.clear()
         table.setRowCount(0)
         table.setColumnCount(0)
-        print(f'mask_viewer: Finish: Clear table.')
+        print('mask_viewer: Finish: Clear table.')
+
+    load_button.clicked.connect(load_table)
+    clear_button.clicked.connect(clear_table)
+    save_button.clicked.connect(save_table)
 
     layout.addStretch()
     widget.setLayout(layout)
 
-    # drag and drop 
     def dnd_cmd(paths):
         for path in paths:
-            if path.endswith('.skl'):
+            lower_path = path.lower()
+            if lower_path.endswith('.skl'):
                 skl_line.setText(path)
-            elif path.endswith('.bin'):
+            elif lower_path.endswith('.bin'):
                 anm_bin_line.setText(path)
+
     helper.link_dnd_cmd(widget, dnd_cmd)
-
-
-
 
 def build_hapiBin(widget: QWidget):
     from .. import hapiBin

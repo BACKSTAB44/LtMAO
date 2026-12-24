@@ -8,15 +8,24 @@ def relaunch_with_bundled_runtime():
     if os.name != 'nt':
         return False
 
-    bundled_python = os.path.normcase(os.path.realpath(
+    bundled_python = os.path.normcase(os.path.abspath(
         os.path.join(ROOT_DIR, 'cpy', 'python.exe')
     ))
-    bundled_pythonw = os.path.normcase(os.path.realpath(
+    bundled_pythonw = os.path.normcase(os.path.abspath(
         os.path.join(ROOT_DIR, 'cpy', 'pythonw.exe')
     ))
-    current_python = os.path.normcase(os.path.realpath(sys.executable))
+    current_python = os.path.normcase(os.path.abspath(sys.executable))
 
+    # The normal shortcut already uses this exact interpreter. Avoid resolving
+    # filesystem aliases on every launch; keep the real-path fallback for
+    # users who start LtMAO through a symlink or alternate path.
     if current_python in (bundled_python, bundled_pythonw):
+        return False
+
+    bundled_python_real = os.path.normcase(os.path.realpath(bundled_python))
+    bundled_pythonw_real = os.path.normcase(os.path.realpath(bundled_pythonw))
+    current_python_real = os.path.normcase(os.path.realpath(sys.executable))
+    if current_python_real in (bundled_python_real, bundled_pythonw_real):
         return False
 
     if not os.path.isfile(bundled_pythonw):
@@ -105,8 +114,12 @@ def report_startup_error(error):
 
 if __name__ == '__main__':
     try:
-        import multiprocessing
-        multiprocessing.freeze_support()
+        # freeze_support is only needed by frozen executables. LtMAO is
+        # launched as a script under its bundled Python runtime, so avoid
+        # importing multiprocessing on every normal GUI startup.
+        if getattr(sys, 'frozen', False):
+            import multiprocessing
+            multiprocessing.freeze_support()
         os.chdir(ROOT_DIR)
 
         if relaunch_with_bundled_runtime():

@@ -420,7 +420,6 @@ def _refresh_changelog():
 
         response = requests.get(url, headers=headers, timeout=(3, 10))
         if response.status_code == 304 and cached_text is not None:
-            print('qtGUI: Finish: Refresh changelog (unchanged).')
             return
         if response.status_code == 304:
             # The ETag outlived its local data. Retry once without a condition.
@@ -460,7 +459,6 @@ def _refresh_changelog():
 
         # Update the visible page only after the complete new text is ready.
         qtwidgets.changelog_bridge.text_ready.emit(full_changelog_text)
-        print('qtGUI: Finish: Refresh changelog.')
 
     except Exception as error:
         print(f'get_changelog: Error: {error}; keeping the cached changelog.')

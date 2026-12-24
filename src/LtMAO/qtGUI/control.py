@@ -1113,10 +1113,10 @@ def build_mask_viewer(widget: QWidget):
             table.setVerticalHeaderLabels(joint_names)
             for column, column_weights in enumerate(weights):
                 for row in range(len(joint_names)):
-                    weight = (
-                        column_weights[row]
-                        if row < len(column_weights) else 0.0
-                    )
+                    try:
+                        weight = column_weights[row]
+                    except (IndexError, KeyError, TypeError):
+                        weight = 0.0
                     table.setItem(
                         row, column, QTableWidgetItem(str(weight))
                     )

@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
-from . import helper, log, updater_ui, window_frame
+from . import helper, log, window_frame
 
 # The control module imports every tool page's widget classes. Load it only
 # after QApplication exists and main-window construction has started.
@@ -94,6 +94,72 @@ class VersionBridge(QObject):
         label = getattr(qtwidgets, 'title_label', None)
         if label is not None:
             label.setText(title)
+
+
+class UpdaterImportBridge(QObject):
+    """Import updater code off the startup path, then start its check after show."""
+    ready = Signal(object, str)
+
+    def __init__(self):
+        super().__init__()
+        self.ready.connect(
+            self._on_ready,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self.module = None
+        self.error = ''
+        self.window_is_visible = False
+        self.started = False
+
+    def preload(self):
+        def load_module():
+            try:
+                from importlib import import_module
+                module = import_module(f'{__package__}.updater_ui')
+                self.ready.emit(module, '')
+            except Exception as error:
+                self.ready.emit(
+                    None, f'{type(error).__name__}: {error}'
+                )
+
+        try:
+            threading.Thread(
+                target=load_module,
+                name='ltmao-updater-import',
+                daemon=True,
+            ).start()
+        except Exception as error:
+            self.error = f'{type(error).__name__}: {error}'
+
+    def mark_window_visible(self):
+        self.window_is_visible = True
+        self._start_check_if_ready()
+
+    @Slot(object, str)
+    def _on_ready(self, module, error):
+        self.module = module
+        self.error = error
+        self._start_check_if_ready()
+
+    def _start_check_if_ready(self):
+        if not self.window_is_visible or self.started:
+            return
+        if self.error:
+            self.started = True
+            print(f'updater: Error: Could not load updater UI: {self.error}')
+            return
+        if self.module is None:
+            return
+
+        self.started = True
+        try:
+            self.module.init(qtwidgets)
+            helper.SafeThread.start(
+                'check_updates',
+                self.module.startup_check,
+            )
+        except Exception as error:
+            print(f'updater: Error: Could not start update check: {error}')
 
 
 class HashUpdateBridge(QObject):
@@ -538,11 +604,10 @@ def after_window_shown():
     # network request; the remote refresh still waits until the page is opened.
     helper.SafeThread.start('load_changelog_cache', _load_changelog_cache)
 
-    # on_shown has already launched hash syncing. Let the first frame paint,
-    # then start the lightweight version check without the old 500 ms wait.
-    updater_ui.init(qtwidgets)
-
-    helper.SafeThread.start('check_updates', updater_ui.startup_check)
+    # on_shown has already launched hash syncing. The updater module is
+    # imported in parallel with window construction and starts as soon as it
+    # is ready after the window has been shown.
+    qtwidgets.updater_import_bridge.mark_window_visible()
 
 
 
@@ -556,6 +621,8 @@ def build_app(on_shown=None):
     qtwidgets.changelog_text = ''
     qtwidgets.changelog_bridge = ChangelogBridge()
     qtwidgets.version_bridge = VersionBridge()
+    qtwidgets.updater_import_bridge = UpdaterImportBridge()
+    qtwidgets.updater_import_bridge.preload()
     setup_application_style(app)
     prepare_theme()
 

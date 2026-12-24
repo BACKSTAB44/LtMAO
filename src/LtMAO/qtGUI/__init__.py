@@ -364,31 +364,88 @@ def read_local_version():
 
 def sync_changelog():
     import requests
+
     full_changelog_text = ''
     local_file = './pref/changelog.txt'
+    etag_file = './pref/changelog_etag.txt'
+    cached_text = None
+
+    # Keep the existing offline-first behavior: the cached changelog is always
+    # available as a fallback, and it lets us safely use conditional requests.
     try:
-        # read online
-        url=f'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&per_page=100'
-        response = requests.get(url, timeout=(3, 10))
-        response.raise_for_status()
-        commits = response.json()
-        for commit in commits:
-            commit = commit['commit']
-            author = commit['author']['name']
-            date = commit['author']['date']
-            message = commit['message']
-            full_changelog_text += f'[{date}] by {author}:\n{message}\n\n'
-        with open(local_file, 'w+', encoding='utf-8') as f:
-            f.write(full_changelog_text)
+        with open(local_file, 'r', encoding='utf-8') as source:
+            cached_text = source.read()
+    except OSError:
+        pass
+
+    try:
+        url = 'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&per_page=100'
+        headers = {}
+        if cached_text is not None:
+            try:
+                with open(etag_file, 'r', encoding='utf-8') as source:
+                    etag = source.read().strip()
+                if etag:
+                    headers['If-None-Match'] = etag
+            except OSError:
+                pass
+
+        response = requests.get(url, headers=headers, timeout=(3, 10))
+        if response.status_code == 304 and cached_text is not None:
+            # Nothing changed on GitHub; keep the complete local commit list.
+            full_changelog_text = cached_text
+            response = None
+        elif response.status_code == 304:
+            # The ETag outlived its local data. Retry once without a condition.
+            response = requests.get(url, timeout=(3, 10))
+
+        if response is not None:
+            response.raise_for_status()
+            commits = response.json()
+            entries = []
+            for item in commits:
+                commit = item['commit']
+                author = commit['author']['name']
+                date = commit['author']['date']
+                message = commit['message']
+                entries.append(f'[{date}] by {author}:\n{message}\n\n')
+            full_changelog_text = ''.join(entries)
+
+            # Replace the cache atomically so an interrupted refresh cannot
+            # leave a partially written changelog.
+            os.makedirs('./pref', exist_ok=True)
+            temporary = local_file + '.tmp'
+            with open(temporary, 'w', encoding='utf-8') as output:
+                output.write(full_changelog_text)
+            os.replace(temporary, local_file)
+
+            # Save the ETag only after the corresponding changelog is safely
+            # stored. A missing ETag simply means the next refresh is full.
+            etag = response.headers.get('ETag')
+            try:
+                if etag:
+                    temporary = etag_file + '.tmp'
+                    with open(temporary, 'w', encoding='utf-8') as output:
+                        output.write(etag)
+                    os.replace(temporary, etag_file)
+                elif os.path.exists(etag_file):
+                    os.remove(etag_file)
+            except OSError:
+                pass
 
     except Exception as e:
         print(f'get_changelog: Error: {e}, switching to local file if exists.')
-        if os.path.exists(local_file):
-            # read offline
-            with open(local_file, 'r', encoding='utf-8') as f:
-                full_changelog_text = f.read()
+        if cached_text is None:
+            try:
+                with open(local_file, 'r', encoding='utf-8') as source:
+                    cached_text = source.read()
+            except OSError:
+                pass
+        if cached_text is not None:
+            full_changelog_text = cached_text
         else:
             full_changelog_text = 'get_changelog: Error: Download changelog failed, no local changelog to read.'
+
     qtwidgets.changelog_bridge.text_ready.emit(full_changelog_text)
     print('qtGUI: Finish: Sync changelog.')
 

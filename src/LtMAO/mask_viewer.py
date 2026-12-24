@@ -11,16 +11,13 @@ def _matches_name(value, name):
 
 def find_mMaskDataMap(bin):
     found_animation_graph = False
-    animation_graph_hash = hash_helper.Storage.bin_hashes['animationGraphData']
-    mask_map_hash = hash_helper.Storage.bin_hashes['mMaskDataMap']
-
     for entry in bin.entries:
-        if entry.type not in ('animationGraphData', animation_graph_hash):
+        if not _matches_name(entry.type, 'animationGraphData'):
             continue
 
         found_animation_graph = True
         for field in entry.data:
-            if field.hash in ('mMaskDataMap', mask_map_hash):
+            if _matches_name(field.hash, 'mMaskDataMap'):
                 return field
 
     if found_animation_graph:
@@ -31,11 +28,9 @@ def find_mMaskDataMap(bin):
 def get_weights(bin):
     mask_data = {}
     mMaskDataMap = find_mMaskDataMap(bin)
-    weight_list_hash = hash_helper.Storage.bin_hashes['mWeightList']
-
     for mask_name, MaskData in mMaskDataMap.data.items():
         for field in MaskData.data:
-            if field.hash in ('mWeightList', weight_list_hash):
+            if _matches_name(field.hash, 'mWeightList'):
                 mask_data[mask_name] = field.data
                 break
     return mask_data
@@ -43,10 +38,8 @@ def get_weights(bin):
 
 def set_weights(bin, mask_data):
     mMaskDataMap = find_mMaskDataMap(bin)
-    weight_list_hash = hash_helper.Storage.bin_hashes['mWeightList']
-
     for mask_name, MaskData in mMaskDataMap.data.items():
         for field in MaskData.data:
-            if field.hash in ('mWeightList', weight_list_hash):
+            if _matches_name(field.hash, 'mWeightList'):
                 field.data = mask_data[mask_name]
                 break

@@ -56,12 +56,12 @@ def _mapped_file(path):
             mapped.close()
 
 
-def _read_parser(path, parser, method, mapped):
+def _read_parser(path, parser, method, mapped, **kwargs):
     """Use the memory-mapped buffer for binary parsers, with file fallback."""
     reader = getattr(parser, method)
     if mapped is None:
-        return reader(path)
-    return reader(mapped, raw=True)
+        return reader(path, **kwargs)
+    return reader(mapped, raw=True, **kwargs)
 
 
 def _read_wad_chunk_extensions(path, wad, mapped=None):
@@ -150,7 +150,10 @@ def inspect(path, hashtables=None, file_type=None):
                 obj = _read_parser(path, pyRitoFile.mapgeo.MAPGEO(), 'read', mapped)
                 label = 'MAPGEO'
             elif file_type == 'bin':
-                obj = _read_parser(path, pyRitoFile.bin.BIN(), 'read', mapped)
+                obj = _read_parser(
+                    path, pyRitoFile.bin.BIN(), 'read', mapped,
+                    fast_hash_width=True,
+                )
                 obj.un_hash(hashtables)
                 label = 'BIN'
             elif file_type == 'bnk':

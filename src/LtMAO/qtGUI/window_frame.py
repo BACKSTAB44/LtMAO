@@ -19,7 +19,6 @@ from .. import setting
 IS_WINDOWS = os.name == 'nt'
 
 STATE_KEY = 'qtGUI.window'
-LEGACY_GEOMETRY_KEY = 'qtGUI.geometry'     # written by older versions
 DEFAULT_SIZE = (1280, 640)
 # Pages shrink with the window down to this size (the background picture's).
 MINIMUM_SIZE = (960, 540)
@@ -194,6 +193,8 @@ class StandardWindow(QMainWindow):
         self._drag_widgets = ()
         self._maximize_button = None
         self._tray_icon = None
+        self._restoring_state = True
+        self._state_dirty = False
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -271,6 +272,12 @@ class StandardWindow(QMainWindow):
 
     def show_restored(self):
         """Show the window the way it was when LtMAO was last closed."""
+        # Geometry events raised while applying the saved state are not user
+        # changes and must not write stale values back into settings.json.
+        self._restoring_state = True
+        self._state_dirty = False
+        self._save_timer.stop()
+
         state = setting.get(STATE_KEY, None)
         maximized = isinstance(state, dict) and bool(state.get('maximized'))
 
@@ -300,18 +307,18 @@ class StandardWindow(QMainWindow):
 
         self.windowHandle().screenChanged.connect(self._update_minimum_size)
         self._update_minimum_size(self.screen())
+        QTimer.singleShot(0, self._finish_state_restore)
+
+    def _finish_state_restore(self):
+        self._restoring_state = False
 
     def _update_minimum_size(self, screen):
         self.setMinimumSize(*_minimum_size(screen))
 
     def _initial_geometry(self):
         """First-run geometry, kept inside the primary screen."""
-        geometry = setting.get(LEGACY_GEOMETRY_KEY, None)
-        try:
-            x, y, width, height = (int(value) for value in geometry)
-        except (TypeError, ValueError):
-            x = y = None
-            width, height = DEFAULT_SIZE
+        x = y = None
+        width, height = DEFAULT_SIZE
 
         screen = QApplication.primaryScreen()
         if screen is None:
@@ -399,23 +406,33 @@ class StandardWindow(QMainWindow):
         return {'rect': rect, 'maximized': maximized}
 
     def save_state(self):
+        if self._restoring_state or not self._state_dirty:
+            return
         state = self._capture_state()
-        if state is not None and state != setting.get(STATE_KEY, None):
+        if state is None:
+            return
+        if state != setting.get(STATE_KEY, None):
             setting.set(STATE_KEY, state)
             setting.save()
+        self._state_dirty = False
 
     # --------------------------------------------------------------- events
 
     def moveEvent(self, event):
         super().moveEvent(event)
-        self._save_timer.start()
+        if not self._restoring_state:
+            self._state_dirty = True
+            self._save_timer.start()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._save_timer.start()
+        if not self._restoring_state:
+            self._state_dirty = True
+            self._save_timer.start()
 
     def closeEvent(self, event):
         self.save_state()
+        setting.save_if_needed()
         super().closeEvent(event)
 
     def changeEvent(self, event):
@@ -423,7 +440,9 @@ class StandardWindow(QMainWindow):
         if event.type() != QEvent.Type.WindowStateChange:
             return
         self._update_maximize_button()
-        self._save_timer.start()
+        if not self._restoring_state:
+            self._state_dirty = True
+            self._save_timer.start()
 
         minimized_now = self.isMinimized() and not (
             event.oldState() & Qt.WindowState.WindowMinimized

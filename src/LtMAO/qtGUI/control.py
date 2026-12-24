@@ -35,7 +35,6 @@ from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionMode
 
 import os, os.path
 import time
-import multiprocessing
 import threading
 from threading import Thread
 
@@ -103,6 +102,8 @@ class _BumpathWorkerClient(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         from ..bumpath_worker import _worker_main
+
+        import multiprocessing
 
         self._context = multiprocessing.get_context("spawn")
         parent_connection, child_connection = self._context.Pipe(duplex=True)

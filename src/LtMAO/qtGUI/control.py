@@ -2427,7 +2427,7 @@ def build_troygrade(widget: QWidget):
     folder_button.setText("📁 Select Folder")
     top.addWidget(folder_button)
     clear_button = QToolButton()
-    clear_button.setText("✕ Clear List")
+    clear_button.setText("❌ Clear")
     top.addWidget(clear_button)
     top.addStretch()
     layout.addLayout(top)

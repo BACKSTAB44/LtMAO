@@ -1000,7 +1000,7 @@ def build_hash_helper(widget: QWidget):
     helper.link_dnd_cmd(widget, dnd_cmd)
 
 def build_mask_viewer(widget: QWidget):
-    from .. import hash_helper, mask_viewer, pyRitoFile
+    from .. import hash_helper, mask_viewer, pyRitoFile, file_inspector
     hash_helper.init()
     layout = QVBoxLayout()
     
@@ -1071,25 +1071,60 @@ def build_mask_viewer(widget: QWidget):
 
     # action cmds
     def load_table(skl_line, anm_bin_line, table: QTableWidget):
-        hash_helper.Storage.read_bin_hashes()
-        skl_file = pyRitoFile.skl.SKL().read(skl_line.text())
-        joint_names = [f'[{joint_id}] {joint.name}' for joint_id, joint in enumerate(skl_file.joints)]
-        hash_helper.Storage.free_bin_hashes()
-        qtwidgets.mask_viewer_bin_file = bin_file = pyRitoFile.bin.BIN().read(anm_bin_line.text())
+        skl_path = skl_line.text()
+        animation_path = anm_bin_line.text()
+
+        # SKL joint names are stored directly in the SKL; no BIN hash tables
+        # are needed to read them.
+        with file_inspector._mapped_file(skl_path) as mapped:
+            skl_file = file_inspector._read_parser(
+                skl_path, pyRitoFile.skl.SKL(), 'read', mapped
+            )
+        joint_names = [
+            f'[{joint_id}] {joint.name}'
+            for joint_id, joint in enumerate(skl_file.joints)
+        ]
+
+        # Parse the Animation BIN with mmap and the lazy HASH-width path.
+        # Resolve only hashes referenced by this BIN, rather than loading the
+        # complete BIN hash tables just to display the mask names.
+        with file_inspector._mapped_file(animation_path) as mapped:
+            bin_file = file_inspector._read_parser(
+                animation_path, pyRitoFile.bin.BIN(), 'read', mapped,
+                fast_hash_width=True,
+            )
+        hashtables = hash_helper.Storage.read_hashes_for_bin(bin_file)
+        bin_file.un_hash(hashtables)
+
+        qtwidgets.mask_viewer_bin_file = bin_file
         mask_data = mask_viewer.get_weights(bin_file)
         mask_names, weights = list(mask_data.keys()), list(mask_data.values())
-        table.setRowCount(len(joint_names))
-        table.setColumnCount(len(mask_names))
-        table.setHorizontalHeaderLabels(mask_names)
-        table.setVerticalHeaderLabels(joint_names)
-        for j in range(table.columnCount()):
-            for i in range(table.rowCount()):
-                try:
-                    weight = str(weights[j][i])
-                except:
-                    weight = '0.0'
-                table.setItem(i, j, QTableWidgetItem(weight))
-        print(f'mask_viewer: Finish: Load table: {anm_bin_line.text()}')
+
+        # Avoid repeated repaints while creating the weight matrix.
+        updates_enabled = table.updatesEnabled()
+        sorting_enabled = table.isSortingEnabled()
+        table.setUpdatesEnabled(False)
+        table.setSortingEnabled(False)
+        try:
+            table.clear()
+            table.setRowCount(len(joint_names))
+            table.setColumnCount(len(mask_names))
+            table.setHorizontalHeaderLabels(mask_names)
+            table.setVerticalHeaderLabels(joint_names)
+            for column, column_weights in enumerate(weights):
+                for row in range(len(joint_names)):
+                    weight = (
+                        column_weights[row]
+                        if row < len(column_weights) else 0.0
+                    )
+                    table.setItem(
+                        row, column, QTableWidgetItem(str(weight))
+                    )
+        finally:
+            table.setSortingEnabled(sorting_enabled)
+            table.setUpdatesEnabled(updates_enabled)
+
+        print(f'mask_viewer: Finish: Load table: {animation_path}')
 
     def save_table(table: QTableWidget):
         dialog = QFileDialog()

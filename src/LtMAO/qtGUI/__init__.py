@@ -38,6 +38,7 @@ from . import helper, log, updater_ui, window_frame
 # after QApplication exists and main-window construction has started.
 from .. import setting
 import os.path
+import threading
 
 qtwidgets = helper.Keeper()
 
@@ -364,6 +365,32 @@ def read_local_version():
 
 CHANGELOG_CACHE_MAX_AGE = 15 * 60  # refresh at most once every 15 minutes
 
+_CHANGELOG_CACHE_LOCK = threading.Lock()
+_CHANGELOG_CACHE_STATE = {'loaded': False, 'text': None}
+
+
+def _load_changelog_cache():
+    """Load only the local changelog cache; never make a network request."""
+    with _CHANGELOG_CACHE_LOCK:
+        if not _CHANGELOG_CACHE_STATE['loaded']:
+            local_file = './pref/changelog.txt'
+            try:
+                with open(local_file, 'r', encoding='utf-8') as source:
+                    cached_text = source.read()
+            except OSError:
+                cached_text = None
+
+            _CHANGELOG_CACHE_STATE['text'] = cached_text
+            _CHANGELOG_CACHE_STATE['loaded'] = True
+            qtwidgets.changelog_bridge.text_ready.emit(
+                cached_text
+                if cached_text is not None
+                else 'Loading changelog from GitHub...'
+            )
+            print('qtGUI: Finish: Sync changelog.')
+
+        return _CHANGELOG_CACHE_STATE['text']
+
 
 def _refresh_changelog():
     """Refresh the remote changelog without holding up the cached display."""
@@ -444,39 +471,21 @@ def _refresh_changelog():
 
 
 def sync_changelog():
-    """Load the local changelog immediately and refresh it separately if stale."""
+    """Refresh the remote changelog only when the Changelog page is opened."""
     import time
 
+    _load_changelog_cache()
+
     local_file = './pref/changelog.txt'
-    cached_text = None
-
     try:
-        with open(local_file, 'r', encoding='utf-8') as source:
-            cached_text = source.read()
+        cache_age = max(0.0, time.time() - os.path.getmtime(local_file))
     except OSError:
-        pass
+        cache_age = CHANGELOG_CACHE_MAX_AGE + 1
 
-    if cached_text is not None:
-        # The cache is already displayed by build_changelog; emitting it again
-        # also makes this function safe when called independently.
-        qtwidgets.changelog_bridge.text_ready.emit(cached_text)
-        print('qtGUI: Finish: Sync changelog.')
+    if cache_age < CHANGELOG_CACHE_MAX_AGE:
+        return
 
-        try:
-            cache_age = max(0.0, time.time() - os.path.getmtime(local_file))
-        except OSError:
-            cache_age = CHANGELOG_CACHE_MAX_AGE + 1
-
-        if cache_age < CHANGELOG_CACHE_MAX_AGE:
-            return
-    else:
-        qtwidgets.changelog_bridge.text_ready.emit(
-            'Loading changelog from GitHub...'
-        )
-        print('qtGUI: Finish: Sync changelog.')
-
-    # The potentially slow HTTP request never holds up the cached display or
-    # the completion log. The worker refreshes the text when it is ready.
+    # The potentially slow HTTP request never holds up the cached display.
     helper.SafeThread.start('sync_changelog_refresh', _refresh_changelog)
 
 # events
@@ -519,14 +528,18 @@ def after_window_shown():
     # The remaining pages are imported and built later, one per idle tick.
     control.start_background_prepare()
 
-    # Let the first window frame render and give the on_shown work (hash sync)
-    # a head start before starting any update-related network requests.
+    # Load the small local changelog cache in parallel. This does not make a
+    # network request; the remote refresh still waits until the page is opened.
+    helper.SafeThread.start('load_changelog_cache', _load_changelog_cache)
+
+    # on_shown has already launched hash syncing. Let the first frame paint,
+    # then start the lightweight version check without the old 500 ms wait.
     updater_ui.init(qtwidgets)
 
     def start_update_check():
         helper.SafeThread.start('check_updates', updater_ui.startup_check)
 
-    QTimer.singleShot(500, start_update_check)
+    QTimer.singleShot(100, start_update_check)
 
 
 

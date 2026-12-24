@@ -539,7 +539,7 @@ def after_window_shown():
     def start_update_check():
         helper.SafeThread.start('check_updates', updater_ui.startup_check)
 
-    QTimer.singleShot(100, start_update_check)
+    QTimer.singleShot(50, start_update_check)
 
 
 

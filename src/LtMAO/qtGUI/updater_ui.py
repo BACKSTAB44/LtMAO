@@ -183,7 +183,12 @@ def startup_check():
     if not local:
         return
     try:
-        remote = updater.remote_branch_version()
+        # The startup notice only needs the current version string. Use one
+        # cache-busted request first; retain the SHA-based check as a fallback.
+        try:
+            remote = updater.remote_branch_version_fast()
+        except Exception:
+            remote = updater.remote_branch_version()
     except Exception as error:
         _log(f'Could not check for updates: {error}')
         return

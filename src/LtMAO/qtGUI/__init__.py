@@ -362,23 +362,23 @@ def read_local_version():
         return ''
 
 
-def sync_changelog():
+CHANGELOG_CACHE_MAX_AGE = 15 * 60  # refresh at most once every 15 minutes
+
+
+def _refresh_changelog():
+    """Refresh the remote changelog without holding up the cached display."""
     import requests
 
-    full_changelog_text = ''
     local_file = './pref/changelog.txt'
     etag_file = './pref/changelog_etag.txt'
-    cached_text = None
-
-    # Keep the existing offline-first behavior: the cached changelog is always
-    # available as a fallback, and it lets us safely use conditional requests.
-    try:
-        with open(local_file, 'r', encoding='utf-8') as source:
-            cached_text = source.read()
-    except OSError:
-        pass
 
     try:
+        try:
+            with open(local_file, 'r', encoding='utf-8') as source:
+                cached_text = source.read()
+        except OSError:
+            cached_text = None
+
         url = 'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&per_page=100'
         headers = {}
         if cached_text is not None:
@@ -392,62 +392,85 @@ def sync_changelog():
 
         response = requests.get(url, headers=headers, timeout=(3, 10))
         if response.status_code == 304 and cached_text is not None:
-            # Nothing changed on GitHub; keep the complete local commit list.
-            full_changelog_text = cached_text
-            response = None
-        elif response.status_code == 304:
+            print('qtGUI: Finish: Refresh changelog (unchanged).')
+            return
+        if response.status_code == 304:
             # The ETag outlived its local data. Retry once without a condition.
             response = requests.get(url, timeout=(3, 10))
 
-        if response is not None:
-            response.raise_for_status()
-            commits = response.json()
-            entries = []
-            for item in commits:
-                commit = item['commit']
-                author = commit['author']['name']
-                date = commit['author']['date']
-                message = commit['message']
-                entries.append(f'[{date}] by {author}:\n{message}\n\n')
-            full_changelog_text = ''.join(entries)
+        response.raise_for_status()
+        commits = response.json()
+        entries = []
+        for item in commits:
+            commit = item['commit']
+            author = commit['author']['name']
+            date = commit['author']['date']
+            message = commit['message']
+            entries.append(f'[{date}] by {author}:\\n{message}\\n\\n')
+        full_changelog_text = ''.join(entries)
 
-            # Replace the cache atomically so an interrupted refresh cannot
-            # leave a partially written changelog.
-            os.makedirs('./pref', exist_ok=True)
-            temporary = local_file + '.tmp'
-            with open(temporary, 'w', encoding='utf-8') as output:
-                output.write(full_changelog_text)
-            os.replace(temporary, local_file)
+        # Replace the cache atomically so an interrupted refresh cannot
+        # leave a partially written changelog.
+        os.makedirs('./pref', exist_ok=True)
+        temporary = local_file + '.tmp'
+        with open(temporary, 'w', encoding='utf-8') as output:
+            output.write(full_changelog_text)
+        os.replace(temporary, local_file)
 
-            # Save the ETag only after the corresponding changelog is safely
-            # stored. A missing ETag simply means the next refresh is full.
-            etag = response.headers.get('ETag')
-            try:
-                if etag:
-                    temporary = etag_file + '.tmp'
-                    with open(temporary, 'w', encoding='utf-8') as output:
-                        output.write(etag)
-                    os.replace(temporary, etag_file)
-                elif os.path.exists(etag_file):
-                    os.remove(etag_file)
-            except OSError:
-                pass
+        # Save the ETag only after the corresponding changelog is safely stored.
+        etag = response.headers.get('ETag')
+        try:
+            if etag:
+                temporary = etag_file + '.tmp'
+                with open(temporary, 'w', encoding='utf-8') as output:
+                    output.write(etag)
+                os.replace(temporary, etag_file)
+            elif os.path.exists(etag_file):
+                os.remove(etag_file)
+        except OSError:
+            pass
 
-    except Exception as e:
-        print(f'get_changelog: Error: {e}, switching to local file if exists.')
-        if cached_text is None:
-            try:
-                with open(local_file, 'r', encoding='utf-8') as source:
-                    cached_text = source.read()
-            except OSError:
-                pass
-        if cached_text is not None:
-            full_changelog_text = cached_text
-        else:
-            full_changelog_text = 'get_changelog: Error: Download changelog failed, no local changelog to read.'
+        # Update the visible page only after the complete new text is ready.
+        qtwidgets.changelog_bridge.text_ready.emit(full_changelog_text)
+        print('qtGUI: Finish: Refresh changelog.')
 
-    qtwidgets.changelog_bridge.text_ready.emit(full_changelog_text)
-    print('qtGUI: Finish: Sync changelog.')
+    except Exception as error:
+        print(f'get_changelog: Error: {error}; keeping the cached changelog.')
+
+
+def sync_changelog():
+    """Load the local changelog immediately and refresh it separately if stale."""
+    local_file = './pref/changelog.txt'
+    cached_text = None
+
+    try:
+        with open(local_file, 'r', encoding='utf-8') as source:
+            cached_text = source.read()
+    except OSError:
+        pass
+
+    if cached_text is not None:
+        # The cache is already displayed by build_changelog; emitting it again
+        # also makes this function safe when called independently.
+        qtwidgets.changelog_bridge.text_ready.emit(cached_text)
+        print('qtGUI: Finish: Sync changelog.')
+
+        try:
+            cache_age = max(0.0, __import__('time').time() - os.path.getmtime(local_file))
+        except OSError:
+            cache_age = CHANGELOG_CACHE_MAX_AGE + 1
+
+        if cache_age < CHANGELOG_CACHE_MAX_AGE:
+            return
+    else:
+        qtwidgets.changelog_bridge.text_ready.emit(
+            'Loading changelog from GitHub...'
+        )
+        print('qtGUI: Finish: Sync changelog.')
+
+    # The potentially slow HTTP request never holds up the cached display or
+    # the completion log. The worker refreshes the text when it is ready.
+    helper.SafeThread.start('sync_changelog_refresh', _refresh_changelog)
 
 # events
 def prepare_theme():

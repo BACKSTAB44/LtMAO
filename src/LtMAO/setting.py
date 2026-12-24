@@ -18,14 +18,18 @@ def load():
         SETTINGS.__settings__ = json.load(f)
 
 def save():
+    # Create the settings directory only when settings actually need to be
+    # persisted. A fresh launch can use in-memory defaults without writing
+    # an empty settings file before the first window is displayed.
+    os.makedirs(SETTINGS.local_dir, exist_ok=True)
     with open(SETTINGS.local_file, 'w+', encoding='utf-8') as f:
         json.dump(SETTINGS.__settings__, f, indent=4, ensure_ascii=False)
 
 def init():
-    # ensure folder
-    os.makedirs(SETTINGS.local_dir, exist_ok=True)
-    # ensure file
-    if not os.path.exists(SETTINGS.local_file):
-        with open(SETTINGS.local_file, 'w+', encoding='utf-8') as f:
-            f.write('{}')
-    load()
+    # Existing preferences are loaded as before. On a fresh installation,
+    # keep defaults in memory and defer creating pref/settings.json until the
+    # first real setting change or window-state save.
+    try:
+        load()
+    except FileNotFoundError:
+        SETTINGS.__settings__ = {}

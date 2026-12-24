@@ -154,7 +154,6 @@ def _read_wad_chunk_extensions(path, wad, mapped=None):
     prefix is sufficient for signature detection; Satellite entries retain
     their redirect path, which is part of the existing JSON output.
     """
-    extensioner = pyRitoFile.wad.WADExtensioner
     compression = pyRitoFile.wad.WADCompressionType
     sniff_size = _WAD_SNIFF_SIZE
     guess_extension = _guess_wad_chunk_extension
@@ -250,6 +249,8 @@ def inspect(path, hashtables=None, file_type=None, hash_loader=None):
                 label = 'TEX'
             else:
                 obj = _read_parser(path, pyRitoFile.wad.WAD(), 'read', mapped)
+                if hash_loader is not None:
+                    hashtables = hash_loader(obj)
                 obj.un_hash(hashtables)
                 _read_wad_chunk_extensions(path, obj, mapped)
                 label = 'WAD'

@@ -4279,11 +4279,19 @@ def build_setting(widget: QWidget):
     layout.addLayout(layout2)
 
     # updates
-    from . import updater_ui
+    # These preferences are plain settings; do not import the updater and its
+    # Git/network support just to construct the Settings page.
     layout2 = QHBoxLayout()
     check_updates_checkbox = QCheckBox('Check for updates')
-    check_updates_checkbox.setChecked(updater_ui.check_enabled())
-    check_updates_checkbox.toggled.connect(updater_ui.set_check_enabled)
+    check_updates_checkbox.setChecked(
+        bool(setting.get('updater.check_updates', True))
+    )
+
+    def set_check_updates(enabled):
+        setting.set('updater.check_updates', bool(enabled))
+        setting.save()
+
+    check_updates_checkbox.toggled.connect(set_check_updates)
     layout2.addWidget(check_updates_checkbox)
     layout2.addWidget(
         QLabel('Look for a new LtMAO version when it starts and offer to install it.')
@@ -4293,8 +4301,15 @@ def build_setting(widget: QWidget):
 
     layout2 = QHBoxLayout()
     auto_update_checkbox = QCheckBox('Update automatically')
-    auto_update_checkbox.setChecked(updater_ui.auto_enabled())
-    auto_update_checkbox.toggled.connect(updater_ui.set_auto_enabled)
+    auto_update_checkbox.setChecked(
+        bool(setting.get('updater.auto_update', False))
+    )
+
+    def set_auto_update(enabled):
+        setting.set('updater.auto_update', bool(enabled))
+        setting.save()
+
+    auto_update_checkbox.toggled.connect(set_auto_update)
     layout2.addWidget(auto_update_checkbox)
     layout2.addWidget(
         QLabel('Download new versions on launch, then restart LtMAO automatically to install them.')

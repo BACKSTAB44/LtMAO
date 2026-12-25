@@ -2,6 +2,7 @@
 # sync worker so importing hash_helper never delays the GUI.
 import os, os.path, json, hashlib, threading, sys
 from time import time
+from itertools import compress
 from operator import itemgetter
 from concurrent.futures import Future, ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import hash_github, lepath, pyRitoFile, setting
@@ -663,10 +664,9 @@ class ExtractedHashes:
         wad_count = 0
         wad_candidate_count = 0
         wad_duplicate_count = 0
+        full_read_count = 0
         raw_scan_fallback_count = 0
-        raw_scan_fallback_lock = threading.Lock()
 
-        wad_hash = pyRitoFile.wad.WADHasher.normalized_path_to_hex
         start_game_path = (
             'assets/',
             'clientstates/',
@@ -688,13 +688,7 @@ class ExtractedHashes:
 
         # Hash extraction has a low-allocation BIN walker. Unsupported or
         # ambiguous layouts automatically fall back to the full BIN reader.
-        try:
-            from .pyRitoFile.bin_hash_extract import (
-                extract_bin_hashes, extract_bin_entry_mapping,
-            )
-        except Exception:
-            extract_bin_hashes = None
-            extract_bin_entry_mapping = None
+        from .pyRitoFile.bin_hash_extract import extract_bin_tables, read_mesh_names
 
         # Resolve BIN type/field hashes once, before worker threads start.
         # Bin_Hashes lazily caches missing names, so preloading also avoids
@@ -706,83 +700,19 @@ class ExtractedHashes:
             'name': Storage.bin_hashes['name']
         }
 
-        def extract_skn(path, raw=False, target=None):
+        def extract_mesh(extension, path, raw=False, target=None):
             target = hashtables if target is None else target
             try:
-                skn = pyRitoFile.skn.SKN().read(path, raw)
-                output = target['hashes.binhashes.txt']
-                for submesh in skn.submeshes:
-                    output[submesh.bin_hash] = submesh.name
+                target['hashes.binhashes.txt'].update(
+                    read_mesh_names(path, extension, raw)
+                )
             except Exception:
                 # A malformed or unsupported asset should not stop the rest
                 # of a large WAD from being scanned.
                 pass
 
-        def extract_skl(path, raw=False, target=None):
-            target = hashtables if target is None else target
-            try:
-                skl = pyRitoFile.skl.SKL().read(path, raw)
-                output = target['hashes.binhashes.txt']
-                for joint in skl.joints:
-                    output[joint.bin_hash] = joint.name
-            except Exception:
-                pass
-
-        def extract_bin(path, raw=False, target=None):
-            target = hashtables if target is None else target
-
-            def extract_file_value(value, value_type):
-                if value_type == pyRitoFile.bin.BINType.STRING:
-                    if not isinstance(value, str):
-                        return
-                    value = value.lower()
-                    if value.startswith(start_game_path):
-                        game_hashes = target['hashes.game.txt']
-                        game_hashes[wad_hash(value)] = value
-
-                        # Texture scale variants are implicit WAD lookups.
-                        if value.endswith('.dds'):
-                            dirname, basename = value.rsplit('/', 1) if '/' in value else ('', value)
-                            prefix = f'{dirname}/' if dirname else ''
-                            value2x = f'{prefix}2x_{basename}'
-                            value4x = f'{prefix}4x_{basename}'
-                            game_hashes[wad_hash(value2x)] = value2x
-                            game_hashes[wad_hash(value4x)] = value4x
-                        # A BIN reference is useful to modders in both forms:
-                        # the compiled .bin asset and its editable .py companion.
-                        # Each hash is filtered independently against CDTB/custom.
-                        if value.endswith('.bin'):
-                            valuepy = lepath.ext(value, '.bin', '.py')
-                            game_hashes[wad_hash(valuepy)] = valuepy
-                elif value_type in (pyRitoFile.bin.BINType.LIST, pyRitoFile.bin.BINType.LIST2):
-                    for item in value.data:
-                        extract_file_value(item, value_type)
-                elif value_type in (pyRitoFile.bin.BINType.EMBED, pyRitoFile.bin.BINType.POINTER):
-                    if value.data is not None:
-                        for nested_field in value.data:
-                            extract_file_field(nested_field)
-
-            def extract_file_field(field):
-                if field.type in (pyRitoFile.bin.BINType.LIST, pyRitoFile.bin.BINType.LIST2):
-                    for item in field.data:
-                        extract_file_value(item, field.value_type)
-                elif field.type in (pyRitoFile.bin.BINType.EMBED, pyRitoFile.bin.BINType.POINTER):
-                    if field.data is not None:
-                        for nested_field in field.data:
-                            extract_file_field(nested_field)
-                elif field.type == pyRitoFile.bin.BINType.MAP:
-                    for key, value in field.data.items():
-                        extract_file_value(key, field.key_type)
-                        extract_file_value(value, field.value_type)
-                elif field.type == pyRitoFile.bin.BINType.OPTION and field.value_type == pyRitoFile.bin.BINType.STRING:
-                    if field.data is not None:
-                        extract_file_value(field.data, field.value_type)
-                else:
-                    extract_file_value(field.data, field.type)
-
-            # Read the BIN bytes once. The small record scan below can recover
-            # top-level VFX/StaticMaterialDef names even if a complex object has
-            # a hash-width ambiguity in the full object parser.
+        def extract_bin(path, raw=False):
+            nonlocal full_read_count, raw_scan_fallback_count
             try:
                 if raw:
                     data = path
@@ -792,189 +722,21 @@ class ExtractedHashes:
             except Exception:
                 return
 
-            if extract_bin_hashes is not None:
-                fast_result = extract_bin_hashes(
-                    data,
-                    bin_hashes=bin_hashes,
-                    start_game_path=start_game_path,
-                )
-                if fast_result is not None:
-                    for filename, entries in fast_result.items():
-                        target[filename].update(entries)
-                    return
+            tables, full_read, recovery_scan = extract_bin_tables(
+                data, bin_hashes, start_game_path
+            )
+            merge(tables)
+            full_read_count += full_read
+            raw_scan_fallback_count += recovery_scan
 
-            binentries = target['hashes.binentries.txt']
-
-            def recover_raw_mappings():
-                # This scan is intentionally a fallback. A successful full parse
-                # already extracts BIN links and VFX/material entry names, so
-                # scanning every BIN a second time only wastes CPU and memory.
-                nonlocal raw_scan_fallback_count
-                with raw_scan_fallback_lock:
-                    raw_scan_fallback_count += 1
-
-                def read_u16(offset):
-                    if offset < 0 or offset + 2 > len(data):
-                        return None
-                    return int.from_bytes(data[offset:offset + 2], 'little')
-
-                def read_u32(offset):
-                    if offset < 0 or offset + 4 > len(data):
-                        return None
-                    return int.from_bytes(data[offset:offset + 4], 'little')
-
-                # Extract links and top-level VFX/StaticMaterialDef names from
-                # their raw records when the full parser cannot recover them.
-                try:
-                    offset = 16 if data[:4] == b'PTCH' else 4
-                    if data[offset - 4:offset] != b'PROP':
-                        raise ValueError('Not a PROP/PTCH BIN')
-                    version = read_u32(offset)
-                    offset += 4
-                    if version not in (1, 2, 3):
-                        raise ValueError('Unsupported BIN version')
-
-                    if version >= 2:
-                        link_count = read_u32(offset)
-                        offset += 4
-                        if link_count is None or link_count > (len(data) - offset) // 2:
-                            raise ValueError('Invalid BIN link count')
-                        for _ in range(link_count):
-                            link_length = read_u16(offset)
-                            offset += 2
-                            if link_length is None or offset + link_length > len(data):
-                                raise ValueError('Invalid BIN link')
-                            try:
-                                link = data[offset:offset + link_length].decode('utf-8')
-                                extract_file_value(link, pyRitoFile.bin.BINType.STRING)
-                            except Exception:
-                                pass
-                            offset += link_length
-
-                    entry_count = read_u32(offset)
-                    offset += 4
-                    if entry_count is None or entry_count > (len(data) - offset) // 4:
-                        raise ValueError('Invalid BIN entry count')
-                    entry_types = [
-                        read_u32(offset + index * 4)
-                        for index in range(entry_count)
-                    ]
-                    offset += entry_count * 4
-
-                    vfx_type = int(bin_hashes['VfxSystemDefinitionData'], 16)
-                    static_material_type = int(bin_hashes['StaticMaterialDef'], 16)
-                    for entry_type in entry_types:
-                        object_size = read_u32(offset)
-                        offset += 4
-                        if object_size is None:
-                            break
-                        body_start = offset
-                        body_end = body_start + object_size
-                        if body_end > len(data) or object_size < 6:
-                            break
-
-                        if (
-                            entry_type in (vfx_type, static_material_type)
-                            and extract_bin_entry_mapping is not None
-                        ):
-                            recovered = extract_bin_entry_mapping(
-                                data[body_start:body_end],
-                                entry_type=entry_type,
-                                bin_hashes=bin_hashes,
-                            )
-                            if recovered is not None:
-                                entry_hash, value = recovered
-                                if entry_type == vfx_type:
-                                    binentries[entry_hash] = value
-                                else:
-                                    is_wide_hash = (
-                                        pyRitoFile.bin.BINHasher.is_hash(value)
-                                        and len(value) == 16
-                                    )
-                                    if not is_wide_hash:
-                                        binentries[entry_hash] = value
-
-                        offset = body_end
-                except Exception:
-                    # Keep every mapping recovered before the malformed region.
-                    pass
-
-            try:
-                bin_file = pyRitoFile.bin.BIN().read(
-                    data, True, skip_ambiguous_entries=True
-                )
-            except Exception:
-                recover_raw_mappings()
-                return
-
-            # A single malformed field should not prevent extraction from
-            # other entries in this BIN. The raw scanner is only needed if a
-            # relevant top-level record was skipped or lacked its key field.
-            needs_raw_recovery = False
-            for entry in bin_file.entries or []:
-                relevant_entry = entry.type in (
-                    bin_hashes['VfxSystemDefinitionData'],
-                    bin_hashes['StaticMaterialDef'],
-                )
-                mapping_found = False
-                try:
-                    if entry.type == bin_hashes['VfxSystemDefinitionData']:
-                        for field in entry.data or []:
-                            if field.hash == bin_hashes['particlePath']:
-                                binentries[entry.hash] = field.data
-                                mapping_found = (
-                                    field.type == pyRitoFile.bin.BINType.STRING
-                                    and isinstance(field.data, str)
-                                )
-                                break
-                    elif entry.type == bin_hashes['StaticMaterialDef']:
-                        for field in entry.data or []:
-                            if field.hash == bin_hashes['name']:
-                                material_name = field.data
-                                is_wide_hash = (
-                                    isinstance(material_name, str)
-                                    and pyRitoFile.bin.BINHasher.is_hash(material_name)
-                                    and len(material_name) == 16
-                                )
-                                if material_name is not None and not is_wide_hash:
-                                    binentries[entry.hash] = material_name
-                                mapping_found = (
-                                    field.type == pyRitoFile.bin.BINType.STRING
-                                    and isinstance(material_name, str)
-                                )
-                                break
-                except Exception:
-                    pass
-
-                if relevant_entry and not mapping_found:
-                    needs_raw_recovery = True
-
-                for field in entry.data or []:
-                    try:
-                        extract_file_field(field)
-                    except Exception:
-                        pass
-
-            for link in bin_file.links or []:
-                try:
-                    extract_file_value(link, pyRitoFile.bin.BINType.STRING)
-                except Exception:
-                    pass
-
-            if needs_raw_recovery:
-                recover_raw_mappings()
-
-        def extract_wad(path):
+        def wad_candidates(wad, names):
+            """The chunks of one WAD that have to be looked into."""
             nonlocal wad_candidate_count, wad_duplicate_count
-            nonlocal wad_unknown_count, wad_asset_count, wad_bin_count
-            nonlocal wad_skn_count, wad_skl_count, wad_decompressed_bytes
-
-            wad = pyRitoFile.wad.WAD().read(path)
 
             # Use known WAD paths to avoid decompressing already identified
             # non-BIN assets (textures, audio, meshes, etc.). Unknown hashes
             # still need a lightweight content sniff to identify BIN/SKN/SKL.
-            wad.un_hash(Storage.hashtables)
+            wad.un_hash(names)
 
             candidates = [
                 chunk for chunk in wad.chunks
@@ -987,148 +749,113 @@ class ExtractedHashes:
                 )
             ]
             wad_candidate_count += len(candidates)
-            if not candidates:
-                return
-
             candidates, duplicates = _unique_wad_payloads(candidates)
             wad_duplicate_count += duplicates
-            if not candidates:
-                return
+            return candidates
 
-            worker_local = threading.local()
-            opened_streams = []
-            streams_lock = threading.Lock()
+        # The WAD being read in this process (one stream, reused).
+        open_wad = [None, None]
 
-            def process_batch(batch):
-                stream = getattr(worker_local, 'stream', None)
-                if stream is None:
-                    stream = pyRitoFile.stream.BytesStream.reader(path)
-                    worker_local.stream = stream
-                    with streams_lock:
-                        opened_streams.append(stream)
+        def wad_stream(path):
+            if open_wad[0] != path:
+                close_wad()
+                open_wad[:] = path, pyRitoFile.stream.BytesStream.reader(path)
+            return open_wad[1]
 
-                # One output map per batch to reduce temporary allocations.
-                target = new_tables()
-                stats = {
-                    'unknown': 0,
-                    'assets': 0,
-                    'bin': 0,
-                    'skn': 0,
-                    'skl': 0,
-                    'bytes': 0,
-                }
-                for chunk in batch:
-                    try:
-                        if chunk.extension is None:
-                            stats['unknown'] += 1
-                            prefix = chunk.read_prefix(stream, size=8)
-                            extension = pyRitoFile.wad.WADExtensioner.guess_asset_extension(prefix)
-                            if extension not in ('bin', 'skn', 'skl'):
-                                continue
-                            chunk.extension = extension
+        def close_wad():
+            if open_wad[1] is not None:
+                try:
+                    open_wad[1].close()
+                except Exception:
+                    pass
+            open_wad[:] = None, None
 
-                        if chunk.extension not in ('bin', 'skn', 'skl'):
+        def process_chunks(path, chunks):
+            nonlocal wad_unknown_count, wad_asset_count, wad_bin_count
+            nonlocal wad_skn_count, wad_skl_count, wad_decompressed_bytes
+            stream = wad_stream(path)
+            for chunk in chunks:
+                try:
+                    if chunk.extension is None:
+                        wad_unknown_count += 1
+                        prefix = chunk.read_prefix(stream, size=8)
+                        extension = pyRitoFile.wad.WADExtensioner.guess_asset_extension(prefix)
+                        if extension not in ('bin', 'skn', 'skl'):
                             continue
+                        chunk.extension = extension
 
-                        chunk.read_data(stream)
-                        stats['bytes'] += chunk.decompressed_size or 0
-                        stats['assets'] += 1
+                    if chunk.extension not in ('bin', 'skn', 'skl'):
+                        continue
 
-                        if chunk.extension == 'bin':
-                            stats['bin'] += 1
-                            extract_bin(chunk.data, raw=True, target=target)
-                        elif chunk.extension == 'skn':
-                            stats['skn'] += 1
-                            extract_skn(chunk.data, raw=True, target=target)
-                        elif chunk.extension == 'skl':
-                            stats['skl'] += 1
-                            extract_skl(chunk.data, raw=True, target=target)
-                    except Exception:
-                        # Continue with other assets if one chunk is unsupported.
-                        pass
-                    finally:
-                        chunk.free_data()
-                return target, stats
+                    chunk.read_data(stream)
+                    wad_decompressed_bytes += chunk.decompressed_size or 0
+                    wad_asset_count += 1
 
-            def merge_batch(result):
-                nonlocal wad_unknown_count, wad_asset_count, wad_bin_count
-                nonlocal wad_skn_count, wad_skl_count, wad_decompressed_bytes
-                extracted, stats = result
-                for filename, entries in extracted.items():
-                    hashtables[filename].update(entries)
-                wad_unknown_count += stats['unknown']
-                wad_asset_count += stats['assets']
-                wad_bin_count += stats['bin']
-                wad_skn_count += stats['skn']
-                wad_skl_count += stats['skl']
-                wad_decompressed_bytes += stats['bytes']
+                    if chunk.extension == 'bin':
+                        wad_bin_count += 1
+                        extract_bin(chunk.data, raw=True)
+                    else:
+                        if chunk.extension == 'skn':
+                            wad_skn_count += 1
+                        else:
+                            wad_skl_count += 1
+                        extract_mesh(chunk.extension, chunk.data, raw=True)
+                except Exception:
+                    # Continue with other assets if one chunk is unsupported.
+                    pass
+                finally:
+                    chunk.free_data()
 
-            try:
-                batch_size = 32
-                batches = [
-                    candidates[start:start + batch_size]
-                    for start in range(0, len(candidates), batch_size)
-                ]
-
-                # Estimate the parsing work (unknown chunks are mostly just
-                # sniffed, so they count for little) to decide whether worker
-                # processes are worth their start-up cost.
-                estimated_bytes = sum(
-                    (chunk.decompressed_size or 0)
-                    * (1.0 if chunk.extension is not None else 0.25)
-                    for chunk in candidates
-                )
-                workers = _process_worker_count(len(batches))
-                if extract_bin_hashes is None:
-                    workers = 1
-                if workers >= 2 and estimated_bytes >= PROCESS_MIN_BYTES:
-                    from .pyRitoFile import bin_hash_extract as worker_module
-
-                    def merge_records(index, records):
-                        batch = batches[index]
-                        for chunk, record in zip(batch, records):
-                            if record[0] == 'done':
-                                _, tables, unknown, size = record
-                                for filename, entries in tables.items():
-                                    hashtables[filename].update(entries)
-                                nonlocal_stats['unknown'] += unknown
-                                nonlocal_stats['assets'] += 1
-                                nonlocal_stats['bin'] += 1
-                                nonlocal_stats['bytes'] += size
-                            elif record[0] == 'skip':
-                                nonlocal_stats['unknown'] += record[1]
-                            else:
-                                merge_batch(process_batch([chunk]))
-
-                    nonlocal_stats = {'unknown': 0, 'assets': 0, 'bin': 0, 'bytes': 0}
-                    _run_ordered_in_processes(
-                        workers, len(batches),
-                        lambda pool, index: pool.submit(
-                            worker_module.scan_wad_chunk_batch,
-                            path, batches[index], bin_hashes, start_game_path,
-                        ),
-                        merge_records,
-                        lambda index: [('defer',)] * len(batches[index]),
-                    )
-                    wad_unknown_count += nonlocal_stats['unknown']
-                    wad_asset_count += nonlocal_stats['assets']
-                    wad_bin_count += nonlocal_stats['bin']
-                    wad_decompressed_bytes += nonlocal_stats['bytes']
+        def process_files(paths):
+            for file_path in paths:
+                extension = file_path.lower()[-3:]
+                if extension == 'bin':
+                    extract_bin(file_path)
                 else:
-                    # Pure-Python parsing: threads would only fight over the
-                    # GIL, so run the batches one after another.
-                    for batch in batches:
-                        merge_batch(process_batch(batch))
-            finally:
-                for stream in opened_streams:
-                    try:
-                        stream.close()
-                    except Exception:
-                        pass
+                    extract_mesh(extension, file_path)
 
-        # WAD archives use the parallel chunk path above. For extracted WAD
-        # directories/folder selections, parse direct BIN/SKN/SKL files in
-        # bounded batches instead of processing every file serially.
+        def merge(tables):
+            for filename, entries in tables.items():
+                hashtables[filename].update(entries)
+
+        def merge_records(index, records):
+            """Take over what a worker process found for one unit of work."""
+            nonlocal wad_unknown_count, wad_asset_count, wad_bin_count
+            nonlocal wad_skn_count, wad_skl_count, wad_decompressed_bytes
+            nonlocal full_read_count, raw_scan_fallback_count
+            path, batch = units[index]
+            for item, record in zip(batch, records):
+                if record[0] == 'done':
+                    merge(record[1])
+                    full_read_count += record[2]
+                    raw_scan_fallback_count += record[3]
+                    if path is not None:
+                        unknown, size, extension = record[4:]
+                        wad_unknown_count += unknown
+                        wad_asset_count += 1
+                        wad_bin_count += extension == 'bin'
+                        wad_skn_count += extension == 'skn'
+                        wad_skl_count += extension == 'skl'
+                        wad_decompressed_bytes += size
+                elif record[0] == 'skip':
+                    wad_unknown_count += record[1]
+                elif path is not None:
+                    process_chunks(path, [item])
+                else:
+                    process_files([item])
+            report_progress(index)
+
+        def report_progress(index):
+            nonlocal last_report
+            if time() - last_report >= 5:
+                _startup_log(
+                    f'hash_helper: Extracting: {(index + 1) * 100 // len(units)}% done.'
+                )
+                last_report = time()
+
+        _startup_log('hash_helper: Start: Extract Hashes.')
+        started = last_report = time()
+
         wad_paths = []
         direct_assets = []
         for file_path in file_paths:
@@ -1138,65 +865,84 @@ class ExtractedHashes:
             elif lower_path.endswith(('.bin', '.skn', '.skl')):
                 direct_assets.append(file_path)
 
+        # Work is split into units (some chunks of one WAD, or some loose files)
+        # that are shared by one set of worker processes. Results are merged in
+        # input order, WADs first.
+        units = []    # (WAD path or None, chunks or file paths)
+        estimated_bytes = 0
+        batch_size = 32
+        wad_count = len(wad_paths)
         if wad_paths:
-            CustomHashes.read_wad_hashes()
-        for wad_path in wad_paths:
-            wad_count += 1
-            extract_wad(wad_path)
+            wads = [pyRitoFile.wad.WAD().read(path) for path in wad_paths]
+            # Only the names of these WADs' own files, not the whole tables.
+            names = Storage.read_hashes_for_wad(pyRitoFile.wad.WAD(
+                chunks=[chunk for wad in wads for chunk in wad.chunks]
+            ))
+            for path, wad in zip(wad_paths, wads):
+                candidates = wad_candidates(wad, names)
+                units.extend(
+                    (path, candidates[start:start + batch_size])
+                    for start in range(0, len(candidates), batch_size)
+                )
+                # Unknown chunks are mostly only sniffed, and only the start of
+                # a mesh is parsed, so both count for little.
+                estimated_bytes += sum(
+                    (chunk.decompressed_size or 0)
+                    * {'bin': 1.0, None: 0.25}.get(chunk.extension, 0.05)
+                    for chunk in candidates
+                )
+            del wads, names
+        units.extend(
+            (None, direct_assets[start:start + batch_size])
+            for start in range(0, len(direct_assets), batch_size)
+        )
 
-        def merge_direct_batch(extracted):
-            for filename, entries in extracted.items():
-                hashtables[filename].update(entries)
+        # Worker processes are only worth their start-up time for a lot of work.
+        workers = _process_worker_count(len(units))
+        if workers >= 2 and estimated_bytes < PROCESS_MIN_BYTES:
+            try:
+                estimated_bytes += sum(
+                    os.path.getsize(p) for p in direct_assets if p.lower().endswith('.bin')
+                )
+            except OSError:
+                pass
 
-        def process_direct_batch(batch):
-            target = new_tables()
-            for file_path in batch:
-                lower_path = file_path.lower()
-                if lower_path.endswith('.bin'):
-                    extract_bin(file_path, target=target)
-                elif lower_path.endswith('.skn'):
-                    extract_skn(file_path, target=target)
-                elif lower_path.endswith('.skl'):
-                    extract_skl(file_path, target=target)
-            return target
-
-        def merge_direct_records(batch, records):
-            for file_path, record in zip(batch, records):
-                if record[0] == 'done':
-                    for filename, entries in record[1].items():
-                        hashtables[filename].update(entries)
-                else:
-                    merge_direct_batch(process_direct_batch([file_path]))
-
-        direct_batches = [
-            direct_assets[start:start + 8]
-            for start in range(0, len(direct_assets), 8)
-        ]
-        direct_workers = _process_worker_count(len(direct_batches))
-        if extract_bin_hashes is None:
-            direct_workers = 1
+        processes = 1
         try:
-            direct_bytes = sum(
-                os.path.getsize(p) for p in direct_assets if p.lower().endswith('.bin')
-            ) if direct_workers >= 2 else 0
-        except OSError:
-            direct_bytes = 0
-        if direct_workers >= 2 and direct_bytes >= PROCESS_MIN_BYTES:
-            from .pyRitoFile import bin_hash_extract as worker_module
+            if workers >= 2 and (
+                estimated_bytes >= PROCESS_MIN_BYTES or len(direct_assets) >= 2000
+            ):
+                processes = workers
+                from .pyRitoFile import bin_hash_extract as worker_module
 
-            _run_ordered_in_processes(
-                direct_workers, len(direct_batches),
-                lambda pool, index: pool.submit(
-                    worker_module.scan_bin_file_batch,
-                    direct_batches[index], bin_hashes, start_game_path,
-                ),
-                lambda index, records: merge_direct_records(direct_batches[index], records),
-                lambda index: [('defer',)] * len(direct_batches[index]),
-            )
-        else:
-            # Pure-Python parsing: run sequentially (threads only add GIL contention).
-            for batch in direct_batches:
-                merge_direct_batch(process_direct_batch(batch))
+                def submit(pool, index):
+                    path, batch = units[index]
+                    if path is None:
+                        return pool.submit(
+                            worker_module.scan_bin_file_batch,
+                            batch, bin_hashes, start_game_path,
+                        )
+                    return pool.submit(
+                        worker_module.scan_wad_chunk_batch,
+                        path, batch, bin_hashes, start_game_path,
+                    )
+
+                _run_ordered_in_processes(
+                    workers, len(units), submit, merge_records,
+                    lambda index: [('defer',)] * len(units[index][1]),
+                )
+            else:
+                # Pure-Python parsing: threads would only fight over the GIL, so
+                # run the units one after another.
+                for index, (path, batch) in enumerate(units):
+                    if path is not None:
+                        process_chunks(path, batch)
+                    else:
+                        process_files(batch)
+                    report_progress(index)
+        finally:
+            close_wad()
+
         # Persist only newly discovered mappings. Keep older unique extracted
         # mappings, but do not duplicate anything already supplied by CDTB/custom.
         for filename, hashtable in hashtables.items():
@@ -1209,13 +955,15 @@ class ExtractedHashes:
             # Only the keys that this scan found matter here, so avoid loading
             # the (very large) CDTB tables into dictionaries just to test them.
             wanted_hashes = set(hashtable)
-            blocked_hashes = (
-                CustomHashes._read_keys(
-                    CDTBHashes.local_file(filename), filename, wanted_hashes
-                )
-                | CustomHashes._read_keys(
-                    CustomHashes.local_file(filename), filename, wanted_hashes
-                )
+            custom_keys = CustomHashes._read_keys(
+                CustomHashes.local_file(filename), filename, wanted_hashes
+            )
+            if wad_paths and filename in WAD_HASHES:
+                # A custom row for a key that is already extracted is a leftover,
+                # removed the next time the WAD tables are loaded.
+                custom_keys -= set(existing_extracted)
+            blocked_hashes = custom_keys | CustomHashes._read_keys(
+                CDTBHashes.local_file(filename), filename, wanted_hashes
             )
             hashtable = {
                 key: value for key, value in hashtable.items()
@@ -1240,10 +988,12 @@ class ExtractedHashes:
             f'{wad_count} WAD(s), {wad_candidate_count} candidate WAD chunks, '
             f'{wad_duplicate_count} duplicate payloads skipped, '
             f'{len(direct_assets)} direct assets, '
-            f'{raw_scan_fallback_count} BIN recovery scans; '
+            f'{full_read_count} BINs read in full '
+            f'({raw_scan_fallback_count} with recovery), {processes} process(es); '
             f'{wad_asset_count} assets: {wad_bin_count} BIN, {wad_skn_count} SKN, '
             f'{wad_skl_count} SKL, {wad_unknown_count} unknown candidates, '
-            f'{wad_decompressed_bytes / (1024 * 1024):.1f} MiB.'
+            f'{wad_decompressed_bytes / (1024 * 1024):.1f} MiB, '
+            f'in {time() - started:.1f}s.'
         )
 
 class CustomHashes:
@@ -1283,18 +1033,19 @@ class CustomHashes:
             return {}
 
         separator = get_hash_separator(filename)
-        wanted_bytes = {key.encode('ascii') for key in wanted}
+        wanted_bytes = {key.encode('utf-8') for key in wanted}
+        key_of = itemgetter(slice(0, separator))
         table = {}
         with open(path, 'rb') as source:
-            for line in source:
-                key = line[:separator]
-                if key not in wanted_bytes:
-                    continue
-                value = line[separator + 1:].rstrip(b'\r\n')
-                if value:
-                    table[key.decode('ascii')] = value.decode(
-                        'utf-8', errors='replace'
-                    )
+            while lines := source.readlines(1 << 16):
+                # Picks out the wanted rows without running Python code for the
+                # millions of other ones.
+                for line in compress(lines, map(wanted_bytes.__contains__, map(key_of, lines))):
+                    value = line[separator + 1:].rstrip(b'\r\n')
+                    if value:
+                        table[line[:separator].decode('utf-8', errors='replace')] = value.decode(
+                            'utf-8', errors='replace'
+                        )
         return table
 
     @staticmethod
@@ -1480,23 +1231,8 @@ class CustomHashes:
 
     @staticmethod
     def _read_keys(path, filename, wanted):
-        """Return the subset of `wanted` that _read_table(path) would contain.
-
-        Same row validity rules as _read_table, but without building a
-        dictionary of every row (CDTB tables hold millions of them).
-        """
-        found = set()
-        if not wanted or not os.path.isfile(path):
-            return found
-        sep = get_hash_separator(filename)
-        with open(path, 'r', encoding='utf-8', errors='replace') as f:
-            for line in f:
-                key = line[:sep]
-                if key in wanted:
-                    line = line.rstrip('\r\n')
-                    if len(line) > sep and key and line[sep + 1:]:
-                        found.add(key)
-        return found
+        """Return the subset of `wanted` that _read_table(path) would contain."""
+        return set(CustomHashes._read_matching_table(path, filename, wanted))
 
     @staticmethod
     def _write_table(path, table):

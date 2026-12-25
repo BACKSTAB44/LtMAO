@@ -46,12 +46,17 @@ _FIXED_WIDTHS = {
 _VALID_KINDS = set(range(19)) | set(range(128, 136))
 _STRING = 16
 _HASH = 17
+_FILE = 18
 _LIST = 128
 _LIST2 = 129
 _POINTER = 130
 _EMBED = 131
+_LINK = 132
 _OPTION = 133
 _MAP = 134
+
+# Kinds that a name/path field can have when it holds a hash instead of text.
+_HASH_KINDS = frozenset((_HASH, _FILE, _LINK))
 
 _PATH_PREFIXES = (
     b'assets/',
@@ -178,6 +183,9 @@ class _Scanner:
                 fixed_by_raw[raw] = fixed_widths[kind]
         fixed_by_raw_get = fixed_by_raw.get
 
+        def hex_value(position, width):
+            return data[position:position + width][::-1].hex()
+
         def scan_string(position, end, capture, collect):
             nonlocal captured
             if position + 2 > end:
@@ -232,6 +240,9 @@ class _Scanner:
                     and field_hash == mapping['field_hash']
                 ):
                     mapping['seen'] = True  # kind != STRING, so no capture
+                    kind = kind_of(raw_kind)
+                    if kind in _HASH_KINDS and position + 5 + width <= end:
+                        mapping['hash'] = hex_value(position + 5, width)
                 if depth >= 200:
                     raise layout_error('BIN nesting is too deep.')
                 value_position = position + 5
@@ -254,6 +265,11 @@ class _Scanner:
             if capture:
                 mapping['found'] = True
                 mapping['value'] = captured
+            elif (
+                kind == _HASH and capture_mapping and mapping is not None
+                and field_hash == mapping['field_hash'] and mapping['hash'] is None
+            ):
+                mapping['hash'] = hex_value(position + 5, next_position - position - 5)
             return next_position
 
         def scan_value(position, end, kind, capture, mode, depth):
@@ -490,6 +506,7 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
                     'seen': False,
                     'found': False,
                     'value': None,
+                    'hash': None,
                 }
             elif entry_type == static_material_type:
                 mapping = {
@@ -497,6 +514,7 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
                     'seen': False,
                     'found': False,
                     'value': None,
+                    'hash': None,
                 }
 
             reset_scanner(wide_hashes, entry_game_paths, mapping)
@@ -516,7 +534,7 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
         # so a successful first pass is equivalent to resolving every object.
         try:
             mapping, entry_game_paths = scan_fields(_EMPTY_HASH_OFFSETS)
-        except _LayoutError:
+        except (_LayoutError, UnicodeError, IndexError):
             if legacy:
                 raise
             body = data[body_start:body_end]
@@ -527,12 +545,19 @@ def _scan_mode(data, bin_hashes, start_game_path, *, legacy):
             mapping, entry_game_paths = scan_fields(wide_hashes)
         game_paths.update(entry_game_paths)
 
-        if mapping is not None:
-            if not mapping['found']:
+        # An entry without the field has nothing to map, and nothing that the
+        # full reader could recover either.
+        if mapping is not None and mapping['seen']:
+            if mapping['found']:
+                value = mapping['value']
+            elif mapping['hash'] is not None:
+                # Current game files store StaticMaterialDef names as hashes.
+                # This is what the full reader makes of them, without the cost.
+                value = mapping['hash']
+            else:
                 # The old extraction path has a raw-record recovery pass for
                 # these unusual entries. Preserve it rather than guessing.
                 raise _NeedsFallback()
-            value = mapping['value']
             if entry_type == vfx_type:
                 bin_entries[entry_hash] = value
             elif value is not None:
@@ -611,6 +636,7 @@ def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
             'seen': False,
             'found': False,
             'value': None,
+            'hash': None,
         }
         scanner = _Scanner(source, legacy, (), 0, ())
         scanner.reset(wide_hashes, {}, mapping)
@@ -720,10 +746,302 @@ def extract_bin_entry_mapping(body, *, entry_type, bin_hashes):
 _BIN_EXTENSIONS = ('bin', 'skn', 'skl')
 
 
+def extract_bin_tables(data, bin_hashes, start_game_path):
+    """Everything one BIN contributes: (tables, read in full, recovery scan).
+
+    The walker handles nearly every BIN. The rest are read with the full BIN
+    reader, here, so that worker processes can do it too.
+    """
+    fast_result = extract_bin_hashes(
+        data, bin_hashes=bin_hashes, start_game_path=start_game_path
+    )
+    if fast_result is not None:
+        return fast_result, False, False
+
+    from .bin import BIN, BINHasher, BINType
+
+    tables = {'hashes.binentries.txt': {}, 'hashes.game.txt': {}}
+    recovery_scan = False
+
+    def extract_file_value(value, value_type):
+        if value_type == BINType.STRING:
+            if not isinstance(value, str):
+                return
+            value = value.lower()
+            if value.startswith(start_game_path):
+                game_hashes = tables['hashes.game.txt']
+                game_hashes[WADHasher.normalized_path_to_hex(value)] = value
+
+                # Texture scale variants are implicit WAD lookups.
+                if value.endswith('.dds'):
+                    dirname, basename = value.rsplit('/', 1) if '/' in value else ('', value)
+                    prefix = f'{dirname}/' if dirname else ''
+                    value2x = f'{prefix}2x_{basename}'
+                    value4x = f'{prefix}4x_{basename}'
+                    game_hashes[WADHasher.normalized_path_to_hex(value2x)] = value2x
+                    game_hashes[WADHasher.normalized_path_to_hex(value4x)] = value4x
+                # A BIN reference is useful to modders in both forms:
+                # the compiled .bin asset and its editable .py companion.
+                # Each hash is filtered independently against CDTB/custom.
+                if value.endswith('.bin'):
+                    valuepy = value[:-4] + '.py'
+                    game_hashes[WADHasher.normalized_path_to_hex(valuepy)] = valuepy
+        elif value_type in (BINType.LIST, BINType.LIST2):
+            for item in value.data:
+                extract_file_value(item, value_type)
+        elif value_type in (BINType.EMBED, BINType.POINTER):
+            if value.data is not None:
+                for nested_field in value.data:
+                    extract_file_field(nested_field)
+
+    def extract_file_field(field):
+        if field.type in (BINType.LIST, BINType.LIST2):
+            for item in field.data:
+                extract_file_value(item, field.value_type)
+        elif field.type in (BINType.EMBED, BINType.POINTER):
+            if field.data is not None:
+                for nested_field in field.data:
+                    extract_file_field(nested_field)
+        elif field.type == BINType.MAP:
+            for key, value in field.data.items():
+                extract_file_value(key, field.key_type)
+                extract_file_value(value, field.value_type)
+        elif field.type == BINType.OPTION and field.value_type == BINType.STRING:
+            if field.data is not None:
+                extract_file_value(field.data, field.value_type)
+        else:
+            extract_file_value(field.data, field.type)
+
+    binentries = tables['hashes.binentries.txt']
+
+    def recover_raw_mappings():
+        # This scan is intentionally a fallback. A successful full parse
+        # already extracts BIN links and VFX/material entry names, so
+        # scanning every BIN a second time only wastes CPU and memory.
+        nonlocal recovery_scan
+        recovery_scan = True
+
+        def read_u16(offset):
+            if offset < 0 or offset + 2 > len(data):
+                return None
+            return int.from_bytes(data[offset:offset + 2], 'little')
+
+        def read_u32(offset):
+            if offset < 0 or offset + 4 > len(data):
+                return None
+            return int.from_bytes(data[offset:offset + 4], 'little')
+
+        # Extract links and top-level VFX/StaticMaterialDef names from
+        # their raw records when the full parser cannot recover them.
+        try:
+            offset = 16 if data[:4] == b'PTCH' else 4
+            if data[offset - 4:offset] != b'PROP':
+                raise ValueError('Not a PROP/PTCH BIN')
+            version = read_u32(offset)
+            offset += 4
+            if version not in (1, 2, 3):
+                raise ValueError('Unsupported BIN version')
+
+            if version >= 2:
+                link_count = read_u32(offset)
+                offset += 4
+                if link_count is None or link_count > (len(data) - offset) // 2:
+                    raise ValueError('Invalid BIN link count')
+                for _ in range(link_count):
+                    link_length = read_u16(offset)
+                    offset += 2
+                    if link_length is None or offset + link_length > len(data):
+                        raise ValueError('Invalid BIN link')
+                    try:
+                        link = data[offset:offset + link_length].decode('utf-8')
+                        extract_file_value(link, BINType.STRING)
+                    except Exception:
+                        pass
+                    offset += link_length
+
+            entry_count = read_u32(offset)
+            offset += 4
+            if entry_count is None or entry_count > (len(data) - offset) // 4:
+                raise ValueError('Invalid BIN entry count')
+            entry_types = [
+                read_u32(offset + index * 4)
+                for index in range(entry_count)
+            ]
+            offset += entry_count * 4
+
+            vfx_type = int(bin_hashes['VfxSystemDefinitionData'], 16)
+            static_material_type = int(bin_hashes['StaticMaterialDef'], 16)
+            for entry_type in entry_types:
+                object_size = read_u32(offset)
+                offset += 4
+                if object_size is None:
+                    break
+                body_start = offset
+                body_end = body_start + object_size
+                if body_end > len(data) or object_size < 6:
+                    break
+
+                if entry_type in (vfx_type, static_material_type):
+                    recovered = extract_bin_entry_mapping(
+                        data[body_start:body_end],
+                        entry_type=entry_type,
+                        bin_hashes=bin_hashes,
+                    )
+                    if recovered is not None:
+                        entry_hash, value = recovered
+                        if entry_type == vfx_type:
+                            binentries[entry_hash] = value
+                        else:
+                            is_wide_hash = (
+                                BINHasher.is_hash(value)
+                                and len(value) == 16
+                            )
+                            if not is_wide_hash:
+                                binentries[entry_hash] = value
+
+                offset = body_end
+        except Exception:
+            # Keep every mapping recovered before the malformed region.
+            pass
+
+    try:
+        bin_file = BIN().read(
+            data, True, skip_ambiguous_entries=True, fast_hash_width=True
+        )
+    except Exception:
+        recover_raw_mappings()
+        return tables, True, recovery_scan
+
+    # A single malformed field should not prevent extraction from
+    # other entries in this BIN. The raw scanner is only needed if a
+    # relevant top-level record was skipped or lacked its key field.
+    needs_raw_recovery = False
+    for entry in bin_file.entries or []:
+        relevant_entry = entry.type in (
+            bin_hashes['VfxSystemDefinitionData'],
+            bin_hashes['StaticMaterialDef'],
+        )
+        mapping_found = False
+        try:
+            if entry.type == bin_hashes['VfxSystemDefinitionData']:
+                for field in entry.data or []:
+                    if field.hash == bin_hashes['particlePath']:
+                        binentries[entry.hash] = field.data
+                        mapping_found = (
+                            field.type == BINType.STRING
+                            and isinstance(field.data, str)
+                        )
+                        break
+            elif entry.type == bin_hashes['StaticMaterialDef']:
+                for field in entry.data or []:
+                    if field.hash == bin_hashes['name']:
+                        material_name = field.data
+                        is_wide_hash = (
+                            isinstance(material_name, str)
+                            and BINHasher.is_hash(material_name)
+                            and len(material_name) == 16
+                        )
+                        if material_name is not None and not is_wide_hash:
+                            binentries[entry.hash] = material_name
+                        mapping_found = (
+                            field.type == BINType.STRING
+                            and isinstance(material_name, str)
+                        )
+                        break
+        except Exception:
+            pass
+
+        if relevant_entry and not mapping_found:
+            needs_raw_recovery = True
+
+        for field in entry.data or []:
+            try:
+                extract_file_field(field)
+            except Exception:
+                pass
+
+    for link in bin_file.links or []:
+        try:
+            extract_file_value(link, BINType.STRING)
+        except Exception:
+            pass
+
+    if needs_raw_recovery:
+        recover_raw_mappings()
+    return tables, True, recovery_scan
+
+
+def read_mesh_names(source, extension, raw=False):
+    """{bin hash: name} of the submeshes of an SKN or the joints of an SKL.
+
+    Only the names are read. The SKN and SKL readers also decode every vertex
+    and transform, which is most of their time and of no use here.
+    """
+    from .helper import FNV1a
+    from .stream import BytesStream
+
+    names = []
+    with BytesStream.reader(source, raw) as bs:
+        if extension == 'skn':
+            signature, = bs.read_u32()
+            major, minor = bs.read_u16(2)
+            if signature != 0x00112233 or (major not in (0, 2, 4) and minor != 1):
+                raise ValueError('Not a supported SKN')
+            if major == 0:
+                names = ['Base']    # no submesh data
+            else:
+                count, = bs.read_u32()
+                for _ in range(count):
+                    name, = bs.read_s_padded(64)
+                    names.append(name)
+                    bs.read_u32(4)    # vertex and index ranges
+        else:
+            bs.pad(4)
+            signature, = bs.read_u32()
+            bs.seek(0)
+            if signature == 0x22FD4FC3:
+                _, _, version = bs.read_u32(3)
+                if version != 0:
+                    raise ValueError('Unsupported SKL version')
+                bs.read_u16()
+                joint_count, = bs.read_u16()
+                bs.read_u32()
+                joints_offset = bs.read_i32(6)[0]
+                if joints_offset > 0:
+                    for index in range(joint_count):
+                        # The last field of each 100 byte joint: where its
+                        # name is, relative to the field itself.
+                        field = joints_offset + index * 100 + 96
+                        bs.seek(field)
+                        name_offset, = bs.read_i32()
+                        bs.seek(field + name_offset)
+                        name, = bs.read_c_until0()
+                        names.append(name)
+            else:
+                magic, = bs.read_s(8)
+                version, = bs.read_u32()
+                if magic != 'r3d2sklt' or version not in (1, 2):
+                    raise ValueError('Not a supported SKL')
+                bs.read_u32()    # skeleton id
+                joint_count, = bs.read_u32()
+                for _ in range(joint_count):
+                    name, = bs.read_s_padded(32)
+                    names.append(name)
+                    bs.pad(56)    # parent, radius, matrix
+    return {f'{FNV1a(name):08x}': name for name in names}
+
+
+def _mesh_tables(source, extension, raw):
+    try:
+        return {'hashes.binhashes.txt': read_mesh_names(source, extension, raw)}
+    except Exception:
+        return {}    # a malformed asset should not stop the scan
+
+
 def scan_wad_chunk_batch(wad_path, chunks, bin_hashes, start_game_path):
     """Process one batch of WAD chunks. Returns one record per chunk:
 
-    ('done', tables, unknown, decompressed_bytes)  - BIN fully handled here
+    ('done', tables, full_read, recovery, unknown, bytes, extension) - done
     ('skip', unknown)                              - unknown chunk, not BIN/SKN/SKL
     ('defer',)                                     - caller must process it
     """
@@ -744,20 +1062,20 @@ def scan_wad_chunk_batch(wad_path, chunks, bin_hashes, start_game_path):
                         records.append(('skip', unknown))
                         continue
                     chunk.extension = extension
-                if chunk.extension != 'bin':
-                    records.append(('defer',))
-                    continue
                 chunk.read_data(stream)
-                result = extract_bin_hashes(
-                    chunk.data, bin_hashes=bin_hashes,
-                    start_game_path=start_game_path,
+                if chunk.extension != 'bin':
+                    records.append((
+                        'done', _mesh_tables(chunk.data, chunk.extension, True),
+                        False, False, unknown, chunk.decompressed_size or 0, chunk.extension,
+                    ))
+                    continue
+                tables, full_read, recovery = extract_bin_tables(
+                    chunk.data, bin_hashes, start_game_path,
                 )
-                if result is None:
-                    records.append(('defer',))
-                else:
-                    records.append(
-                        ('done', result, unknown, chunk.decompressed_size or 0)
-                    )
+                records.append((
+                    'done', tables, full_read, recovery, unknown,
+                    chunk.decompressed_size or 0, 'bin',
+                ))
             except Exception:
                 records.append(('defer',))
             finally:
@@ -771,20 +1089,24 @@ def scan_wad_chunk_batch(wad_path, chunks, bin_hashes, start_game_path):
 
 
 def scan_bin_file_batch(paths, bin_hashes, start_game_path):
-    """Process one batch of .bin files from disk. Records are ('done', tables)
-    or ('defer',), as in scan_wad_chunk_batch."""
+    """Process one batch of .bin, .skn and .skl files from disk. Records are
+    ('done', tables, full_read, recovery) or ('defer',)."""
     records = []
     for path in paths:
         try:
-            if not path.lower().endswith('.bin'):
+            extension = path.lower()[-3:]
+            if extension in ('skn', 'skl'):
+                records.append(('done', _mesh_tables(path, extension, False), False, False))
+                continue
+            if extension != 'bin':
                 records.append(('defer',))
                 continue
             with open(path, 'rb') as source:
                 data = source.read()
-            result = extract_bin_hashes(
-                data, bin_hashes=bin_hashes, start_game_path=start_game_path
+            tables, full_read, recovery = extract_bin_tables(
+                data, bin_hashes, start_game_path,
             )
-            records.append(('defer',) if result is None else ('done', result))
+            records.append(('done', tables, full_read, recovery))
         except Exception:
             records.append(('defer',))
     return records

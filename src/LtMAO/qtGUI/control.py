@@ -639,9 +639,9 @@ PREBUILD_START_DELAY_MS = 900
 PREBUILD_STEP_DELAY_MS = 120
 
 
-def _prewarm_imports():
+def _prewarm_imports(names=PREWARM_MODULES):
     from importlib import import_module
-    for name in PREWARM_MODULES:
+    for name in names:
         try:
             import_module(f'{__package__.rsplit(".", 1)[0]}.{name}')
         except Exception as error:
@@ -649,7 +649,12 @@ def _prewarm_imports():
 
 
 def _prebuild_order():
-    first = [c for c in all if c.page_id in PREBUILD_FIRST_PAGE_IDS]
+    controls_by_id = {c.page_id: c for c in all}
+    first = [
+        controls_by_id[page_id]
+        for page_id in PREBUILD_FIRST_PAGE_IDS
+        if page_id in controls_by_id
+    ]
     rest = [
         c for c in all
         if c.page_id not in PREBUILD_FIRST_PAGE_IDS
@@ -684,9 +689,28 @@ def prebuild_page(c):
 def start_background_prepare(delay_ms=PREBUILD_START_DELAY_MS):
     """Call once after the main window is shown."""
     import threading
-    state = {'queue': None, 'imports_done': False}
+    state = {
+        'queue': None,
+        'winlt_imports_done': False,
+        'winlt_prebuild_done': False,
+        'imports_done': False,
+    }
 
     def step():
+        # Build winLT as soon as its own imports are ready. The remaining tool
+        # imports continue in parallel, without holding up this page.
+        if not state['winlt_prebuild_done']:
+            if not state['winlt_imports_done']:
+                QTimer.singleShot(PREBUILD_STEP_DELAY_MS, step)
+                return
+
+            winlt_page = next(
+                (c for c in all if c.page_id == 13), None
+            )
+            if winlt_page is not None and not winlt_page.built:
+                prebuild_page(winlt_page)
+            state['winlt_prebuild_done'] = True
+
         if not state['imports_done']:
             QTimer.singleShot(PREBUILD_STEP_DELAY_MS, step)
             return
@@ -702,7 +726,15 @@ def start_background_prepare(delay_ms=PREBUILD_START_DELAY_MS):
             QTimer.singleShot(PREBUILD_STEP_DELAY_MS, step)
 
     def imports_worker():
-        _prewarm_imports()
+        winlt_modules = launch_prewarm.modules_for(13)
+        _prewarm_imports(winlt_modules)
+        state['winlt_imports_done'] = True
+
+        winlt_modules = set(winlt_modules)
+        remaining_modules = tuple(
+            name for name in PREWARM_MODULES if name not in winlt_modules
+        )
+        _prewarm_imports(remaining_modules)
         state['imports_done'] = True
 
     def begin():

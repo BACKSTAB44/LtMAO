@@ -627,14 +627,14 @@ def on_page_id_changed(event, page_id):
 # click only has to show an already finished page.
 PREWARM_MODULES = tuple(dict.fromkeys(
     name
-    for page_id in (10, 11, 1, 2, 3, 5, 6, 7, 9, 12)
+    for page_id in (10, 11, 13, 1, 2, 3, 5, 6, 7, 9, 12)
     for name in launch_prewarm.modules_for(page_id)
 ))
-# Pages that are never built ahead of time: they touch the registry, Maya or
-# FBX tooling, and are rarely opened.
-NO_PREBUILD_PAGE_IDS = (8, 13, 5)
+# Keep pages with heavyweight or external-tool setup lazy. winLT's page
+# construction only creates controls; Registry/COM work stays behind its buttons.
+NO_PREBUILD_PAGE_IDS = (8, 5)
 # Opened first, since they were the ones that stuttered.
-PREBUILD_FIRST_PAGE_IDS = (10, 11)
+PREBUILD_FIRST_PAGE_IDS = (10, 11, 13)
 PREBUILD_START_DELAY_MS = 900
 PREBUILD_STEP_DELAY_MS = 120
 

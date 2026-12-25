@@ -156,6 +156,8 @@ class Snapshot:
                 part = f'{name}.{len(parts)}'
                 parts.append((part, listing[part]))
             self.parts[name] = parts
+            if len(parts) > 1 and name not in self.commits and name in self.local:
+                self._split_like_remote(session.session, name)
 
         for name, pieces in self.local.items():
             if name in self.current:
@@ -176,6 +178,26 @@ class Snapshot:
                 if name == wanted
             )
         return {name: sha for _, name, sha in gitfetch.parse_tree(objects[tree][1])}
+
+    def _url(self, part):
+        return f'{RAW_FILES}/{self.commit}/{"/".join(DIRECTORY)}/{part}'
+
+    def _split_like_remote(self, session, name):
+        """There is no record of where the parts of this local file begin (it
+        was downloaded by older code, or from the backup server). Ask GitHub
+        how long each part is, so that unchanged ones are not fetched again."""
+        sizes = []
+        try:
+            for part, _ in self.parts[name]:
+                response = session.head(
+                    self._url(part), headers={'Accept-Encoding': 'identity'}, timeout=TIMEOUT
+                )
+                response.raise_for_status()
+                sizes.append(int(response.headers['Content-Length']))
+        except Exception:
+            return    # the parts are downloaded instead
+        if sum(sizes) == os.path.getsize(self.paths[name]):
+            self.local[name] = [(sum(sizes[:i]), size) for i, size in enumerate(sizes)]
 
     def _fetch_differences(self, remote, session):
         old_commits = set()
@@ -219,8 +241,7 @@ class Snapshot:
                 pass
 
     def _download(self, session, part, sha, temp_file):
-        url = f'{RAW_FILES}/{self.commit}/{"/".join(DIRECTORY)}/{part}'
-        with session.get(url, stream=True, timeout=TIMEOUT) as response:
+        with session.get(self._url(part), stream=True, timeout=TIMEOUT) as response:
             if response.status_code != 200:
                 raise RuntimeError(f'HTTP {response.status_code} for {part}')
             count = _wire_counter(response, self.log)

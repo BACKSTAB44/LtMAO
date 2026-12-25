@@ -576,7 +576,6 @@ def before_main_window():
     control.qtwidgets = qtwidgets
 
 def after_main_window():
-    print('qtGUI: Finish: Build main window.')
     # The log page is created eagerly so logging works from the first frame.
     log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
 
@@ -703,8 +702,6 @@ def build_main_window(window: QMainWindow):
                 
     shortcut = QShortcut(QKeySequence('f12'), window)
     shortcut.activated.connect(take_screenshot)
-    
-    print('qtGUI: Finish: Build main window.')
 
 def build_main_layout(widget: QWidget, layout: QBoxLayout):
     layout.setContentsMargins(0, 0, 0, 0)
@@ -736,8 +733,6 @@ def build_main_layout(widget: QWidget, layout: QBoxLayout):
         if c.page_id == 100 and not c.built:
             c.build_command(c.content)
             c.built = True
-    
-    print('qtGUI: Finish: Build main layout.')
 
 def build_title_bar(widget: QWidget, layout: QBoxLayout):
     widget.setFixedHeight(40)
@@ -864,8 +859,6 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     qtwidgets.main_window.set_title_bar(
         (widget, icon_label, title_label), max_button, tray_icon
     )
-
-    print('qtGUI: Finish: Build title bar.')
     
 def build_midcontent(widget: QWidget, layout: QBoxLayout):
     qtwidgets.content_layout = layout
@@ -897,8 +890,6 @@ def build_midcontent(widget: QWidget, layout: QBoxLayout):
         c.container = None
         layout.addWidget(content_widget, stretch=99)
     control_layout.addStretch()
-
-    print('qtGUI: Finish: Build mid content.')
     
 def build_status_bar(widget: QWidget, layout: QBoxLayout):
     widget.setFixedHeight(40)
@@ -945,5 +936,3 @@ def build_status_bar(widget: QWidget, layout: QBoxLayout):
     control.all.append(c)
     setting_button.clicked.connect(lambda event, page_id=102: control.on_page_id_changed(event, page_id))
     layout.addWidget(setting_button, stretch=3)
-
-    print('qtGUI: Finish: Build status bar.')

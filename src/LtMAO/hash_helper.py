@@ -44,7 +44,7 @@ class _SyncLog:
         with self._lock:
             self.bytes += size
             if self._reporter is None:
-                _startup_log('hash_helper: Start: Downloading hashes.')
+                _startup_log('hash_helper: Downloading hashes.')
                 self._reporter = threading.Thread(target=self._report, daemon=True)
                 self._reporter.start()
 
@@ -312,6 +312,7 @@ class CDTBHashes:
         sync_success_lock = threading.Lock()
         updated = []
         errors = []
+        _startup_log('hash_helper: Start: Checking for new hashes.')
         log = _SyncLog(len(filenames))
         download_slots = threading.Semaphore(CDTBHashes.GITHUB_DOWNLOADS)
         thread_local = threading.local()

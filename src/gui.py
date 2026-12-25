@@ -40,8 +40,36 @@ def relaunch_with_bundled_runtime():
     return True
 
 
-def start_hash_sync():
-    """Report a completed update, then start CDTB hash downloads in the background."""
+class EarlyLog:
+    """Keep what is printed before the window's log panel exists, then pass it on."""
+
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.texts = []
+        self.target = None
+
+    def write(self, text):
+        with self.lock:
+            if self.target is None:
+                self.texts.append(text)
+            else:
+                self.target.write(text)
+
+    def flush(self):
+        pass
+
+    def replay(self, target):
+        if target is self:    # the log panel was never connected
+            return
+        with self.lock:
+            self.target = target
+            for text in self.texts:
+                target.write(text)
+            self.texts.clear()
+
+
+def report_completed_update():
     # The update helper writes this marker only after installing version.
     # Consume it after the GUI log is connected so the confirmation appears
     # once in the normal console/log panel, without delaying window creation.
@@ -62,6 +90,9 @@ def start_hash_sync():
             f'Updated to version {updated_version}.'
         )
 
+
+def start_hash_sync():
+    """Start CDTB hash downloads in the background."""
     import threading
     import traceback
 
@@ -126,17 +157,27 @@ if __name__ == '__main__':
             raise SystemExit(0)
 
         # Load settings before the Qt window reads its geometry and page.
-        # Hash-path setup and network synchronization run in the background
-        # after the main window appears.
         from LtMAO import setting
         setting.init()  # cheap (JSON); the theme and window geometry need it
+
+        # Hash synchronization runs in the background and starts now, so that
+        # connecting to the server overlaps building the window instead of
+        # waiting for it. Its messages are shown once the log panel exists.
+        early_log = EarlyLog()
+        sys.stdout = early_log
+        start_hash_sync()
 
         # Import the first page's modules while Qt and the window are built.
         from LtMAO import launch_prewarm
         launch_prewarm.start(setting.get('qtGUI.page_id', 1))
 
         from LtMAO import qtGUI
-        qtGUI.show(on_shown=start_hash_sync)
+
+        def on_shown():
+            report_completed_update()
+            early_log.replay(sys.stdout)
+
+        qtGUI.show(on_shown=on_shown)
     except SystemExit:
         raise
     except Exception as error:

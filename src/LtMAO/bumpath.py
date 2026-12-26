@@ -836,7 +836,11 @@ class Bum:
         for root, dirs, files in os.walk(assets_dir, topdown=False):
             for filename in files:
                 full_path = os.path.join(root, filename)
-                relative = _relative_path(os.path.relpath(full_path, output_dir))
+                # Both paths come from the same extended-length ASSETS walk.
+                # Do not compare a \\\\?\\ path against the ordinary output_dir.
+                relative = _relative_path(
+                    os.path.join("assets", os.path.relpath(full_path, assets_dir))
+                )
                 # Keep any file emitted during this export so a selected BIN
                 # can never be left referring to an asset that cleanup deletes.
                 if (
@@ -916,7 +920,10 @@ class Bum:
         for root, dirs, files in os.walk(data_dir, topdown=False):
             for filename in files:
                 full_path = os.path.join(root, filename)
-                relative = _relative_path(os.path.relpath(full_path, output_dir))
+                # Both paths come from the same extended-length DATA walk.
+                relative = _relative_path(
+                    os.path.join("data", os.path.relpath(full_path, data_dir))
+                )
                 if _is_root_champion_bin(relative) or relative not in written:
                     try:
                         os.remove(_long_path(full_path))

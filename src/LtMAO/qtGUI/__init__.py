@@ -1,5 +1,6 @@
 from PySide6.QtCore import (
-    Qt, 
+    Qt,
+    QSize,
     QTimer,
     QObject,
     Signal,
@@ -804,7 +805,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # minimize
     min_button = QToolButton()
-    min_button.setText('−')
+    min_button.setIcon(window_frame.titlebar_icon('minimize'))
     min_button.setToolTip('Minimize')
     min_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     def min_button_cmd(event=False):
@@ -817,7 +818,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # maximize / restore
     qtwidgets.maximize_button = max_button = QToolButton()
-    max_button.setText('□')
+    max_button.setIcon(window_frame.titlebar_icon('maximize'))
     max_button.setToolTip('Maximize')
     max_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
@@ -829,7 +830,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # close
     close_button = QToolButton()
-    close_button.setText('×')
+    close_button.setIcon(window_frame.titlebar_icon('close'))
     close_button.setToolTip('Close')
     close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     close_button.clicked.connect(qtwidgets.app.quit)
@@ -841,10 +842,9 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
         max_button,
         close_button,
     ):
-        titlebar_button.setFixedSize(46, widget.height())
-        button_font = titlebar_button.font()
-        button_font.setPointSize(14)
-        titlebar_button.setFont(button_font)
+        titlebar_button.setFixedSize(50, widget.height())
+        titlebar_button.setIconSize(QSize(18, 18))
+        titlebar_button.setText('')
         titlebar_button.setSizePolicy(
             QSizePolicy.Policy.Fixed,
             QSizePolicy.Policy.Fixed,

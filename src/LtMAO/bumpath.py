@@ -135,6 +135,66 @@ def _is_copyable_asset(value):
     return _is_repathable_path(value) and not _normalize(value).endswith(".bin")
 
 
+def _is_root_data_path(value):
+    """True for files anywhere inside the mod's root DATA directory tree."""
+    parts = _relative_path(value).split("/")
+    return len(parts) > 1 and parts[0] == "data"
+
+
+def _is_root_champion_bin(value):
+    """True for DATA/Characters/<Champion>/<Champion>.bin only."""
+    parts = _relative_path(value).split("/")
+    return (
+        len(parts) == 4
+        and parts[0] == "data"
+        and parts[1] == "characters"
+        and parts[2] == os.path.splitext(parts[3])[0]
+        and parts[3].endswith(".bin")
+    )
+
+
+def _is_root_cleanup_candidate(value):
+    """True for unexported root helper files and root-level hashed payloads."""
+    normalized = _relative_path(value)
+    if "/" in normalized:
+        return False
+    if os.path.splitext(normalized)[1].lower() in (
+        ".bin", ".py", ".json"
+    ):
+        return True
+    # Hashed WAD payloads dumped at the source root (for example, *.tex)
+    # are only retained when selected BINs actually reference them.
+    return _is_hashed_non_bin_path(normalized)
+
+
+def _asset_skin_identity(value):
+    """Return (champion, skin index) for source or Bumpath-prefixed ASSETS paths."""
+    parts = _relative_path(value).split("/")
+    if not parts or parts[0] != "assets":
+        return None
+
+    # Source WAD paths use ASSETS/Characters/...; repathed exports insert
+    # their prefix after ASSETS, e.g. ASSETS/bum/Characters/....
+    if len(parts) > 1 and parts[1] == "characters":
+        characters_index = 1
+    elif len(parts) > 2 and parts[2] == "characters":
+        characters_index = 2
+    else:
+        return None
+
+    champion_index = characters_index + 1
+    skins_index = characters_index + 2
+    skin_index = characters_index + 3
+    if len(parts) <= skin_index + 1 or parts[skins_index] != "skins":
+        return None
+
+    skin_stem = os.path.splitext(parts[skin_index])[0]
+    match = re.fullmatch(r"skin(\d+)", skin_stem)
+    if not match:
+        return None
+    return parts[champion_index], int(match.group(1))
+
+
 def _is_hashed_non_bin_path(value):
     """Recognize root-level WAD-hash filenames such as 0x<hash>.anm."""
     normalized = _relative_path(value)
@@ -527,6 +587,10 @@ class Bum:
         self._resolved_path_cache = None
         self._export_written = set()
         self._export_used = set()
+        self._repathed_source_files = set()
+        self._required_data_audio_files = set()
+        self._consumed_merged_bin_sources = set()
+        self._selected_asset_skins = {}
 
         self._relative_files = {}
         self._custom_file_paths = {}
@@ -586,6 +650,12 @@ class Bum:
             self._relative_files = {}
             self._custom_file_paths = {}
             self._scan_cache = {}
+            self._repathed_source_files = set()
+            self._required_data_audio_files = set()
+            self._consumed_merged_bin_sources = set()
+            self._selected_asset_skins = {}
+            self._export_written = set()
+            self._export_used = set()
             self._forget_names()
 
     def _index_source_file(self, full_path, relative_path):
@@ -688,6 +758,11 @@ class Bum:
             if not _is_audio_file(relative_path):
                 continue
             output_rel = _relative_path(relative_path)
+            if (
+                _is_root_data_path(output_rel)
+                and output_rel not in self._required_data_audio_files
+            ):
+                continue
             if output_rel in copied:
                 continue
             copied.add(output_rel)
@@ -700,11 +775,195 @@ class Bum:
         self._export_written.update(jobs)
         self._export_used.update(map(_same_file_key, jobs.values()))
 
-    def _copy_unused_files(self, output_dir, pruned_keys):
-        """Copy every source file the export did not use, unchanged.
+    def _clean_output_merged_bins(self, output_dir, merged_bin_keys,
+                                  selected_bin_keys):
+        """Remove original output copies of BINs whose contents were merged."""
+        output_key = _same_file_key(output_dir)
+        if any(_same_file_key(path) == output_key for path in self.source_dirs):
+            return 0
 
-        A file that was moved under the prefix also stays at its old path when
-        a BIN that is kept unchanged still points there.
+        selected_paths = {
+            _relative_path(self.source_files[key][1])
+            for key in selected_bin_keys if key in self.source_files
+        }
+        removed = 0
+        for key in merged_bin_keys:
+            source = self.source_files.get(key)
+            if source is None:
+                continue
+            relative = _relative_path(source[1])
+            if relative in selected_paths:
+                continue
+            destination = _safe_join(output_dir, relative)
+            try:
+                os.remove(_long_path(destination))
+                removed += 1
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+        return removed
+
+    def _is_preserved_hud_icon(self, relative):
+        """Keep unreferenced champion HUD Icons2D files for selected skins."""
+        parts = _relative_path(relative).split("/")
+        if (
+            len(parts) >= 6
+            and parts[0] == "assets"
+            and parts[1] == "characters"
+        ):
+            champion = parts[2]
+            hud_parts = parts[3:5]
+        elif (
+            len(parts) >= 7
+            and parts[0] == "assets"
+            and parts[2] == "characters"
+        ):
+            # Also recognize an already-prefixed ASSETS/<prefix>/ path.
+            champion = parts[3]
+            hud_parts = parts[4:6]
+        else:
+            return False
+        return (
+            hud_parts == ["hud", "icons2d"]
+            and champion in self._selected_asset_skins
+        )
+
+    def _clean_output_unreferenced_assets(self, output_dir):
+        """Keep exported ASSETS plus HUD Icons2D; remove every other stale asset."""
+        output_key = _same_file_key(output_dir)
+        if any(_same_file_key(path) == output_key for path in self.source_dirs):
+            return 0
+
+        assets_dir = None
+        try:
+            with os.scandir(_long_path(output_dir)) as entries:
+                for entry in entries:
+                    if (
+                        entry.name.casefold() == "assets"
+                        and entry.is_dir(follow_symlinks=False)
+                    ):
+                        assets_dir = entry.path
+                        break
+        except OSError:
+            return 0
+        if assets_dir is None:
+            return 0
+
+        written = {
+            _relative_path(os.path.relpath(path, output_dir))
+            for path in self._export_written
+        }
+        removed = 0
+        for root, dirs, files in os.walk(assets_dir, topdown=False):
+            for filename in files:
+                full_path = os.path.join(root, filename)
+                # Derive the relative path from the same extended-length walk.
+                relative = _relative_path(
+                    os.path.join("assets", os.path.relpath(full_path, assets_dir))
+                )
+                # Exported dependency assets are protected. The only unreferenced
+                # exception is the selected champion's HUD/Icons2D directory.
+                if relative in written or self._is_preserved_hud_icon(relative):
+                    continue
+                try:
+                    os.remove(_long_path(full_path))
+                    removed += 1
+                except OSError:
+                    pass
+            for dirname in dirs:
+                try:
+                    os.rmdir(_long_path(os.path.join(root, dirname)))
+                except OSError:
+                    pass
+        return removed
+
+    def _clean_output_root_files(self, output_dir):
+        """Remove unexported helper files and root-level hashed payloads."""
+        output_key = _same_file_key(output_dir)
+        if any(_same_file_key(path) == output_key for path in self.source_dirs):
+            return 0
+
+        written = {
+            _relative_path(os.path.relpath(path, output_dir))
+            for path in self._export_written
+        }
+        removed = 0
+        try:
+            with os.scandir(_long_path(output_dir)) as entries:
+                for entry in entries:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    relative = _relative_path(entry.name)
+                    if (
+                        _is_root_cleanup_candidate(relative)
+                        and relative not in written
+                    ):
+                        try:
+                            os.remove(_long_path(entry.path))
+                            removed += 1
+                        except OSError:
+                            pass
+        except OSError:
+            return removed
+        return removed
+
+    def _clean_output_data_files(self, output_dir):
+        """Remove stale files from only the mod's root DATA directory."""
+        output_key = _same_file_key(output_dir)
+        # Never prune the source in-place if the user chose a source folder
+        # itself as the export destination.
+        if any(_same_file_key(path) == output_key for path in self.source_dirs):
+            return 0
+
+        data_dir = None
+        try:
+            with os.scandir(_long_path(output_dir)) as entries:
+                for entry in entries:
+                    if (
+                        entry.name.casefold() == "data"
+                        and entry.is_dir(follow_symlinks=False)
+                    ):
+                        data_dir = entry.path
+                        break
+        except OSError:
+            return 0
+        if data_dir is None:
+            return 0
+
+        written = {
+            _relative_path(os.path.relpath(path, output_dir))
+            for path in self._export_written
+        }
+        removed = 0
+        for root, dirs, files in os.walk(data_dir, topdown=False):
+            for filename in files:
+                full_path = os.path.join(root, filename)
+                # Both paths come from the same extended-length DATA walk.
+                relative = _relative_path(
+                    os.path.join("data", os.path.relpath(full_path, data_dir))
+                )
+                if _is_root_champion_bin(relative) or relative not in written:
+                    try:
+                        os.remove(_long_path(full_path))
+                        removed += 1
+                    except OSError:
+                        pass
+            for dirname in dirs:
+                try:
+                    os.rmdir(_long_path(os.path.join(root, dirname)))
+                except OSError:
+                    pass
+        return removed
+
+    def _copy_unused_files(self, output_dir, pruned_keys):
+        """Preserve only selected champion HUD icons and ordinary root files.
+
+        ASSETS is rebuilt from the selected BIN dependency graph, with the
+        selected champion's HUD/Icons2D folder as the only unreferenced
+        exception. Root DATA and unmentioned root helper/hashed files are
+        omitted; repathed assets and consumed linked BINs are never copied
+        back to their original paths.
         """
         written = {
             _relative_path(os.path.relpath(path, output_dir))
@@ -732,6 +991,23 @@ class Bum:
                     if relative in written:
                         continue
                     source = os.path.join(root, filename)
+                    # Root DATA is rebuilt from the BINs selected for export.
+                    # Do not preserve old paths for repathed assets or orphaned data.
+                    if (
+                        _is_root_data_path(relative)
+                        or _is_root_champion_bin(relative)
+                        or _is_root_cleanup_candidate(relative)
+                        # Rebuild ASSETS from the selected BIN dependency graph.
+                        # Only the selected champion's HUD Icons2D is retained
+                        # when those files are not referenced by the selected BINs.
+                        or (
+                            relative.startswith("assets/")
+                            and not self._is_preserved_hud_icon(relative)
+                        )
+                        or _same_file_key(source) in self._repathed_source_files
+                        or _same_file_key(source) in self._consumed_merged_bin_sources
+                    ):
+                        continue
                     if _same_file_key(source) in self._export_used:
                         used[relative] = source
                     else:
@@ -1273,7 +1549,8 @@ class Bum:
 
 
     def _combine_linked(self, seed, linked_bins, bin_outputs, parsed_bins=None,
-                        protected_bins=None, delete_linked_files=True):
+                        protected_bins=None, delete_linked_files=True,
+                        merged_bin_keys=None):
         main_path = bin_outputs.get(seed)
         if not main_path or not os.path.isfile(_long_path(main_path)):
             return 0
@@ -1291,6 +1568,8 @@ class Bum:
         )
         existing = {str(entry.hash).lower() for entry in (main.entries or ())}
         merged_linked_keys = set()
+        if merged_bin_keys is None:
+            merged_bin_keys = set()
         merged_count = 0
         for linked_key in linked_keys:
             linked_path = bin_outputs.get(linked_key)
@@ -1313,6 +1592,7 @@ class Bum:
             # Track the resolved BIN identity rather than comparing the
             # physical hashed filename with the logical path in BIN.links.
             merged_linked_keys.add(linked_key)
+            merged_bin_keys.add(linked_key)
             if delete_linked_files:
                 try:
                     os.remove(_long_path(linked_path))
@@ -1380,7 +1660,8 @@ class Bum:
     def _split_vfx_bin(self, bin_path, output_dir, bin_file=None,
                        linked_bin_files=None, write=True,
                        output_bin_objects=None,
-                       protected_linked_bin_keys=None):
+                       protected_linked_bin_keys=None,
+                       consumed_linked_bin_keys=None):
         if (
             write
             and bin_file is not None
@@ -1398,11 +1679,16 @@ class Bum:
             print(f"bumpath: Warning: Could not split VFX from {bin_path}: {error}")
             return None
 
-        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata")
+        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata").lower()
+        texture_resource_class = BINHasher.raw_to_hex("textureresource").lower()
         vfx_entries = []
         remaining = []
         for entry in bin_file.entries or ():
-            if str(entry.type).lower() == vfx_class.lower():
+            entry_type = str(entry.type).lower()
+            # TextureResource entries belong with the skin's separated VFX
+            # data, not in the regular skin BIN. Their FILE references are
+            # collected later from the generated VFX BIN like other entries.
+            if entry_type in (vfx_class, texture_resource_class):
                 vfx_entries.append(entry)
             else:
                 remaining.append(entry)
@@ -1445,6 +1731,10 @@ class Bum:
 
         linked_bin_files = linked_bin_files or {}
         protected_linked_bin_keys = set(protected_linked_bin_keys or ())
+        consumed_linked_bin_keys = (
+            consumed_linked_bin_keys
+            if consumed_linked_bin_keys is not None else set()
+        )
 
         # Follow the selected skin's linked-BIN graph in load order. Keep the
         # logical link names as well as source-index paths so hashed WAD names
@@ -1483,17 +1773,25 @@ class Bum:
             )
 
         linked_vfx_keys = set()
+        linked_texture_resource_keys = set()
         for linked_key in linked_order:
             if linked_key in protected_linked_bin_keys:
                 continue
             linked_bin = linked_bin_files[linked_key]
-            if any(
-                str(entry.type).lower() == vfx_class.lower()
+            entry_types = {
+                str(entry.type).lower()
                 for entry in (linked_bin.entries or ())
-            ):
+            }
+            if vfx_class in entry_types:
                 linked_vfx_keys.add(linked_key)
+            if texture_resource_class in entry_types:
+                linked_texture_resource_keys.add(linked_key)
 
-        if not vfx_entries and not linked_vfx_keys:
+        if (
+            not vfx_entries
+            and not linked_vfx_keys
+            and not linked_texture_resource_keys
+        ):
             return None
 
         # A linked VFX BIN owns all of its entries. Include its linked companion
@@ -1567,11 +1865,13 @@ class Bum:
             for key in linked_order
         }
         processed_linked_keys = set()
+        texture_resource_consumed_keys = set()
 
         # Every non-animation companion is consumed. VFX-related companions
         # go into the VFX BIN; other linked companions go into the skin BIN.
-        # This includes all entries in each file, including unknown future
-        # classes, not only entries recognized by this version of LtMAO.
+        # TextureResource entries are the exception: route those entries into
+        # the generated VFX BIN even when their companion BIN also has
+        # non-VFX entries.
         for linked_key in linked_order:
             if linked_key in protected_linked_bin_keys:
                 continue
@@ -1585,7 +1885,14 @@ class Bum:
             move_to_vfx = linked_key in vfx_related_keys
             for entry in linked_bin.entries or ():
                 entry_hash = str(getattr(entry, "hash", "")).lower()
-                if move_to_vfx:
+                is_texture_resource = (
+                    str(getattr(entry, "type", "")).lower()
+                    == texture_resource_class
+                )
+                if is_texture_resource:
+                    texture_resource_consumed_keys.add(linked_key)
+
+                if move_to_vfx or is_texture_resource:
                     if (
                         not entry_hash
                         or (
@@ -1619,6 +1926,12 @@ class Bum:
             if not (linked_bin_files[key].entries or ())
             and not (getattr(linked_bin_files[key], "patches", ()) or ())
         }
+        # These files' VFX-related contents are now represented by the source
+        # skin BIN or its generated champion_vfx_skinN BIN.
+        consumed_linked_bin_keys.update(
+            removable_linked_keys
+            & (vfx_related_keys | texture_resource_consumed_keys)
+        )
 
         def expand_dependency_links(links, active=None):
             active = set(active or ())
@@ -1708,9 +2021,24 @@ class Bum:
             # while the hash tables and BIN dependency graph are loading.
             print("bumpath: Start: Extraction.", flush=True)
             output_dir = os.path.abspath(os.fspath(output_dir))
+            self._selected_asset_skins = {}
+            for key in selected:
+                source = self.source_files.get(key)
+                if source is None:
+                    continue
+                skin_index = root_skin_index(source[1])
+                parts = _relative_path(source[1]).split("/")
+                if skin_index is not None and len(parts) == 5:
+                    champion = parts[2]
+                    self._selected_asset_skins.setdefault(
+                        champion, set()
+                    ).add(skin_index)
             self._resolved_path_cache = {}
             self._export_written = set()
             self._export_used = set()
+            self._repathed_source_files = set()
+            self._required_data_audio_files = set()
+            self._consumed_merged_bin_sources = set()
             try:
                 # Discover the selected linked-BIN graph iteratively. Every file is
                 # parsed once in this pass, and the visited set prevents cycles.
@@ -1758,6 +2086,7 @@ class Bum:
                 split_bin_objects = {}
                 split_bins_by_seed = {}
                 pruned_keys = set()
+                consumed_linked_bin_keys = set()
                 split_linked_bin_files = dict(bins)
                 shared_linked_bin_owners = {}
                 shared_linked_bin_keys = set()
@@ -1830,6 +2159,7 @@ class Bum:
                         main_path = _safe_join(
                             output_dir, _relative_path(source[1])
                         )
+                        seed_consumed_linked_keys = set()
                         split_path = self._split_vfx_bin(
                             main_path,
                             output_dir,
@@ -1838,11 +2168,16 @@ class Bum:
                             write=False,
                             output_bin_objects=split_bin_objects,
                             protected_linked_bin_keys=protected_root_keys,
+                            consumed_linked_bin_keys=seed_consumed_linked_keys,
                         )
                         if not split_path:
                             continue
 
                         split_bins_by_seed[seed] = split_bin_objects[split_path]
+                        consumed_linked_bin_keys.update(
+                            key for key in seed_consumed_linked_keys
+                            if key not in seed_shared_keys
+                        )
                         for linked_key in seed_shared_keys:
                             linked_copy = seed_linked_files.get(linked_key)
                             if linked_copy is None:
@@ -1854,6 +2189,9 @@ class Bum:
                                 "emptied": (
                                     not (linked_copy.entries or ())
                                     and not (linked_copy.patches or ())
+                                ),
+                                "vfx_consumed": (
+                                    linked_key in seed_consumed_linked_keys
                                 ),
                             })
 
@@ -1879,6 +2217,8 @@ class Bum:
                         linked_bin.links = merged_links
                         if all(state["emptied"] for state in states):
                             linked_bin.entries = []
+                            if all(state["vfx_consumed"] for state in states):
+                                consumed_linked_bin_keys.add(linked_key)
 
                     if split_bins_by_seed:
                         original_bin_keys = set(bins)
@@ -1905,12 +2245,36 @@ class Bum:
                                     linked_keys.append(linked_key)
                             links_of[key] = linked_keys
 
+                # Record the source files that have been absorbed into either
+                # a split VFX BIN or a combined source BIN. Do not copy them back.
+                self._consumed_merged_bin_sources = {
+                    _same_file_key(self.source_files[key][0])
+                    for key in consumed_linked_bin_keys
+                    if key in self.source_files
+                }
+
                 # Collect every referenced payload before writing. This lets
                 # missing-file validation stop the operation before partial output.
+                reference_bins = [*bins.values(), *split_bin_objects.values()]
                 references = self._collect_references(
-                    [*bins.values(), *split_bin_objects.values()],
-                    skip_audio_files=skip_audio_files
+                    reference_bins, skip_audio_files=skip_audio_files
                 )
+                self._repathed_source_files = {
+                    _same_file_key(self.source_files[source_key][0])
+                    for path, _prefix in references
+                    for source_key in (self._source_key(path),)
+                    if source_key is not None
+                }
+                self._required_data_audio_files = set()
+                if skip_audio_files:
+                    audio_references = self._collect_references(
+                        reference_bins, skip_audio_files=False
+                    )
+                    self._required_data_audio_files = {
+                        _relative_path(path)
+                        for path, _prefix in audio_references
+                        if _is_audio_file(path) and _is_root_data_path(path)
+                    }
 
                 self._hashed_asset_paths = self._build_hashed_asset_paths(
                     references
@@ -2017,14 +2381,55 @@ class Bum:
                             parsed_bins=bins,
                             protected_bins=selected_roots,
                             delete_linked_files=False,
+                            merged_bin_keys=consumed_linked_bin_keys,
                         )
+                    self._consumed_merged_bin_sources = {
+                        _same_file_key(self.source_files[key][0])
+                        for key in consumed_linked_bin_keys
+                        if key in self.source_files
+                    }
 
                 kept_count = self._copy_unused_files(output_dir, pruned_keys)
                 result["files_kept"] = kept_count
+                merged_bins_removed = self._clean_output_merged_bins(
+                    output_dir, consumed_linked_bin_keys, selected
+                )
+                result["merged_bins_removed"] = merged_bins_removed
+                if merged_bins_removed:
+                    print(
+                        f"bumpath: Finish: Remove {merged_bins_removed} "
+                        "linked BINs already merged into their parent BINs."
+                    )
                 if kept_count:
                     print(
                         f"bumpath: Finish: Keep {kept_count} other files "
                         "unchanged."
+                    )
+
+                removed_unreferenced_assets = (
+                    self._clean_output_unreferenced_assets(output_dir)
+                )
+                result["unreferenced_assets_removed"] = removed_unreferenced_assets
+                if removed_unreferenced_assets:
+                    print(
+                        f"bumpath: Finish: Remove {removed_unreferenced_assets} "
+                        "unreferenced ASSETS files (preserving champion HUD Icons2D)."
+                    )
+
+                removed_data_files = self._clean_output_data_files(output_dir)
+                result["data_files_removed"] = removed_data_files
+                if removed_data_files:
+                    print(
+                        f"bumpath: Finish: Remove {removed_data_files} "
+                        "unreferenced root DATA files."
+                    )
+
+                removed_root_files = self._clean_output_root_files(output_dir)
+                result["root_files_removed"] = removed_root_files
+                if removed_root_files:
+                    print(
+                        f"bumpath: Finish: Remove {removed_root_files} "
+                        "unmentioned root-level BIN/PY/JSON and hashed payload files."
                     )
 
                 # binToPY reads files.txt as a plain path list. Include every
@@ -2050,5 +2455,9 @@ class Bum:
                 self._resolved_path_cache = None
                 self._export_written = set()
                 self._export_used = set()
+                self._repathed_source_files = set()
+                self._required_data_audio_files = set()
+                self._consumed_merged_bin_sources = set()
+                self._selected_asset_skins = {}
                 if not keep_hash_cache:
                     self._forget_names()

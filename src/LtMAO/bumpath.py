@@ -469,6 +469,10 @@ def _copy_files(jobs):
 
     def copy(job):
         destination, source = job
+        if os.path.exists(_long_path(destination)) and os.path.samefile(
+            _long_path(source), _long_path(destination)
+        ):
+            return
         shutil.copy2(_long_path(source), _long_path(destination))
 
     # Copying mostly waits on the disk, not on the CPU, so a few threads help
@@ -480,6 +484,11 @@ def _copy_files(jobs):
     with ThreadPoolExecutor(max_workers=COPY_THREADS) as pool:
         for _ in pool.map(copy, jobs.items()):
             pass
+
+
+def _same_file_key(path):
+    """Compare file paths the way the filesystem does."""
+    return os.path.normcase(os.path.abspath(path))
 
 
 def _relative_to(root, base, filename):
@@ -516,6 +525,8 @@ class Bum:
         self._asset_prefixes = {}
         self._hashed_asset_paths = {}
         self._resolved_path_cache = None
+        self._export_written = set()
+        self._export_used = set()
 
         self._relative_files = {}
         self._custom_file_paths = {}
@@ -681,8 +692,112 @@ class Bum:
                 continue
             copied.add(output_rel)
             jobs[_safe_join(output_dir, output_rel)] = source_file
-        _copy_files(jobs)
+        self._copy_tracked(jobs)
         return len(copied)
+
+    def _copy_tracked(self, jobs):
+        _copy_files(jobs)
+        self._export_written.update(jobs)
+        self._export_used.update(map(_same_file_key, jobs.values()))
+
+    def _copy_unused_files(self, output_dir, pruned_keys):
+        """Copy every source file the export did not use, unchanged.
+
+        A file that was moved under the prefix also stays at its old path when
+        a BIN that is kept unchanged still points there.
+        """
+        written = {
+            _relative_path(os.path.relpath(path, output_dir))
+            for path in self._export_written
+        }
+        output_key = _same_file_key(output_dir)
+        seen = set()
+        kept = {}       # relative path -> source file, to copy
+        used = {}       # relative path -> source file, moved by the export
+        for source_dir in self.source_dirs:
+            for root, dirs, files in os.walk(source_dir):
+                dirs[:] = [
+                    name for name in dirs
+                    if _same_file_key(os.path.join(root, name)) != output_key
+                ]
+                for filename in files:
+                    relative = _relative_path(
+                        _relative_to(root, source_dir, filename)
+                    )
+                    # The first source folder wins, as it does when indexing.
+                    # files.txt is written again for the finished folder.
+                    if relative in seen or relative == "files.txt":
+                        continue
+                    seen.add(relative)
+                    if relative in written:
+                        continue
+                    source = os.path.join(root, filename)
+                    if _same_file_key(source) in self._export_used:
+                        used[relative] = source
+                    else:
+                        kept[relative] = source
+
+        if used:
+            needed = self._files_needed_by(kept, pruned_keys)
+            for relative, source in used.items():
+                if _same_file_key(source) in needed:
+                    kept[relative] = source
+
+        _copy_files({
+            _safe_join(output_dir, relative): source
+            for relative, source in kept.items()
+        })
+        return len(kept)
+
+    def _files_needed_by(self, kept, pruned_keys):
+        """Source files referenced by the BINs that are kept unchanged."""
+        bins = {
+            _same_file_key(source): source
+            for relative, source in kept.items()
+            if relative.endswith(".bin")
+        }
+        # A pruned BIN only matters if some other kept BIN still links to it.
+        pruned = {
+            _same_file_key(self.source_files[key][0]) for key in pruned_keys
+        }
+        queue = deque(key for key in bins if key not in pruned)
+        visited = set()
+        candidates = []
+        while queue:
+            key = queue.popleft()
+            if key in visited:
+                continue
+            visited.add(key)
+            try:
+                bin_file = _read_bin(bins[key])
+            except Exception:
+                continue
+            for entry in bin_file.entries or ():
+                candidates.extend(_entry_candidates(entry))
+            candidates.extend(_patch_candidates(bin_file))
+            for link in bin_file.links or ():
+                linked_key = self._source_key(link)
+                if linked_key is not None:
+                    linked = _same_file_key(self.source_files[linked_key][0])
+                    if linked in bins:
+                        queue.append(linked)
+
+        hashes32 = set()
+        hashes64 = set()
+        _wanted_hashes(
+            candidates, self._custom_file_paths, hashes32, hashes64
+        )
+        self._load_names(hashes32, hashes64)
+
+        needed = set()
+        for path, _kind in _resolve_candidates(
+            candidates, self._names, self._custom_file_paths,
+            self._resolved_path_cache
+        ):
+            source_key = self._source_key(path)
+            if source_key is not None:
+                needed.add(_same_file_key(self.source_files[source_key][0]))
+        return needed
 
     def _write_files_manifest(self, output_dir):
         """Write every relative file path present in the completed mod folder."""
@@ -1002,7 +1117,7 @@ class Bum:
                 continue
             copied.add(output_rel)
             jobs[_safe_join(output_dir, output_rel)] = source_file
-        _copy_files(jobs)
+        self._copy_tracked(jobs)
         return len(copied)
 
     def _collect_references(self, bin_files, skip_audio_files=False):
@@ -1594,6 +1709,8 @@ class Bum:
             print("bumpath: Start: Extraction.", flush=True)
             output_dir = os.path.abspath(os.fspath(output_dir))
             self._resolved_path_cache = {}
+            self._export_written = set()
+            self._export_used = set()
             try:
                 # Discover the selected linked-BIN graph iteratively. Every file is
                 # parsed once in this pass, and the visited set prevents cycles.
@@ -1640,6 +1757,7 @@ class Bum:
                 pre_split_vfx = bool(split_vfx and not combine_linked)
                 split_bin_objects = {}
                 split_bins_by_seed = {}
+                pruned_keys = set()
                 split_linked_bin_files = dict(bins)
                 shared_linked_bin_owners = {}
                 shared_linked_bin_keys = set()
@@ -1767,21 +1885,9 @@ class Bum:
                         reachable = self._reachable_bin_keys(
                             selected, bins, split_bins_by_seed
                         )
-                        # Remove pruned BINs from an existing output directory
-                        # too; otherwise a previous export can leave orphan
-                        # companion BINs behind even though this run no longer
-                        # writes them.
-                        for stale_key in original_bin_keys - reachable:
-                            stale_source = self.source_files.get(stale_key)
-                            if stale_source is None:
-                                continue
-                            stale_output = _safe_join(
-                                output_dir, _relative_path(stale_source[1])
-                            )
-                            try:
-                                os.remove(_long_path(stale_output))
-                            except OSError:
-                                pass
+                        # BINs that are no longer linked are not rewritten;
+                        # the originals are kept with the other unused files.
+                        pruned_keys = original_bin_keys - reachable
                         bins = {
                             key: bin_file for key, bin_file in bins.items()
                             if key in reachable
@@ -1858,6 +1964,8 @@ class Bum:
 
                     output_path = _safe_join(output_dir, _relative_path(relative_path))
                     _write_bin(bin_file, output_path)
+                    self._export_written.add(output_path)
+                    self._export_used.add(_same_file_key(source[0]))
                     bin_outputs[key] = output_path
                     key_to_rel[key] = _relative_path(relative_path)
                     result["bins_processed"] += 1
@@ -1875,6 +1983,7 @@ class Bum:
                         file_hash_paths, skip_audio_files=skip_audio_files
                     )
                     _write_bin(split_bin, split_path)
+                    self._export_written.add(split_path)
                     print(f"bumpath: Finish: Write VFX BIN {split_path}")
 
                 # Copy every referenced file. Hashed non-BIN payloads use
@@ -1900,12 +2009,7 @@ class Bum:
 
                 if combine_linked:
                     selected_roots = set(selected)
-                    combined_linked_keys = set()
                     for seed in selected:
-                        combined_linked_keys.update(
-                            key for key in flat_list_linked_bins(seed, links_of)
-                            if key not in selected_roots
-                        )
                         result["combined"] += self._combine_linked(
                             seed,
                             links_of,
@@ -1914,53 +2018,14 @@ class Bum:
                             protected_bins=selected_roots,
                             delete_linked_files=False,
                         )
-                    # Shared linked BINs must remain on disk until every
-                    # selected root has merged their entries. Delete once all
-                    # roots have consumed the shared parsed objects.
-                    for linked_key in combined_linked_keys:
-                        linked_path = bin_outputs.get(linked_key)
-                        if not linked_path:
-                            continue
-                        try:
-                            os.remove(_long_path(linked_path))
-                        except OSError:
-                            pass
 
-                split_outputs = {}
-                if split_vfx and not pre_split_vfx:
-                    late_split_bins = {}
-                    late_split_bins_by_seed = {}
-                    for seed in selected:
-                        source = self.source_files.get(seed)
-                        if not source or not self._is_skin_bin(source[1]):
-                            continue
-                        main_path = bin_outputs.get(seed)
-                        if not main_path:
-                            continue
-                        split_path = self._split_vfx_bin(
-                            main_path,
-                            output_dir,
-                            bin_file=bins.get(seed),
-                            linked_bin_files=split_linked_bin_files,
-                            output_bin_objects=late_split_bins,
-                        )
-                        if split_path:
-                            split_outputs[seed] = split_path
-                            late_split_bins_by_seed[seed] = late_split_bins[split_path]
-                            result["vfx_split"] += 1
-
-                    if late_split_bins_by_seed:
-                        reachable = self._reachable_bin_keys(
-                            selected, bins, late_split_bins_by_seed
-                        )
-                        for key, output_path in list(bin_outputs.items()):
-                            if key in reachable:
-                                continue
-                            try:
-                                os.remove(_long_path(output_path))
-                            except OSError:
-                                pass
-                            bin_outputs.pop(key, None)
+                kept_count = self._copy_unused_files(output_dir, pruned_keys)
+                result["files_kept"] = kept_count
+                if kept_count:
+                    print(
+                        f"bumpath: Finish: Keep {kept_count} other files "
+                        "unchanged."
+                    )
 
                 # binToPY reads files.txt as a plain path list. Include every
                 # file now present under assets/ and data/, not only FILE hashes
@@ -1970,16 +2035,6 @@ class Bum:
                     f"bumpath: Finish: Write {manifest_count} paths to "
                     f"{os.path.join(output_dir, 'files.txt')}."
                 )
-
-                # Remove empty folders left after combining linked BINs.
-                for root, dirs, files in os.walk(_long_path(output_dir), topdown=False):
-                    for directory in dirs:
-                        child = os.path.join(root, directory)
-                        try:
-                            if not os.listdir(_long_path(child)):
-                                os.rmdir(_long_path(child))
-                        except OSError:
-                            pass
 
                 print(
                     "bumpath: Finish: "
@@ -1993,5 +2048,7 @@ class Bum:
                 self._asset_prefixes = {}
                 self._hashed_asset_paths = {}
                 self._resolved_path_cache = None
+                self._export_written = set()
+                self._export_used = set()
                 if not keep_hash_cache:
                     self._forget_names()

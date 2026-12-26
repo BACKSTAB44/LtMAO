@@ -303,7 +303,7 @@ def init_theme():
         QCheckBox {{
             min-height: 30;
         }}
-        QCheckBox#winLTContextCheckBox:hover {{
+        QCheckBox:hover {{
             background-color: {qtwidgets.accent_color};
         }} 
         QLineEdit {{

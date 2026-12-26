@@ -1756,7 +1756,9 @@ def build_bumpath(widget: QWidget):
     layout8 = QHBoxLayout()
     layout8.addWidget(QLabel('🎭 Select Skins: '))
     select_all_checkbox = QCheckBox('Select All')
+    select_all_checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     layout8.addWidget(select_all_checkbox)
+    layout8.addStretch()
     layout5.addLayout(layout8)
 
     skin_list_view = QListView()
@@ -1780,6 +1782,7 @@ def build_bumpath(widget: QWidget):
     layout9.addStretch()
     missing_checkbox = QCheckBox()
     missing_checkbox.setText('🔴 Show Missing Files Only')
+    missing_checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     layout9.addWidget(missing_checkbox)
     layout6.addLayout(layout9)
 
@@ -1822,6 +1825,7 @@ def build_bumpath(widget: QWidget):
 
     ignore_checkbox = QCheckBox()
     ignore_checkbox.setText('🚫 Ignore Missing Files')
+    ignore_checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     ignore_checkbox.setChecked(
         setting.get('bumpath.ignore_missing', True)
     )
@@ -1835,6 +1839,7 @@ def build_bumpath(widget: QWidget):
 
     combine_checkbox = QCheckBox()
     combine_checkbox.setText('🧬 Combine Linked BINs to Source BINs')
+    combine_checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     combine_checkbox.setChecked(
         setting.get('bumpath.combine_linked', False)
     )
@@ -1844,7 +1849,22 @@ def build_bumpath(widget: QWidget):
         setting.save()
 
     combine_checkbox.clicked.connect(combine_cmd)
-    layout7.addWidget(combine_checkbox)
+
+    skip_audio_checkbox = QCheckBox()
+    skip_audio_checkbox.setText('🔇 Skip Audio Files')
+    skip_audio_checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    skip_audio_checkbox.setChecked(
+        setting.get('bumpath.skip_audio_files', False)
+    )
+
+    def skip_audio_cmd():
+        setting.set(
+            'bumpath.skip_audio_files', skip_audio_checkbox.isChecked()
+        )
+        setting.save()
+
+    skip_audio_checkbox.clicked.connect(skip_audio_cmd)
+    layout7.addWidget(skip_audio_checkbox)
     layout7.addStretch()
 
     prefix_layout = QHBoxLayout()
@@ -1868,20 +1888,7 @@ def build_bumpath(widget: QWidget):
     layout.addLayout(layout7, stretch=1)
 
     options_layout = QHBoxLayout()
-    skip_audio_checkbox = QCheckBox()
-    skip_audio_checkbox.setText('🔇 Skip Audio Files')
-    skip_audio_checkbox.setChecked(
-        setting.get('bumpath.skip_audio_files', False)
-    )
-
-    def skip_audio_cmd():
-        setting.set(
-            'bumpath.skip_audio_files', skip_audio_checkbox.isChecked()
-        )
-        setting.save()
-
-    skip_audio_checkbox.clicked.connect(skip_audio_cmd)
-    options_layout.addWidget(skip_audio_checkbox)
+    options_layout.addWidget(combine_checkbox)
     options_layout.addStretch()
     layout.addLayout(options_layout)
 
@@ -2466,10 +2473,12 @@ def build_wad_tool(widget: QWidget):
     # filter    
     def filter_chunk(keywords):
         new_text_chunk_hashesh = []
-        keywords = keywords.split(' ')
+        # Ignore letter case (QTextDocument.find below already does).
+        keywords = [word for word in keywords.lower().split(' ') if word] or ['']
         for chunk_hash in qtwidgets.text_chunk_hashes:
+            lowered = chunk_hash.lower()
             for word in keywords:
-                if word in chunk_hash:
+                if word in lowered:
                     new_text_chunk_hashesh.append(chunk_hash)
                     break
         chunk_text.setPlainText('\n'.join(new_text_chunk_hashesh))
@@ -4312,6 +4321,7 @@ def build_setting(widget: QWidget):
     # minimize to system tray
     layout2 = QHBoxLayout()
     minimize_to_tray_checkbox = QCheckBox('Minimize to system tray')
+    minimize_to_tray_checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     minimize_to_tray_checkbox.setChecked(
         setting.get('qtGUI.minimize_to_tray', False)
     )
@@ -4335,6 +4345,7 @@ def build_setting(widget: QWidget):
     # Git/network support just to construct the Settings page.
     layout2 = QHBoxLayout()
     check_updates_checkbox = QCheckBox('Check for updates')
+    check_updates_checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     check_updates_checkbox.setChecked(
         bool(setting.get('updater.check_updates', True))
     )
@@ -4353,6 +4364,7 @@ def build_setting(widget: QWidget):
 
     layout2 = QHBoxLayout()
     auto_update_checkbox = QCheckBox('Update automatically')
+    auto_update_checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     auto_update_checkbox.setChecked(
         bool(setting.get('updater.auto_update', False))
     )

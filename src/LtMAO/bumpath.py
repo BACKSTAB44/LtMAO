@@ -153,6 +153,16 @@ def _is_root_champion_bin(value):
     )
 
 
+def _is_root_cleanup_candidate(value):
+    """True for root-level BIN/PY/JSON files that were not exported."""
+    normalized = _relative_path(value)
+    if "/" in normalized:
+        return False
+    return os.path.splitext(normalized)[1].lower() in (
+        ".bin", ".py", ".json"
+    )
+
+
 def _is_hashed_non_bin_path(value):
     """Recognize root-level WAD-hash filenames such as 0x<hash>.anm."""
     normalized = _relative_path(value)
@@ -547,6 +557,7 @@ class Bum:
         self._export_used = set()
         self._repathed_source_files = set()
         self._required_data_audio_files = set()
+        self._consumed_merged_bin_sources = set()
 
         self._relative_files = {}
         self._custom_file_paths = {}
@@ -608,6 +619,7 @@ class Bum:
             self._scan_cache = {}
             self._repathed_source_files = set()
             self._required_data_audio_files = set()
+        self._consumed_merged_bin_sources = set()
             self._export_written = set()
             self._export_used = set()
             self._forget_names()
@@ -729,6 +741,61 @@ class Bum:
         self._export_written.update(jobs)
         self._export_used.update(map(_same_file_key, jobs.values()))
 
+    def _clean_output_merged_bins(self, output_dir, merged_bin_keys,
+                                  selected_bin_keys):
+        """Remove original output copies of BINs whose contents were merged."""
+        selected_paths = {
+            _relative_path(self.source_files[key][1])
+            for key in selected_bin_keys if key in self.source_files
+        }
+        removed = 0
+        for key in merged_bin_keys:
+            source = self.source_files.get(key)
+            if source is None:
+                continue
+            relative = _relative_path(source[1])
+            if relative in selected_paths:
+                continue
+            destination = _safe_join(output_dir, relative)
+            try:
+                os.remove(_long_path(destination))
+                removed += 1
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+        return removed
+
+    def _clean_output_root_files(self, output_dir):
+        """Remove unexported .bin/.py/.json files directly in the mod root."""
+        output_key = _same_file_key(output_dir)
+        if any(_same_file_key(path) == output_key for path in self.source_dirs):
+            return 0
+
+        written = {
+            _relative_path(os.path.relpath(path, output_dir))
+            for path in self._export_written
+        }
+        removed = 0
+        try:
+            with os.scandir(_long_path(output_dir)) as entries:
+                for entry in entries:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    relative = _relative_path(entry.name)
+                    if (
+                        _is_root_cleanup_candidate(relative)
+                        and relative not in written
+                    ):
+                        try:
+                            os.remove(_long_path(entry.path))
+                            removed += 1
+                        except OSError:
+                            pass
+        except OSError:
+            return removed
+        return removed
+
     def _clean_output_data_files(self, output_dir):
         """Remove stale files from only the mod's root DATA directory."""
         output_key = _same_file_key(output_dir)
@@ -811,7 +878,9 @@ class Bum:
                     if (
                         _is_root_data_path(relative)
                         or _is_root_champion_bin(relative)
+                        or _is_root_cleanup_candidate(relative)
                         or _same_file_key(source) in self._repathed_source_files
+                        or _same_file_key(source) in self._consumed_merged_bin_sources
                     ):
                         continue
                     if _same_file_key(source) in self._export_used:
@@ -1355,7 +1424,8 @@ class Bum:
 
 
     def _combine_linked(self, seed, linked_bins, bin_outputs, parsed_bins=None,
-                        protected_bins=None, delete_linked_files=True):
+                        protected_bins=None, delete_linked_files=True,
+                        merged_bin_keys=None):
         main_path = bin_outputs.get(seed)
         if not main_path or not os.path.isfile(_long_path(main_path)):
             return 0
@@ -1373,6 +1443,8 @@ class Bum:
         )
         existing = {str(entry.hash).lower() for entry in (main.entries or ())}
         merged_linked_keys = set()
+        if merged_bin_keys is None:
+            merged_bin_keys = set()
         merged_count = 0
         for linked_key in linked_keys:
             linked_path = bin_outputs.get(linked_key)
@@ -1395,6 +1467,7 @@ class Bum:
             # Track the resolved BIN identity rather than comparing the
             # physical hashed filename with the logical path in BIN.links.
             merged_linked_keys.add(linked_key)
+            merged_bin_keys.add(linked_key)
             if delete_linked_files:
                 try:
                     os.remove(_long_path(linked_path))
@@ -1462,7 +1535,8 @@ class Bum:
     def _split_vfx_bin(self, bin_path, output_dir, bin_file=None,
                        linked_bin_files=None, write=True,
                        output_bin_objects=None,
-                       protected_linked_bin_keys=None):
+                       protected_linked_bin_keys=None,
+                       consumed_linked_bin_keys=None):
         if (
             write
             and bin_file is not None
@@ -1527,6 +1601,10 @@ class Bum:
 
         linked_bin_files = linked_bin_files or {}
         protected_linked_bin_keys = set(protected_linked_bin_keys or ())
+        consumed_linked_bin_keys = (
+            consumed_linked_bin_keys
+            if consumed_linked_bin_keys is not None else set()
+        )
 
         # Follow the selected skin's linked-BIN graph in load order. Keep the
         # logical link names as well as source-index paths so hashed WAD names
@@ -1701,6 +1779,9 @@ class Bum:
             if not (linked_bin_files[key].entries or ())
             and not (getattr(linked_bin_files[key], "patches", ()) or ())
         }
+        # These files' VFX-related contents are now represented by the source
+        # skin BIN or its generated champion_vfx_skinN BIN.
+        consumed_linked_bin_keys.update(removable_linked_keys & vfx_related_keys)
 
         def expand_dependency_links(links, active=None):
             active = set(active or ())
@@ -1795,6 +1876,7 @@ class Bum:
             self._export_used = set()
             self._repathed_source_files = set()
             self._required_data_audio_files = set()
+        self._consumed_merged_bin_sources = set()
             try:
                 # Discover the selected linked-BIN graph iteratively. Every file is
                 # parsed once in this pass, and the visited set prevents cycles.
@@ -1842,6 +1924,7 @@ class Bum:
                 split_bin_objects = {}
                 split_bins_by_seed = {}
                 pruned_keys = set()
+                consumed_linked_bin_keys = set()
                 split_linked_bin_files = dict(bins)
                 shared_linked_bin_owners = {}
                 shared_linked_bin_keys = set()
@@ -1914,6 +1997,7 @@ class Bum:
                         main_path = _safe_join(
                             output_dir, _relative_path(source[1])
                         )
+                        seed_consumed_linked_keys = set()
                         split_path = self._split_vfx_bin(
                             main_path,
                             output_dir,
@@ -1922,11 +2006,16 @@ class Bum:
                             write=False,
                             output_bin_objects=split_bin_objects,
                             protected_linked_bin_keys=protected_root_keys,
+                            consumed_linked_bin_keys=seed_consumed_linked_keys,
                         )
                         if not split_path:
                             continue
 
                         split_bins_by_seed[seed] = split_bin_objects[split_path]
+                        consumed_linked_bin_keys.update(
+                            key for key in seed_consumed_linked_keys
+                            if key not in seed_shared_keys
+                        )
                         for linked_key in seed_shared_keys:
                             linked_copy = seed_linked_files.get(linked_key)
                             if linked_copy is None:
@@ -1938,6 +2027,9 @@ class Bum:
                                 "emptied": (
                                     not (linked_copy.entries or ())
                                     and not (linked_copy.patches or ())
+                                ),
+                                "vfx_consumed": (
+                                    linked_key in seed_consumed_linked_keys
                                 ),
                             })
 
@@ -1963,6 +2055,8 @@ class Bum:
                         linked_bin.links = merged_links
                         if all(state["emptied"] for state in states):
                             linked_bin.entries = []
+                            if all(state["vfx_consumed"] for state in states):
+                                consumed_linked_bin_keys.add(linked_key)
 
                     if split_bins_by_seed:
                         original_bin_keys = set(bins)
@@ -1989,6 +2083,17 @@ class Bum:
                                     linked_keys.append(linked_key)
                             links_of[key] = linked_keys
 
+                # Record the source files that have been absorbed into either
+                # a split VFX BIN or a combined source BIN. Do not copy them back.
+                if combine_linked:
+                    # Populated by _combine_linked below.
+                    pass
+                self._consumed_merged_bin_sources = {
+                    _same_file_key(self.source_files[key][0])
+                    for key in consumed_linked_bin_keys
+                    if key in self.source_files
+                }
+
                 # Collect every referenced payload before writing. This lets
                 # missing-file validation stop the operation before partial output.
                 reference_bins = [*bins.values(), *split_bin_objects.values()]
@@ -2002,6 +2107,7 @@ class Bum:
                     if source_key is not None
                 }
                 self._required_data_audio_files = set()
+        self._consumed_merged_bin_sources = set()
                 if skip_audio_files:
                     audio_references = self._collect_references(
                         reference_bins, skip_audio_files=False
@@ -2117,10 +2223,25 @@ class Bum:
                             parsed_bins=bins,
                             protected_bins=selected_roots,
                             delete_linked_files=False,
+                            merged_bin_keys=consumed_linked_bin_keys,
                         )
+                    self._consumed_merged_bin_sources = {
+                        _same_file_key(self.source_files[key][0])
+                        for key in consumed_linked_bin_keys
+                        if key in self.source_files
+                    }
 
                 kept_count = self._copy_unused_files(output_dir, pruned_keys)
                 result["files_kept"] = kept_count
+                merged_bins_removed = self._clean_output_merged_bins(
+                    output_dir, consumed_linked_bin_keys, selected
+                )
+                result["merged_bins_removed"] = merged_bins_removed
+                if merged_bins_removed:
+                    print(
+                        f"bumpath: Finish: Remove {merged_bins_removed} "
+                        "linked BINs already merged into their parent BINs."
+                    )
                 if kept_count:
                     print(
                         f"bumpath: Finish: Keep {kept_count} other files "
@@ -2133,6 +2254,14 @@ class Bum:
                     print(
                         f"bumpath: Finish: Remove {removed_data_files} "
                         "unreferenced root DATA files."
+                    )
+
+                removed_root_files = self._clean_output_root_files(output_dir)
+                result["root_files_removed"] = removed_root_files
+                if removed_root_files:
+                    print(
+                        f"bumpath: Finish: Remove {removed_root_files} "
+                        "unmentioned root-level BIN/PY/JSON files."
                     )
 
                 # binToPY reads files.txt as a plain path list. Include every
@@ -2160,5 +2289,6 @@ class Bum:
                 self._export_used = set()
                 self._repathed_source_files = set()
                 self._required_data_audio_files = set()
+        self._consumed_merged_bin_sources = set()
                 if not keep_hash_cache:
                     self._forget_names()

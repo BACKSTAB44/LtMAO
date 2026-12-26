@@ -163,6 +163,23 @@ def _is_root_cleanup_candidate(value):
     )
 
 
+def _asset_skin_identity(value):
+    """Return (champion, skin index) for an ASSETS/Characters skin path."""
+    parts = _relative_path(value).split("/")
+    if (
+        len(parts) < 6
+        or parts[0] != "assets"
+        or parts[1] != "characters"
+        or parts[3] != "skins"
+    ):
+        return None
+    skin_stem = os.path.splitext(parts[4])[0]
+    match = re.fullmatch(r"skin(\d+)", skin_stem)
+    if not match:
+        return None
+    return parts[2], int(match.group(1))
+
+
 def _is_hashed_non_bin_path(value):
     """Recognize root-level WAD-hash filenames such as 0x<hash>.anm."""
     normalized = _relative_path(value)
@@ -558,6 +575,7 @@ class Bum:
         self._repathed_source_files = set()
         self._required_data_audio_files = set()
         self._consumed_merged_bin_sources = set()
+        self._selected_asset_skins = {}
 
         self._relative_files = {}
         self._custom_file_paths = {}
@@ -620,6 +638,7 @@ class Bum:
             self._repathed_source_files = set()
             self._required_data_audio_files = set()
             self._consumed_merged_bin_sources = set()
+            self._selected_asset_skins = {}
             self._export_written = set()
             self._export_used = set()
             self._forget_names()
@@ -770,6 +789,52 @@ class Bum:
                 pass
         return removed
 
+    def _is_unselected_skin_asset(self, relative):
+        identity = _asset_skin_identity(relative)
+        if identity is None:
+            return False
+        selected = self._selected_asset_skins.get(identity[0])
+        return selected is not None and identity[1] not in selected
+
+    def _clean_output_unselected_skin_assets(self, output_dir):
+        """Remove already-present ASSETS payloads belonging to unselected skins."""
+        output_key = _same_file_key(output_dir)
+        if any(_same_file_key(path) == output_key for path in self.source_dirs):
+            return 0
+
+        assets_dir = None
+        try:
+            with os.scandir(_long_path(output_dir)) as entries:
+                for entry in entries:
+                    if (
+                        entry.name.casefold() == "assets"
+                        and entry.is_dir(follow_symlinks=False)
+                    ):
+                        assets_dir = entry.path
+                        break
+        except OSError:
+            return 0
+        if assets_dir is None or not self._selected_asset_skins:
+            return 0
+
+        removed = 0
+        for root, dirs, files in os.walk(assets_dir, topdown=False):
+            for filename in files:
+                full_path = os.path.join(root, filename)
+                relative = _relative_path(os.path.relpath(full_path, output_dir))
+                if self._is_unselected_skin_asset(relative):
+                    try:
+                        os.remove(_long_path(full_path))
+                        removed += 1
+                    except OSError:
+                        pass
+            for dirname in dirs:
+                try:
+                    os.rmdir(_long_path(os.path.join(root, dirname)))
+                except OSError:
+                    pass
+        return removed
+
     def _clean_output_root_files(self, output_dir):
         """Remove unexported .bin/.py/.json files directly in the mod root."""
         output_key = _same_file_key(output_dir)
@@ -880,10 +945,20 @@ class Bum:
                     source = os.path.join(root, filename)
                     # Root DATA is rebuilt from the BINs selected for export.
                     # Do not preserve old paths for repathed assets or orphaned data.
+                    asset_skin = _asset_skin_identity(relative)
+                    selected_skins = (
+                        self._selected_asset_skins.get(asset_skin[0])
+                        if asset_skin is not None else None
+                    )
+                    is_other_skin_asset = (
+                        selected_skins is not None
+                        and asset_skin[1] not in selected_skins
+                    )
                     if (
                         _is_root_data_path(relative)
                         or _is_root_champion_bin(relative)
                         or _is_root_cleanup_candidate(relative)
+                        or is_other_skin_asset
                         or _same_file_key(source) in self._repathed_source_files
                         or _same_file_key(source) in self._consumed_merged_bin_sources
                     ):
@@ -1876,6 +1951,18 @@ class Bum:
             # while the hash tables and BIN dependency graph are loading.
             print("bumpath: Start: Extraction.", flush=True)
             output_dir = os.path.abspath(os.fspath(output_dir))
+            self._selected_asset_skins = {}
+            for key in selected:
+                source = self.source_files.get(key)
+                if source is None:
+                    continue
+                skin_index = root_skin_index(source[1])
+                parts = _relative_path(source[1]).split("/")
+                if skin_index is not None and len(parts) == 5:
+                    champion = parts[2]
+                    self._selected_asset_skins.setdefault(
+                        champion, set()
+                    ).add(skin_index)
             self._resolved_path_cache = {}
             self._export_written = set()
             self._export_used = set()
@@ -2249,6 +2336,16 @@ class Bum:
                         "unchanged."
                     )
 
+                removed_skin_assets = (
+                    self._clean_output_unselected_skin_assets(output_dir)
+                )
+                result["skin_assets_removed"] = removed_skin_assets
+                if removed_skin_assets:
+                    print(
+                        f"bumpath: Finish: Remove {removed_skin_assets} "
+                        "assets belonging only to unselected skins."
+                    )
+
                 removed_data_files = self._clean_output_data_files(output_dir)
                 result["data_files_removed"] = removed_data_files
                 if removed_data_files:
@@ -2291,5 +2388,6 @@ class Bum:
                 self._repathed_source_files = set()
                 self._required_data_audio_files = set()
                 self._consumed_merged_bin_sources = set()
+                self._selected_asset_skins = {}
                 if not keep_hash_cache:
                     self._forget_names()

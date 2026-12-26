@@ -619,7 +619,7 @@ class Bum:
             self._scan_cache = {}
             self._repathed_source_files = set()
             self._required_data_audio_files = set()
-        self._consumed_merged_bin_sources = set()
+            self._consumed_merged_bin_sources = set()
             self._export_written = set()
             self._export_used = set()
             self._forget_names()
@@ -1876,7 +1876,7 @@ class Bum:
             self._export_used = set()
             self._repathed_source_files = set()
             self._required_data_audio_files = set()
-        self._consumed_merged_bin_sources = set()
+            self._consumed_merged_bin_sources = set()
             try:
                 # Discover the selected linked-BIN graph iteratively. Every file is
                 # parsed once in this pass, and the visited set prevents cycles.
@@ -2085,9 +2085,6 @@ class Bum:
 
                 # Record the source files that have been absorbed into either
                 # a split VFX BIN or a combined source BIN. Do not copy them back.
-                if combine_linked:
-                    # Populated by _combine_linked below.
-                    pass
                 self._consumed_merged_bin_sources = {
                     _same_file_key(self.source_files[key][0])
                     for key in consumed_linked_bin_keys
@@ -2107,7 +2104,6 @@ class Bum:
                     if source_key is not None
                 }
                 self._required_data_audio_files = set()
-        self._consumed_merged_bin_sources = set()
                 if skip_audio_files:
                     audio_references = self._collect_references(
                         reference_bins, skip_audio_files=False
@@ -2289,6 +2285,5 @@ class Bum:
                 self._export_used = set()
                 self._repathed_source_files = set()
                 self._required_data_audio_files = set()
-        self._consumed_merged_bin_sources = set()
                 if not keep_hash_cache:
                     self._forget_names()

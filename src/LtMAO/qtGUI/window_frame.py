@@ -82,7 +82,6 @@ def titlebar_icon(name):
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
     painter.save()
-    painter.scale(scale, scale)
     painter.translate(0.7, 0.9)
     shadow_pen = QPen(
         QColor(0, 0, 0, 175),
@@ -101,7 +100,6 @@ def titlebar_icon(name):
     gradient.setColorAt(1.0, QColor(178, 178, 178, 250))
 
     painter.save()
-    painter.scale(scale, scale)
     main_pen = QPen(
         gradient,
         1.8,

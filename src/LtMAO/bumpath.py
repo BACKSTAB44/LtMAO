@@ -879,7 +879,7 @@ class Bum:
         return removed
 
     def _clean_output_root_files(self, output_dir):
-        """Remove unexported .bin/.py/.json files directly in the mod root."""
+        """Remove unexported helper files and root-level hashed payloads."""
         output_key = _same_file_key(output_dir)
         if any(_same_file_key(path) == output_key for path in self.source_dirs):
             return 0
@@ -957,11 +957,13 @@ class Bum:
         return removed
 
     def _copy_unused_files(self, output_dir, pruned_keys):
-        """Preserve unused ASSETS and ordinary files, excluding merged/stale files.
+        """Preserve only selected champion HUD icons and ordinary root files.
 
-        Root DATA is rebuilt from selected BIN references. Repathed assets and
-        consumed linked BINs are not copied back to their original locations;
-        unmentioned root-level BIN/PY/JSON files are omitted as well.
+        ASSETS is rebuilt from the selected BIN dependency graph, with the
+        selected champion's HUD/Icons2D folder as the only unreferenced
+        exception. Root DATA and unmentioned root helper/hashed files are
+        omitted; repathed assets and consumed linked BINs are never copied
+        back to their original paths.
         """
         written = {
             _relative_path(os.path.relpath(path, output_dir))
@@ -2402,7 +2404,7 @@ class Bum:
                 if removed_root_files:
                     print(
                         f"bumpath: Finish: Remove {removed_root_files} "
-                        "unmentioned root-level BIN/PY/JSON files."
+                        "unmentioned root-level BIN/PY/JSON and hashed payload files."
                     )
 
                 # binToPY reads files.txt as a plain path list. Include every

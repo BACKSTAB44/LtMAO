@@ -1679,11 +1679,16 @@ class Bum:
             print(f"bumpath: Warning: Could not split VFX from {bin_path}: {error}")
             return None
 
-        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata")
+        vfx_class = BINHasher.raw_to_hex("vfxsystemdefinitiondata").lower()
+        texture_resource_class = BINHasher.raw_to_hex("textureresource").lower()
         vfx_entries = []
         remaining = []
         for entry in bin_file.entries or ():
-            if str(entry.type).lower() == vfx_class.lower():
+            entry_type = str(entry.type).lower()
+            # TextureResource entries belong with the skin's separated VFX
+            # data, not in the regular skin BIN. Their FILE references are
+            # collected later from the generated VFX BIN like other entries.
+            if entry_type in (vfx_class, texture_resource_class):
                 vfx_entries.append(entry)
             else:
                 remaining.append(entry)
@@ -1768,17 +1773,25 @@ class Bum:
             )
 
         linked_vfx_keys = set()
+        linked_texture_resource_keys = set()
         for linked_key in linked_order:
             if linked_key in protected_linked_bin_keys:
                 continue
             linked_bin = linked_bin_files[linked_key]
-            if any(
-                str(entry.type).lower() == vfx_class.lower()
+            entry_types = {
+                str(entry.type).lower()
                 for entry in (linked_bin.entries or ())
-            ):
+            }
+            if vfx_class in entry_types:
                 linked_vfx_keys.add(linked_key)
+            if texture_resource_class in entry_types:
+                linked_texture_resource_keys.add(linked_key)
 
-        if not vfx_entries and not linked_vfx_keys:
+        if (
+            not vfx_entries
+            and not linked_vfx_keys
+            and not linked_texture_resource_keys
+        ):
             return None
 
         # A linked VFX BIN owns all of its entries. Include its linked companion
@@ -1852,11 +1865,13 @@ class Bum:
             for key in linked_order
         }
         processed_linked_keys = set()
+        texture_resource_consumed_keys = set()
 
         # Every non-animation companion is consumed. VFX-related companions
         # go into the VFX BIN; other linked companions go into the skin BIN.
-        # This includes all entries in each file, including unknown future
-        # classes, not only entries recognized by this version of LtMAO.
+        # TextureResource entries are the exception: route those entries into
+        # the generated VFX BIN even when their companion BIN also has
+        # non-VFX entries.
         for linked_key in linked_order:
             if linked_key in protected_linked_bin_keys:
                 continue
@@ -1870,7 +1885,14 @@ class Bum:
             move_to_vfx = linked_key in vfx_related_keys
             for entry in linked_bin.entries or ():
                 entry_hash = str(getattr(entry, "hash", "")).lower()
-                if move_to_vfx:
+                is_texture_resource = (
+                    str(getattr(entry, "type", "")).lower()
+                    == texture_resource_class
+                )
+                if is_texture_resource:
+                    texture_resource_consumed_keys.add(linked_key)
+
+                if move_to_vfx or is_texture_resource:
                     if (
                         not entry_hash
                         or (
@@ -1906,7 +1928,10 @@ class Bum:
         }
         # These files' VFX-related contents are now represented by the source
         # skin BIN or its generated champion_vfx_skinN BIN.
-        consumed_linked_bin_keys.update(removable_linked_keys & vfx_related_keys)
+        consumed_linked_bin_keys.update(
+            removable_linked_keys
+            & (vfx_related_keys | texture_resource_consumed_keys)
+        )
 
         def expand_dependency_links(links, active=None):
             active = set(active or ())

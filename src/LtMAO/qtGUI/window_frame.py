@@ -13,6 +13,7 @@ import os
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QIcon,
     QLinearGradient,
@@ -101,7 +102,7 @@ def titlebar_icon(name):
 
     painter.save()
     main_pen = QPen(
-        gradient,
+        QBrush(gradient),
         1.8,
         Qt.PenStyle.SolidLine,
         Qt.PenCapStyle.RoundCap,

@@ -136,7 +136,7 @@ def _is_copyable_asset(value):
 
 
 def _is_root_data_path(value):
-    """True only for files directly under the mod's root DATA directory."""
+    """True for files anywhere inside the mod's root DATA directory tree."""
     parts = _relative_path(value).split("/")
     return len(parts) > 1 and parts[0] == "data"
 
@@ -606,6 +606,10 @@ class Bum:
             self._relative_files = {}
             self._custom_file_paths = {}
             self._scan_cache = {}
+            self._repathed_source_files = set()
+            self._required_data_audio_files = set()
+            self._export_written = set()
+            self._export_used = set()
             self._forget_names()
 
     def _index_source_file(self, full_path, relative_path):
@@ -771,10 +775,10 @@ class Bum:
         return removed
 
     def _copy_unused_files(self, output_dir, pruned_keys):
-        """Copy every source file the export did not use, unchanged.
+        """Copy unused source files unchanged, except repathed assets and root DATA.
 
-        A file that was moved under the prefix also stays at its old path when
-        a BIN that is kept unchanged still points there.
+        Unreferenced ASSETS and other non-DATA files are preserved at their
+        original paths. Repathed source assets are not duplicated at old paths.
         """
         written = {
             _relative_path(os.path.relpath(path, output_dir))

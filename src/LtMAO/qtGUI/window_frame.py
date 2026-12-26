@@ -12,6 +12,15 @@ import ctypes
 import os
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import QApplication, QMainWindow, QSystemTrayIcon
 
 from .. import setting
@@ -24,6 +33,101 @@ DEFAULT_SIZE = (1280, 640)
 MINIMUM_SIZE = (960, 540)
 RESIZE_BORDER = 6                          # logical pixels
 SAVE_DELAY_MS = 300
+
+_TITLEBAR_ICON_CACHE = {}
+
+
+def titlebar_icon(name):
+    """Return a crisp, subtly dimensional icon for a custom title-bar control."""
+    cached = _TITLEBAR_ICON_CACHE.get(name)
+    if cached is not None:
+        return cached
+
+    path = QPainterPath()
+    if name == 'minimize':
+        path.moveTo(4.0, 11.0)
+        path.lineTo(14.0, 11.0)
+    elif name == 'maximize':
+        path.addRect(4.5, 3.75, 9.0, 9.0)
+    elif name == 'restore':
+        # Draw the rear window as an open corner so the front window stays clear.
+        path.moveTo(6.5, 3.5)
+        path.lineTo(14.0, 3.5)
+        path.lineTo(14.0, 11.0)
+
+        front = QPainterPath()
+        front.moveTo(4.0, 6.5)
+        front.lineTo(11.5, 6.5)
+        front.lineTo(11.5, 14.0)
+        front.lineTo(4.0, 14.0)
+        front.closeSubpath()
+        path.addPath(front)
+    elif name == 'close':
+        path.moveTo(5.0, 5.0)
+        path.lineTo(13.0, 13.0)
+        path.moveTo(13.0, 5.0)
+        path.lineTo(5.0, 13.0)
+    else:
+        raise ValueError(f'Unknown title-bar icon: {name}')
+
+    # Render at 3x device resolution so the 18 px icon remains clean on
+    # standard and high-DPI displays. The shadow and highlight add definition
+    # without making the strokes look heavy.
+    scale = 3
+    pixmap = QPixmap(18 * scale, 18 * scale)
+    pixmap.setDevicePixelRatio(scale)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    painter.save()
+    painter.scale(scale, scale)
+    painter.translate(0.7, 0.9)
+    shadow_pen = QPen(
+        QColor(0, 0, 0, 175),
+        2.8,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(shadow_pen)
+    painter.drawPath(path)
+    painter.restore()
+
+    gradient = QLinearGradient(4.0, 3.0, 14.0, 14.0)
+    gradient.setColorAt(0.0, QColor(255, 255, 255, 250))
+    gradient.setColorAt(0.55, QColor(226, 226, 226, 250))
+    gradient.setColorAt(1.0, QColor(178, 178, 178, 250))
+
+    painter.save()
+    painter.scale(scale, scale)
+    main_pen = QPen(
+        gradient,
+        1.8,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(main_pen)
+    painter.drawPath(path)
+
+    painter.translate(-0.2, -0.25)
+    highlight_pen = QPen(
+        QColor(255, 255, 255, 95),
+        0.6,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(highlight_pen)
+    painter.drawPath(path)
+    painter.restore()
+
+    painter.end()
+    icon = QIcon(pixmap)
+    _TITLEBAR_ICON_CACHE[name] = icon
+    return icon
 
 if IS_WINDOWS:
     from ctypes import wintypes
@@ -242,7 +346,10 @@ class StandardWindow(QMainWindow):
         if self._maximize_button is None:
             return
         maximized = self.isMaximized()
-        self._maximize_button.setText('❐' if maximized else '□')
+        self._maximize_button.setIcon(
+            titlebar_icon('restore' if maximized else 'maximize')
+        )
+        self._maximize_button.setText('')
         self._maximize_button.setToolTip('Restore' if maximized else 'Maximize')
 
     # ---------------------------------------------------------- system tray

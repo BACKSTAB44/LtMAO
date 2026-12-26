@@ -744,6 +744,10 @@ class Bum:
     def _clean_output_merged_bins(self, output_dir, merged_bin_keys,
                                   selected_bin_keys):
         """Remove original output copies of BINs whose contents were merged."""
+        output_key = _same_file_key(output_dir)
+        if any(_same_file_key(path) == output_key for path in self.source_dirs):
+            return 0
+
         selected_paths = {
             _relative_path(self.source_files[key][1])
             for key in selected_bin_keys if key in self.source_files
@@ -842,10 +846,11 @@ class Bum:
         return removed
 
     def _copy_unused_files(self, output_dir, pruned_keys):
-        """Copy unused source files unchanged, except repathed assets and root DATA.
+        """Preserve unused ASSETS and ordinary files, excluding merged/stale files.
 
-        Unreferenced ASSETS and other non-DATA files are preserved at their
-        original paths. Repathed source assets are not duplicated at old paths.
+        Root DATA is rebuilt from selected BIN references. Repathed assets and
+        consumed linked BINs are not copied back to their original locations;
+        unmentioned root-level BIN/PY/JSON files are omitted as well.
         """
         written = {
             _relative_path(os.path.relpath(path, output_dir))
@@ -2285,5 +2290,6 @@ class Bum:
                 self._export_used = set()
                 self._repathed_source_files = set()
                 self._required_data_audio_files = set()
+                self._consumed_merged_bin_sources = set()
                 if not keep_hash_cache:
                     self._forget_names()

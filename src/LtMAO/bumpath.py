@@ -154,13 +154,17 @@ def _is_root_champion_bin(value):
 
 
 def _is_root_cleanup_candidate(value):
-    """True for root-level BIN/PY/JSON files that were not exported."""
+    """True for unexported root helper files and root-level hashed payloads."""
     normalized = _relative_path(value)
     if "/" in normalized:
         return False
-    return os.path.splitext(normalized)[1].lower() in (
+    if os.path.splitext(normalized)[1].lower() in (
         ".bin", ".py", ".json"
-    )
+    ):
+        return True
+    # Hashed WAD payloads dumped at the source root (for example, *.tex)
+    # are only retained when selected BINs actually reference them.
+    return _is_hashed_non_bin_path(normalized)
 
 
 def _asset_skin_identity(value):
@@ -800,15 +804,33 @@ class Bum:
                 pass
         return removed
 
-    def _is_unselected_skin_asset(self, relative):
-        identity = _asset_skin_identity(relative)
-        if identity is None:
+    def _is_preserved_hud_icon(self, relative):
+        """Keep unreferenced champion HUD Icons2D files for selected skins."""
+        parts = _relative_path(relative).split("/")
+        if (
+            len(parts) >= 6
+            and parts[0] == "assets"
+            and parts[1] == "characters"
+        ):
+            champion = parts[2]
+            hud_parts = parts[3:5]
+        elif (
+            len(parts) >= 7
+            and parts[0] == "assets"
+            and parts[2] == "characters"
+        ):
+            # Also recognize an already-prefixed ASSETS/<prefix>/ path.
+            champion = parts[3]
+            hud_parts = parts[4:6]
+        else:
             return False
-        selected = self._selected_asset_skins.get(identity[0])
-        return selected is not None and identity[1] not in selected
+        return (
+            hud_parts == ["hud", "icons2d"]
+            and champion in self._selected_asset_skins
+        )
 
-    def _clean_output_unselected_skin_assets(self, output_dir):
-        """Remove already-present ASSETS payloads belonging to unselected skins."""
+    def _clean_output_unreferenced_assets(self, output_dir):
+        """Keep exported ASSETS plus HUD Icons2D; remove every other stale asset."""
         output_key = _same_file_key(output_dir)
         if any(_same_file_key(path) == output_key for path in self.source_dirs):
             return 0
@@ -825,7 +847,7 @@ class Bum:
                         break
         except OSError:
             return 0
-        if assets_dir is None or not self._selected_asset_skins:
+        if assets_dir is None:
             return 0
 
         written = {
@@ -836,22 +858,19 @@ class Bum:
         for root, dirs, files in os.walk(assets_dir, topdown=False):
             for filename in files:
                 full_path = os.path.join(root, filename)
-                # Both paths come from the same extended-length ASSETS walk.
-                # Do not compare a \\\\?\\ path against the ordinary output_dir.
+                # Derive the relative path from the same extended-length walk.
                 relative = _relative_path(
                     os.path.join("assets", os.path.relpath(full_path, assets_dir))
                 )
-                # Keep any file emitted during this export so a selected BIN
-                # can never be left referring to an asset that cleanup deletes.
-                if (
-                    self._is_unselected_skin_asset(relative)
-                    and relative not in written
-                ):
-                    try:
-                        os.remove(_long_path(full_path))
-                        removed += 1
-                    except OSError:
-                        pass
+                # Exported dependency assets are protected. The only unreferenced
+                # exception is the selected champion's HUD/Icons2D directory.
+                if relative in written or self._is_preserved_hud_icon(relative):
+                    continue
+                try:
+                    os.remove(_long_path(full_path))
+                    removed += 1
+                except OSError:
+                    pass
             for dirname in dirs:
                 try:
                     os.rmdir(_long_path(os.path.join(root, dirname)))
@@ -972,20 +991,17 @@ class Bum:
                     source = os.path.join(root, filename)
                     # Root DATA is rebuilt from the BINs selected for export.
                     # Do not preserve old paths for repathed assets or orphaned data.
-                    asset_skin = _asset_skin_identity(relative)
-                    selected_skins = (
-                        self._selected_asset_skins.get(asset_skin[0])
-                        if asset_skin is not None else None
-                    )
-                    is_other_skin_asset = (
-                        selected_skins is not None
-                        and asset_skin[1] not in selected_skins
-                    )
                     if (
                         _is_root_data_path(relative)
                         or _is_root_champion_bin(relative)
                         or _is_root_cleanup_candidate(relative)
-                        or is_other_skin_asset
+                        # Rebuild ASSETS from the selected BIN dependency graph.
+                        # Only the selected champion's HUD Icons2D is retained
+                        # when those files are not referenced by the selected BINs.
+                        or (
+                            relative.startswith("assets/")
+                            and not self._is_preserved_hud_icon(relative)
+                        )
                         or _same_file_key(source) in self._repathed_source_files
                         or _same_file_key(source) in self._consumed_merged_bin_sources
                     ):
@@ -2363,14 +2379,14 @@ class Bum:
                         "unchanged."
                     )
 
-                removed_skin_assets = (
-                    self._clean_output_unselected_skin_assets(output_dir)
+                removed_unreferenced_assets = (
+                    self._clean_output_unreferenced_assets(output_dir)
                 )
-                result["skin_assets_removed"] = removed_skin_assets
-                if removed_skin_assets:
+                result["unreferenced_assets_removed"] = removed_unreferenced_assets
+                if removed_unreferenced_assets:
                     print(
-                        f"bumpath: Finish: Remove {removed_skin_assets} "
-                        "assets belonging only to unselected skins."
+                        f"bumpath: Finish: Remove {removed_unreferenced_assets} "
+                        "unreferenced ASSETS files (preserving champion HUD Icons2D)."
                     )
 
                 removed_data_files = self._clean_output_data_files(output_dir)

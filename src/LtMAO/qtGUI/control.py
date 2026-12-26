@@ -1785,6 +1785,9 @@ def build_bumpath(widget: QWidget):
 
     treeview = QTreeView()
     treeview.setHeaderHidden(True)
+    # Every row is one line of text. Telling Qt so keeps large trees fast to
+    # expand, scroll and refresh.
+    treeview.setUniformRowHeights(True)
     treeview.setSelectionMode(
         QAbstractItemView.SelectionMode.ExtendedSelection
     )
@@ -1923,7 +1926,7 @@ def build_bumpath(widget: QWidget):
 
     def expand_groups_in_batches(start=0):
         total = tree_model.rowCount()
-        stop = min(total, start + 24)
+        stop = min(total, start + 100)
         for row in range(start, stop):
             treeview.setExpanded(tree_model.index(row, 0), True)
         if stop < total:

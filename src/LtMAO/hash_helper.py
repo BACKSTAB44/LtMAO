@@ -1155,7 +1155,11 @@ class CustomHashes:
         CustomHashes._collect_bin_hashes(
             obj, hashes32, hashes64, set()
         )
+        return CustomHashes.read_matching_bin_hashes(hashes32, hashes64)
 
+    @staticmethod
+    def read_matching_bin_hashes(hashes32, hashes64):
+        """Load the BIN (8-digit) and WAD (16-digit) names of known hashes."""
         hashtables = {filename: {} for filename in ALL_HASHES}
         source_dirs = (
             ExtractedHashes.local_dir,
@@ -1163,31 +1167,19 @@ class CustomHashes:
             CustomHashes.local_dir,
         )
 
-        remaining = set(hashes32)
-        for filename in reversed(BIN_HASHES):
-            table = {}
-            for directory in source_dirs:
-                if not remaining:
-                    break
-                found = CustomHashes._read_matching_table(
-                    lepath.join(directory, filename), filename, remaining
-                )
-                table.update(found)
-                remaining.difference_update(found)
-            hashtables[filename] = table
-
-        remaining = set(hashes64)
-        for filename in reversed(WAD_HASHES):
-            table = {}
-            for directory in source_dirs:
-                if not remaining:
-                    break
-                found = CustomHashes._read_matching_table(
-                    lepath.join(directory, filename), filename, remaining
-                )
-                table.update(found)
-                remaining.difference_update(found)
-            hashtables[filename] = table
+        for filenames, wanted in ((BIN_HASHES, hashes32), (WAD_HASHES, hashes64)):
+            remaining = set(wanted)
+            for filename in reversed(filenames):
+                table = {}
+                for directory in source_dirs:
+                    if not remaining:
+                        break
+                    found = CustomHashes._read_matching_table(
+                        lepath.join(directory, filename), filename, remaining
+                    )
+                    table.update(found)
+                    remaining.difference_update(found)
+                hashtables[filename] = table
 
         return hashtables
 

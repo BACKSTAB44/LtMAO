@@ -135,6 +135,24 @@ def _is_copyable_asset(value):
     return _is_repathable_path(value) and not _normalize(value).endswith(".bin")
 
 
+def _is_root_data_path(value):
+    """True only for files directly under the mod's root DATA directory."""
+    parts = _relative_path(value).split("/")
+    return len(parts) > 1 and parts[0] == "data"
+
+
+def _is_root_champion_bin(value):
+    """True for DATA/Characters/<Champion>/<Champion>.bin only."""
+    parts = _relative_path(value).split("/")
+    return (
+        len(parts) == 4
+        and parts[0] == "data"
+        and parts[1] == "characters"
+        and parts[2] == os.path.splitext(parts[3])[0]
+        and parts[3].endswith(".bin")
+    )
+
+
 def _is_hashed_non_bin_path(value):
     """Recognize root-level WAD-hash filenames such as 0x<hash>.anm."""
     normalized = _relative_path(value)
@@ -527,6 +545,8 @@ class Bum:
         self._resolved_path_cache = None
         self._export_written = set()
         self._export_used = set()
+        self._repathed_source_files = set()
+        self._required_data_audio_files = set()
 
         self._relative_files = {}
         self._custom_file_paths = {}
@@ -688,6 +708,11 @@ class Bum:
             if not _is_audio_file(relative_path):
                 continue
             output_rel = _relative_path(relative_path)
+            if (
+                _is_root_data_path(output_rel)
+                and output_rel not in self._required_data_audio_files
+            ):
+                continue
             if output_rel in copied:
                 continue
             copied.add(output_rel)
@@ -699,6 +724,51 @@ class Bum:
         _copy_files(jobs)
         self._export_written.update(jobs)
         self._export_used.update(map(_same_file_key, jobs.values()))
+
+    def _clean_output_data_files(self, output_dir):
+        """Remove stale files from only the mod's root DATA directory."""
+        output_key = _same_file_key(output_dir)
+        # Never prune the source in-place if the user chose a source folder
+        # itself as the export destination.
+        if any(_same_file_key(path) == output_key for path in self.source_dirs):
+            return 0
+
+        data_dir = None
+        try:
+            with os.scandir(_long_path(output_dir)) as entries:
+                for entry in entries:
+                    if (
+                        entry.name.casefold() == "data"
+                        and entry.is_dir(follow_symlinks=False)
+                    ):
+                        data_dir = entry.path
+                        break
+        except OSError:
+            return 0
+        if data_dir is None:
+            return 0
+
+        written = {
+            _relative_path(os.path.relpath(path, output_dir))
+            for path in self._export_written
+        }
+        removed = 0
+        for root, dirs, files in os.walk(data_dir, topdown=False):
+            for filename in files:
+                full_path = os.path.join(root, filename)
+                relative = _relative_path(os.path.relpath(full_path, output_dir))
+                if _is_root_champion_bin(relative) or relative not in written:
+                    try:
+                        os.remove(_long_path(full_path))
+                        removed += 1
+                    except OSError:
+                        pass
+            for dirname in dirs:
+                try:
+                    os.rmdir(_long_path(os.path.join(root, dirname)))
+                except OSError:
+                    pass
+        return removed
 
     def _copy_unused_files(self, output_dir, pruned_keys):
         """Copy every source file the export did not use, unchanged.
@@ -732,6 +802,14 @@ class Bum:
                     if relative in written:
                         continue
                     source = os.path.join(root, filename)
+                    # Root DATA is rebuilt from the BINs selected for export.
+                    # Do not preserve old paths for repathed assets or orphaned data.
+                    if (
+                        _is_root_data_path(relative)
+                        or _is_root_champion_bin(relative)
+                        or _same_file_key(source) in self._repathed_source_files
+                    ):
+                        continue
                     if _same_file_key(source) in self._export_used:
                         used[relative] = source
                     else:
@@ -1711,6 +1789,8 @@ class Bum:
             self._resolved_path_cache = {}
             self._export_written = set()
             self._export_used = set()
+            self._repathed_source_files = set()
+            self._required_data_audio_files = set()
             try:
                 # Discover the selected linked-BIN graph iteratively. Every file is
                 # parsed once in this pass, and the visited set prevents cycles.
@@ -1907,10 +1987,26 @@ class Bum:
 
                 # Collect every referenced payload before writing. This lets
                 # missing-file validation stop the operation before partial output.
+                reference_bins = [*bins.values(), *split_bin_objects.values()]
                 references = self._collect_references(
-                    [*bins.values(), *split_bin_objects.values()],
-                    skip_audio_files=skip_audio_files
+                    reference_bins, skip_audio_files=skip_audio_files
                 )
+                self._repathed_source_files = {
+                    _same_file_key(self.source_files[source_key][0])
+                    for path, _prefix in references
+                    for source_key in (self._source_key(path),)
+                    if source_key is not None
+                }
+                self._required_data_audio_files = set()
+                if skip_audio_files:
+                    audio_references = self._collect_references(
+                        reference_bins, skip_audio_files=False
+                    )
+                    self._required_data_audio_files = {
+                        _relative_path(path)
+                        for path, _prefix in audio_references
+                        if _is_audio_file(path) and _is_root_data_path(path)
+                    }
 
                 self._hashed_asset_paths = self._build_hashed_asset_paths(
                     references
@@ -2027,6 +2123,14 @@ class Bum:
                         "unchanged."
                     )
 
+                removed_data_files = self._clean_output_data_files(output_dir)
+                result["data_files_removed"] = removed_data_files
+                if removed_data_files:
+                    print(
+                        f"bumpath: Finish: Remove {removed_data_files} "
+                        "unreferenced root DATA files."
+                    )
+
                 # binToPY reads files.txt as a plain path list. Include every
                 # file now present under assets/ and data/, not only FILE hashes
                 # that happened to be rewritten during this Bumpath operation.
@@ -2050,5 +2154,7 @@ class Bum:
                 self._resolved_path_cache = None
                 self._export_written = set()
                 self._export_used = set()
+                self._repathed_source_files = set()
+                self._required_data_audio_files = set()
                 if not keep_hash_cache:
                     self._forget_names()

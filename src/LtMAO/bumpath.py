@@ -5,12 +5,13 @@ Bumpath engine: source indexing, cached/cycle-safe dependency scanning,
 string and hashed-reference repathing, linked BIN combining, VFX splitting,
 and preserving shared asset paths across linked BINs.
 """
-from LtMAO import lepath, pyRitoFile, hash_helper
+from LtMAO import pyRitoFile, hash_helper
+from LtMAO.pyRitoFile import bin_fast
 
-import copy
 import json
 import os
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import re
 import shutil
 import threading
@@ -21,6 +22,15 @@ BINHasher = pyRitoFile.bin.BINHasher
 WADHasher = pyRitoFile.wad.WADHasher
 MAX_VALUE_DEPTH = 64
 DEFAULT_PREFIX = "bum"
+# Windows spends a long time on every new file (antivirus included), which
+# several copies at once overlap. Elsewhere it only adds overhead.
+COPY_THREADS = 4 if os.name == "nt" else 1
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_PATH_SCALARS = (BINType.STRING, BINType.FILE, BINType.HASH, BINType.LINK)
+_PATH_TYPES = _PATH_SCALARS + (
+    BINType.POINTER, BINType.EMBED, BINType.LIST, BINType.LIST2,
+    BINType.MAP, BINType.OPTION,
+)
 AUDIO_FILE_EXTENSIONS = (".bnk", ".wpk", ".wem", ".ogg", ".wav", ".mp3")
 OPTIONAL_AUDIO_EXTENSIONS = (".bnk", ".wpk")
 
@@ -155,8 +165,10 @@ def _is_optional_audio_file(value):
 
 
 def _hash_text(value):
-    return isinstance(value, str) and len(value) in (8, 16) and all(
-        char in "0123456789abcdefABCDEF" for char in value
+    return (
+        isinstance(value, str)
+        and len(value) in (8, 16)
+        and _HEX_DIGITS.issuperset(value)
     )
 
 
@@ -194,86 +206,134 @@ def _value_field(value):
     return isinstance(value, pyRitoFile.bin.BINField)
 
 
-def _walk_typed_paths(value, value_type, hashtables, output, depth=0,
-                      custom_file_paths=None, resolved_cache=None):
-    """Append (path, kind) tuples found inside a typed BIN value or field."""
+def _collect_candidates(value, value_type, output, depth=0):
+    """Append (type, raw value) for every possible path in a typed BIN value.
+
+    Nothing is resolved here, so the hash tables only have to be searched once,
+    for exactly the hashes that the BINs use.
+    """
     if depth >= MAX_VALUE_DEPTH:
         return
 
     # Scalar fields arrive wrapped as BINField at the entry/patch boundary,
     # but list/map scalar members are already raw Python values.
-    if value_type in (BINType.STRING, BINType.FILE, BINType.HASH, BINType.LINK):
+    if value_type in _PATH_SCALARS:
         raw = value.data if _value_field(value) else value
         if value_type == BINType.STRING:
             if _is_asset_string(raw):
-                output.append((raw, "string"))
-        else:
-            path = _resolve_hashed_path(
-                raw, value_type, hashtables, custom_file_paths, resolved_cache
-            )
-            if path and (
-                _is_asset_string(path) or _is_hashed_non_bin_path(path)
-            ):
-                output.append((
-                    path,
-                    "file" if value_type == BINType.FILE else "hash"
-                ))
+                output.append((value_type, raw))
+        elif _hash_text(raw):
+            output.append((value_type, raw))
         return
 
     if not _value_field(value):
         return
     next_depth = depth + 1
-    if value_type in (BINType.LIST, BINType.LIST2):
-        for item in value.data or ():
-            _walk_typed_paths(
-                item, value.value_type, hashtables, output, next_depth,
-                custom_file_paths, resolved_cache
-            )
-    elif value_type in (BINType.POINTER, BINType.EMBED):
+    if value_type in (BINType.POINTER, BINType.EMBED):
         for nested_field in value.data or ():
-            _walk_typed_paths(
-                nested_field, nested_field.type, hashtables, output,
-                next_depth, custom_file_paths, resolved_cache
-            )
+            nested_type = nested_field.type
+            if nested_type in _PATH_TYPES:
+                _collect_candidates(
+                    nested_field, nested_type, output, next_depth
+                )
+    elif value_type in (BINType.LIST, BINType.LIST2):
+        item_type = value.value_type
+        if item_type in _PATH_TYPES:
+            for item in value.data or ():
+                _collect_candidates(item, item_type, output, next_depth)
     elif value_type == BINType.MAP:
-        for key, item in (value.data or {}).items():
-            _walk_typed_paths(
-                key, value.key_type, hashtables, output, next_depth,
-                custom_file_paths, resolved_cache
-            )
-            _walk_typed_paths(
-                item, value.value_type, hashtables, output, next_depth,
-                custom_file_paths, resolved_cache
-            )
+        key_type = value.key_type
+        item_type = value.value_type
+        if key_type in _PATH_TYPES or item_type in _PATH_TYPES:
+            for key, item in (value.data or {}).items():
+                _collect_candidates(key, key_type, output, next_depth)
+                _collect_candidates(item, item_type, output, next_depth)
     elif value_type == BINType.OPTION and value.data is not None:
-        _walk_typed_paths(
-            value.data, value.value_type, hashtables, output, next_depth,
-            custom_file_paths, resolved_cache
-        )
+        _collect_candidates(value.data, value.value_type, output, next_depth)
 
 
-def _walk_field_paths(field, hashtables, output, depth=0,
-                      custom_file_paths=None, resolved_cache=None):
-    _walk_typed_paths(
-        field, field.type, hashtables, output, depth,
-        custom_file_paths, resolved_cache
-    )
+def _entry_candidates(entry):
+    output = []
+    for field in entry.data or ():
+        field_type = field.type
+        if field_type in _PATH_TYPES:
+            _collect_candidates(field, field_type, output)
+    return output
 
 
-def _collect_bin_paths(bin_file, hashtables, custom_file_paths=None,
-                       resolved_cache=None):
-    paths = []
-    for entry in bin_file.entries or ():
-        for field in entry.data or ():
-            _walk_field_paths(
-                field, hashtables, paths, 0, custom_file_paths, resolved_cache
-            )
+def _patch_candidates(bin_file):
+    output = []
     for patch in bin_file.patches or ():
-        _walk_typed_paths(
-            patch.data, patch.type, hashtables, paths, 0,
-            custom_file_paths, resolved_cache
+        _collect_candidates(patch.data, patch.type, output)
+    return output
+
+
+def _wanted_hashes(candidates, custom_file_paths, hashes32, hashes64):
+    """Add the hashes that resolving these candidates would look up."""
+    for value_type, raw in candidates:
+        if value_type == BINType.STRING:
+            continue
+        key = raw.lower()
+        if value_type == BINType.FILE:
+            if len(key) == 16 and key not in custom_file_paths:
+                hashes64.add(key)
+        elif len(key) == 8:
+            hashes32.add(key)
+
+
+def _resolve_candidates(candidates, hashtables, custom_file_paths,
+                        resolved_cache):
+    """Yield (path, kind) for the candidates that are asset paths."""
+    for value_type, raw in candidates:
+        if value_type == BINType.STRING:
+            yield raw, "string"
+            continue
+        path = _resolve_hashed_path(
+            raw, value_type, hashtables, custom_file_paths, resolved_cache
         )
-    return paths
+        if path and (_is_asset_string(path) or _is_hashed_non_bin_path(path)):
+            yield path, "file" if value_type == BINType.FILE else "hash"
+
+
+def _clone_value(value):
+    """Copy the parts of a parsed BIN value that repathing may change."""
+    kind = type(value)
+    if kind is list:
+        return [_clone_value(item) for item in value]
+    if kind is dict:
+        return {
+            _clone_value(key): _clone_value(item)
+            for key, item in value.items()
+        }
+    if kind is pyRitoFile.bin.BINField:
+        return kind(
+            value.hash, value.type, value.hash_type, value.key_type,
+            value.value_type, _clone_value(value.data)
+        )
+    # Numbers, strings, tuples, vectors and matrices are never changed.
+    return value
+
+
+def _clone_bin(bin_file):
+    """An independent copy of a parsed BIN, much faster than deepcopy."""
+    module = pyRitoFile.bin
+    patches = bin_file.patches
+    return module.BIN(
+        signature=bin_file.signature,
+        version=bin_file.version,
+        is_patch=bin_file.is_patch,
+        links=_clone_value(bin_file.links),
+        entries=[
+            module.BINEntry(entry.hash, entry.type, _clone_value(entry.data))
+            for entry in bin_file.entries or ()
+        ],
+        patches=None if patches is None else [
+            module.BINPatch(
+                patch.hash, patch.path, patch.type, _clone_value(patch.data)
+            )
+            for patch in patches
+        ],
+    )
 
 
 def _collect_link_targets(value, value_type, output, depth=0):
@@ -388,23 +448,53 @@ def visible_tree_entry_hashes(scanned_tree, missing_only=False):
 
 
 def _read_bin(path):
-    return pyRitoFile.bin.BIN().read(
-        _long_path(path),
-        skip_ambiguous_entries=True,
-        fast_hash_width=True,
-    )
+    return bin_fast.read(_long_path(path))
 
 
 def _write_bin(bin_file, path):
     parent = os.path.dirname(os.fspath(path))
     if parent:
         os.makedirs(_long_path(parent), exist_ok=True)
-    bin_file.write(_long_path(path))
+    bin_fast.write(bin_file, _long_path(path))
 
 
-def _copy_file(source, destination):
-    os.makedirs(_long_path(os.path.dirname(destination)), exist_ok=True)
-    shutil.copy2(_long_path(source), _long_path(destination))
+def _copy_files(jobs):
+    """Copy a {destination: source} mapping, a few files at a time."""
+    created = set()
+    for destination in jobs:
+        parent = os.path.dirname(destination)
+        if parent not in created:
+            os.makedirs(_long_path(parent), exist_ok=True)
+            created.add(parent)
+
+    def copy(job):
+        destination, source = job
+        if os.path.exists(_long_path(destination)) and os.path.samefile(
+            _long_path(source), _long_path(destination)
+        ):
+            return
+        shutil.copy2(_long_path(source), _long_path(destination))
+
+    # Copying mostly waits on the disk, not on the CPU, so a few threads help
+    # on any processor.
+    if len(jobs) < 16 or COPY_THREADS < 2:
+        for job in jobs.items():
+            copy(job)
+        return
+    with ThreadPoolExecutor(max_workers=COPY_THREADS) as pool:
+        for _ in pool.map(copy, jobs.items()):
+            pass
+
+
+def _same_file_key(path):
+    """Compare file paths the way the filesystem does."""
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _relative_to(root, base, filename):
+    """os.path.relpath for a file that os.walk(base) found, without the cost."""
+    folder = root[len(base):].lstrip("\\/")
+    return os.path.join(folder, filename)
 
 
 def _move_file(source, destination):
@@ -435,11 +525,50 @@ class Bum:
         self._asset_prefixes = {}
         self._hashed_asset_paths = {}
         self._resolved_path_cache = None
+        self._export_written = set()
+        self._export_used = set()
 
         self._relative_files = {}
         self._custom_file_paths = {}
         self._scan_cache = {}
         self._scan_lock = threading.RLock()
+        self._forget_names()
+
+    def _forget_names(self):
+        # Only the names that the loaded BINs actually use.
+        self._names = {name: {} for name in hash_helper.ALL_HASHES}
+        self._names_searched = (set(), set())
+        self._names_signature = None
+
+    def _load_names(self, hashes32, hashes64):
+        """Search the hash tables for the hashes not already searched for."""
+        directories = (
+            hash_helper.CDTBHashes.local_dir,
+            hash_helper.ExtractedHashes.local_dir,
+            hash_helper.CustomHashes.local_dir,
+        )
+        signature = tuple(
+            hash_helper.CustomHashes._file_signature([
+                os.path.join(directory, filename)
+                for directory in directories
+            ])
+            for filename in hash_helper.ALL_HASHES
+        )
+        if signature != self._names_signature:
+            self._forget_names()
+            self._names_signature = signature
+        searched32, searched64 = self._names_searched
+        new32 = hashes32 - searched32
+        new64 = hashes64 - searched64
+        if new32 or new64:
+            found = hash_helper.CustomHashes.read_matching_bin_hashes(
+                new32, new64
+            )
+            for filename, table in found.items():
+                self._names[filename].update(table)
+            searched32.update(new32)
+            searched64.update(new64)
+        return self._names
 
     def reset(self):
         with self._scan_lock:
@@ -457,6 +586,7 @@ class Bum:
             self._relative_files = {}
             self._custom_file_paths = {}
             self._scan_cache = {}
+            self._forget_names()
 
     def _index_source_file(self, full_path, relative_path):
         relative_path = _relative_path(relative_path)
@@ -529,7 +659,9 @@ class Bum:
                 for root, _dirs, files in os.walk(source_dir, topdown=False):
                     for filename in files:
                         full_file = os.path.join(root, filename)
-                        short_file = lepath.rel(full_file, source_dir)
+                        short_file = _relative_to(
+                            root, source_dir, filename
+                        ).replace("\\", "/")
                         self._index_source_file(full_file, short_file)
                 self._load_hashed_files_map(source_dir)
                 self._load_custom_file_paths(source_dir)
@@ -551,6 +683,7 @@ class Bum:
     def _copy_unchanged_audio_files(self, output_dir):
         """Copy selected audio files byte-for-byte to their original paths."""
         copied = set()
+        jobs = {}
         for source_file, relative_path in self.source_files.values():
             if not _is_audio_file(relative_path):
                 continue
@@ -558,9 +691,113 @@ class Bum:
             if output_rel in copied:
                 continue
             copied.add(output_rel)
-            destination = _safe_join(output_dir, output_rel)
-            _copy_file(source_file, destination)
+            jobs[_safe_join(output_dir, output_rel)] = source_file
+        self._copy_tracked(jobs)
         return len(copied)
+
+    def _copy_tracked(self, jobs):
+        _copy_files(jobs)
+        self._export_written.update(jobs)
+        self._export_used.update(map(_same_file_key, jobs.values()))
+
+    def _copy_unused_files(self, output_dir, pruned_keys):
+        """Copy every source file the export did not use, unchanged.
+
+        A file that was moved under the prefix also stays at its old path when
+        a BIN that is kept unchanged still points there.
+        """
+        written = {
+            _relative_path(os.path.relpath(path, output_dir))
+            for path in self._export_written
+        }
+        output_key = _same_file_key(output_dir)
+        seen = set()
+        kept = {}       # relative path -> source file, to copy
+        used = {}       # relative path -> source file, moved by the export
+        for source_dir in self.source_dirs:
+            for root, dirs, files in os.walk(source_dir):
+                dirs[:] = [
+                    name for name in dirs
+                    if _same_file_key(os.path.join(root, name)) != output_key
+                ]
+                for filename in files:
+                    relative = _relative_path(
+                        _relative_to(root, source_dir, filename)
+                    )
+                    # The first source folder wins, as it does when indexing.
+                    # files.txt is written again for the finished folder.
+                    if relative in seen or relative == "files.txt":
+                        continue
+                    seen.add(relative)
+                    if relative in written:
+                        continue
+                    source = os.path.join(root, filename)
+                    if _same_file_key(source) in self._export_used:
+                        used[relative] = source
+                    else:
+                        kept[relative] = source
+
+        if used:
+            needed = self._files_needed_by(kept, pruned_keys)
+            for relative, source in used.items():
+                if _same_file_key(source) in needed:
+                    kept[relative] = source
+
+        _copy_files({
+            _safe_join(output_dir, relative): source
+            for relative, source in kept.items()
+        })
+        return len(kept)
+
+    def _files_needed_by(self, kept, pruned_keys):
+        """Source files referenced by the BINs that are kept unchanged."""
+        bins = {
+            _same_file_key(source): source
+            for relative, source in kept.items()
+            if relative.endswith(".bin")
+        }
+        # A pruned BIN only matters if some other kept BIN still links to it.
+        pruned = {
+            _same_file_key(self.source_files[key][0]) for key in pruned_keys
+        }
+        queue = deque(key for key in bins if key not in pruned)
+        visited = set()
+        candidates = []
+        while queue:
+            key = queue.popleft()
+            if key in visited:
+                continue
+            visited.add(key)
+            try:
+                bin_file = _read_bin(bins[key])
+            except Exception:
+                continue
+            for entry in bin_file.entries or ():
+                candidates.extend(_entry_candidates(entry))
+            candidates.extend(_patch_candidates(bin_file))
+            for link in bin_file.links or ():
+                linked_key = self._source_key(link)
+                if linked_key is not None:
+                    linked = _same_file_key(self.source_files[linked_key][0])
+                    if linked in bins:
+                        queue.append(linked)
+
+        hashes32 = set()
+        hashes64 = set()
+        _wanted_hashes(
+            candidates, self._custom_file_paths, hashes32, hashes64
+        )
+        self._load_names(hashes32, hashes64)
+
+        needed = set()
+        for path, _kind in _resolve_candidates(
+            candidates, self._names, self._custom_file_paths,
+            self._resolved_path_cache
+        ):
+            source_key = self._source_key(path)
+            if source_key is not None:
+                needed.add(_same_file_key(self.source_files[source_key][0]))
+        return needed
 
     def _write_files_manifest(self, output_dir):
         """Write every relative file path present in the completed mod folder."""
@@ -570,9 +807,8 @@ class Bum:
             dirs.sort()
             files.sort()
             for filename in files:
-                full_path = os.path.join(root, filename)
                 relative_path = _relative_path(
-                    os.path.relpath(full_path, output_root)
+                    _relative_to(root, output_root, filename)
                 )
                 if relative_path and relative_path != "files.txt":
                     paths.add(relative_path)
@@ -592,82 +828,59 @@ class Bum:
         except OSError:
             return None
 
-    def _scan_requires_hashes(self, selected):
-        """Load hash tables only if the reachable BIN graph needs a fresh parse."""
-        queue = deque(selected)
-        visited = set()
-        while queue:
-            key = queue.popleft()
-            if key in visited:
-                continue
-            visited.add(key)
-            source = self.source_files.get(key)
-            if source is None:
-                continue
-            signature = self._file_signature(source[0])
-            cached = self._scan_cache.get(key)
-            if cached is None or cached[0] != signature:
-                return True
-            for link in cached[1].get("links", ()):
-                if is_character_bin(link):
-                    continue
-                linked_key = self._source_key(link)
-                if linked_key is not None and linked_key not in visited:
-                    queue.append(linked_key)
-        return False
-
-    def _cached_scan_metadata(self, unify_file):
-        source = self.source_files.get(unify_file)
-        if source is None:
-            return None
-        full_path, relative_path = source
+    def _parse_for_scan(self, unify_file):
+        """Return cached metadata, or a freshly parsed BIN still to be named."""
+        full_path, relative_path = self.source_files[unify_file]
         signature = self._file_signature(full_path)
         cached = self._scan_cache.get(unify_file)
         if cached and cached[0] == signature:
-            return cached[1]
+            return cached[1], None
         if signature is None:
-            return None
+            return None, None
 
         bin_file = _read_bin(full_path)
-        links = list(bin_file.links or ())
-        entries = []
-        for entry in bin_file.entries or ():
-            entry_hash = str(entry.hash)
-            entry_name = BINHasher.hex_to_raw(
-                hash_helper.Storage.hashtables, entry_hash
-            )
+        entries = [
+            (str(entry.hash), _entry_candidates(entry))
+            for entry in bin_file.entries or ()
+        ]
+        metadata = {
+            "relative_path": relative_path,
+            "links": list(bin_file.links or ()),
+            "entries": [],
+        }
+        return metadata, (signature, entries, _patch_candidates(bin_file))
+
+    def _name_scan_metadata(self, unify_file, metadata, pending):
+        """Resolve a parsed BIN's names and references, then cache them."""
+        signature, parsed_entries, patch_candidates = pending
+        entries = metadata["entries"]
+        for entry_hash, candidates in parsed_entries:
             refs = []
             seen_refs = set()
-            for field in entry.data or ():
-                found = []
-                _walk_field_paths(
-                    field, hash_helper.Storage.hashtables, found, 0,
-                    self._custom_file_paths, self._resolved_path_cache
-                )
-                for path, kind in found:
-                    if not self._is_copyable_reference(path):
-                        continue
-                    ref_key = _relative_path(path)
-                    if ref_key not in seen_refs:
-                        seen_refs.add(ref_key)
-                        refs.append(path)
+            for path, _kind in _resolve_candidates(
+                candidates, self._names, self._custom_file_paths,
+                self._resolved_path_cache
+            ):
+                if not self._is_copyable_reference(path):
+                    continue
+                ref_key = _relative_path(path)
+                if ref_key not in seen_refs:
+                    seen_refs.add(ref_key)
+                    refs.append(path)
             entries.append({
                 "hash": entry_hash,
-                "name": str(entry_name),
+                "name": str(BINHasher.hex_to_raw(self._names, entry_hash)),
                 "references": refs,
             })
 
         # PTCH records belong to the BIN, not to each object entry.
         patch_refs = {}
-        for patch in bin_file.patches or ():
-            found = []
-            _walk_typed_paths(
-                patch.data, patch.type, hash_helper.Storage.hashtables,
-                found, 0, self._custom_file_paths, self._resolved_path_cache
-            )
-            for path, kind in found:
-                if self._is_copyable_reference(path):
-                    patch_refs.setdefault(_relative_path(path), path)
+        for path, _kind in _resolve_candidates(
+            patch_candidates, self._names, self._custom_file_paths,
+            self._resolved_path_cache
+        ):
+            if self._is_copyable_reference(path):
+                patch_refs.setdefault(_relative_path(path), path)
         if patch_refs:
             entries.append({
                 "hash": "__patches__",
@@ -675,15 +888,69 @@ class Bum:
                 "references": list(patch_refs.values()),
             })
 
-        self._scan_cache[unify_file] = (
-            signature,
-            {
-                "relative_path": relative_path,
-                "links": links,
-                "entries": entries,
-            },
-        )
-        return self._scan_cache[unify_file][1]
+        self._scan_cache[unify_file] = (signature, metadata)
+
+    def _scan_graph(self, selected):
+        """Walk the linked BINs in load order and attach their metadata."""
+        def failed(unify_file, error):
+            full_path, relative_path = self.source_files[unify_file]
+            print(f"bumpath: Warning: Could not scan {relative_path}: {error}")
+            self._scan_cache[unify_file] = (
+                self._file_signature(full_path),
+                {"relative_path": relative_path, "links": [], "entries": []},
+            )
+
+        queue = deque(selected)
+        visited = set()
+        graph = []
+        while queue:
+            unify_file = queue.popleft()
+            if unify_file in visited:
+                continue
+            visited.add(unify_file)
+            if unify_file not in self.source_files:
+                continue
+            try:
+                metadata, pending = self._parse_for_scan(unify_file)
+            except Exception as error:
+                failed(unify_file, error)
+                metadata, pending = None, None
+            graph.append((unify_file, metadata, pending))
+            if metadata is None:
+                continue
+            for link in metadata["links"]:
+                if is_character_bin(link):
+                    continue
+                linked_key = self._source_key(link)
+                if linked_key is not None and linked_key not in visited:
+                    queue.append(linked_key)
+
+        hashes32 = set()
+        hashes64 = set()
+        for _unify_file, _metadata, pending in graph:
+            if pending is None:
+                continue
+            for entry_hash, candidates in pending[1]:
+                if len(entry_hash) == 8:
+                    hashes32.add(entry_hash)
+                _wanted_hashes(
+                    candidates, self._custom_file_paths, hashes32, hashes64
+                )
+            _wanted_hashes(
+                pending[2], self._custom_file_paths, hashes32, hashes64
+            )
+        if hashes32 or hashes64:
+            self._load_names(hashes32, hashes64)
+
+        for index, (unify_file, metadata, pending) in enumerate(graph):
+            if pending is None:
+                continue
+            try:
+                self._name_scan_metadata(unify_file, metadata, pending)
+            except Exception as error:
+                failed(unify_file, error)
+                graph[index] = (unify_file, None, None)
+        return graph
 
     def scan(self, selected_bins=None, keep_hash_cache=False):
         """Return a cached dependency scan for the requested source BINs."""
@@ -708,35 +975,13 @@ class Bum:
                 return self.scanned_tree
 
             self._resolved_path_cache = {}
-            needs_hashes = self._scan_requires_hashes(selected)
-            if needs_hashes:
-                hash_helper.Storage.read_all_hashes()
             try:
-                queue = deque(selected)
-                visited = set()
                 all_bins = self.scanned_tree["All_BINs"]
 
-                while queue:
-                    unify_file = queue.popleft()
-                    if unify_file in visited:
-                        continue
-                    visited.add(unify_file)
-                    source = self.source_files.get(unify_file)
-                    if source is None:
-                        continue
-                    full_path, relative_path = source
+                for unify_file, metadata, _pending in self._scan_graph(selected):
+                    relative_path = self.source_files[unify_file][1]
                     all_bins[unify_file] = (True, relative_path)
                     self.linked_bins.setdefault(unify_file, [])
-
-                    try:
-                        metadata = self._cached_scan_metadata(unify_file)
-                    except Exception as error:
-                        print(f"bumpath: Warning: Could not scan {relative_path}: {error}")
-                        self._scan_cache[unify_file] = (
-                            self._file_signature(full_path),
-                            {"relative_path": relative_path, "links": [], "entries": []},
-                        )
-                        continue
                     if metadata is None:
                         continue
 
@@ -749,8 +994,6 @@ class Bum:
                         all_bins[display_key] = (exists, link)
                         if exists:
                             self.linked_bins[unify_file].append(linked_key)
-                            if linked_key not in visited:
-                                queue.append(linked_key)
 
                     for item in metadata["entries"]:
                         entry_hash = item["hash"]
@@ -772,8 +1015,6 @@ class Bum:
                 return self.scanned_tree
             finally:
                 self._resolved_path_cache = None
-                if needs_hashes and not keep_hash_cache:
-                    hash_helper.Storage.free_all_hashes()
 
     def _resolve_path(self, value, value_type, hashtables):
         return _resolve_hashed_path(
@@ -856,6 +1097,7 @@ class Bum:
     def _copy_referenced_assets(self, output_dir, references):
         """Copy ordinary and hash-named payloads to their repathed destinations."""
         copied = set()
+        jobs = {}
         for asset, asset_prefix in sorted(
             references, key=lambda item: (item[0].lower(), item[1])
         ):
@@ -874,39 +1116,48 @@ class Bum:
             if output_rel in copied:
                 continue
             copied.add(output_rel)
-            _copy_file(source_file, _safe_join(output_dir, output_rel))
+            jobs[_safe_join(output_dir, output_rel)] = source_file
+        self._copy_tracked(jobs)
         return len(copied)
 
-    def _collect_references_for_bin(self, bin_file, hashtables,
-                                    skip_audio_files=False):
-        references = set()
-        for entry in bin_file.entries or ():
-            prefix = self._prefix_for_entry(entry.hash)
-            for field in entry.data or ():
-                found = []
-                _walk_field_paths(
-                    field, hashtables, found, 0, self._custom_file_paths,
-                    self._resolved_path_cache
+    def _collect_references(self, bin_files, skip_audio_files=False):
+        """Return (path, prefix) for every asset these BINs reference.
+
+        Also loads the names that repathing the same BINs is going to need.
+        """
+        pending = []
+        for bin_file in bin_files:
+            for entry in bin_file.entries or ():
+                candidates = _entry_candidates(entry)
+                if candidates:
+                    pending.append(
+                        (self._prefix_for_entry(entry.hash), candidates)
+                    )
+            candidates = _patch_candidates(bin_file)
+            if candidates:
+                pending.append(
+                    (self._prefix_for_entry("__patches__"), candidates)
                 )
-                for path, kind in found:
-                    if self._skip_audio_reference(path, skip_audio_files):
-                        continue
-                    if self._is_copyable_reference(path):
-                        references.add((path, prefix))
-        for patch in bin_file.patches or ():
-            found = []
-            _walk_typed_paths(
-                patch.data, patch.type, hashtables, found, 0,
-                self._custom_file_paths, self._resolved_path_cache
+
+        hashes32 = set()
+        hashes64 = set()
+        for _prefix, candidates in pending:
+            _wanted_hashes(
+                candidates, self._custom_file_paths, hashes32, hashes64
             )
-            for path, kind in found:
+        self._load_names(hashes32, hashes64)
+
+        references = set()
+        for prefix, candidates in pending:
+            for path, _kind in _resolve_candidates(
+                candidates, self._names, self._custom_file_paths,
+                self._resolved_path_cache
+            ):
                 if self._skip_audio_reference(path, skip_audio_files):
                     continue
                 if self._is_copyable_reference(path):
-                    references.add((path, self._prefix_for_entry("__patches__")))
+                    references.add((path, prefix))
         return references
-
-
 
     def _repath_typed_value(self, value, value_type, prefix, hashtables,
                             file_hash_paths, depth=0,
@@ -969,6 +1220,8 @@ class Bum:
             return value
         next_depth = depth + 1
         if value_type in (BINType.LIST, BINType.LIST2):
+            if value.value_type not in _PATH_TYPES:
+                return value
             value.data = [
                 self._repath_typed_value(
                     item, value.value_type, prefix, hashtables,
@@ -979,11 +1232,17 @@ class Bum:
             ]
         elif value_type in (BINType.POINTER, BINType.EMBED):
             for nested_field in value.data or ():
-                self._repath_field(
-                    nested_field, prefix, hashtables, file_hash_paths,
-                    next_depth, skip_audio_files=skip_audio_files
-                )
+                if nested_field.type in _PATH_TYPES:
+                    self._repath_field(
+                        nested_field, prefix, hashtables, file_hash_paths,
+                        next_depth, skip_audio_files=skip_audio_files
+                    )
         elif value_type == BINType.MAP:
+            if (
+                value.key_type not in _PATH_TYPES
+                and value.value_type not in _PATH_TYPES
+            ):
+                return value
             value.data = {
                 self._repath_typed_value(
                     key, value.key_type, prefix, hashtables,
@@ -994,7 +1253,7 @@ class Bum:
                     file_hash_paths, next_depth,
                     skip_audio_files=skip_audio_files
                 )
-                for key, item in (value.data or ()).items()
+                for key, item in (value.data or {}).items()
             }
         elif value_type == BINType.OPTION and value.data is not None:
             value.data = self._repath_typed_value(
@@ -1449,8 +1708,9 @@ class Bum:
             # while the hash tables and BIN dependency graph are loading.
             print("bumpath: Start: Extraction.", flush=True)
             output_dir = os.path.abspath(os.fspath(output_dir))
-            hash_helper.Storage.read_all_hashes()
             self._resolved_path_cache = {}
+            self._export_written = set()
+            self._export_used = set()
             try:
                 # Discover the selected linked-BIN graph iteratively. Every file is
                 # parsed once in this pass, and the visited set prevents cycles.
@@ -1497,6 +1757,7 @@ class Bum:
                 pre_split_vfx = bool(split_vfx and not combine_linked)
                 split_bin_objects = {}
                 split_bins_by_seed = {}
+                pruned_keys = set()
                 split_linked_bin_files = dict(bins)
                 shared_linked_bin_owners = {}
                 shared_linked_bin_keys = set()
@@ -1562,7 +1823,7 @@ class Bum:
                         for linked_key in seed_shared_keys:
                             linked_bin = split_link_templates.get(linked_key)
                             if linked_bin is not None:
-                                seed_linked_files[linked_key] = copy.deepcopy(
+                                seed_linked_files[linked_key] = _clone_bin(
                                     linked_bin
                                 )
 
@@ -1624,21 +1885,9 @@ class Bum:
                         reachable = self._reachable_bin_keys(
                             selected, bins, split_bins_by_seed
                         )
-                        # Remove pruned BINs from an existing output directory
-                        # too; otherwise a previous export can leave orphan
-                        # companion BINs behind even though this run no longer
-                        # writes them.
-                        for stale_key in original_bin_keys - reachable:
-                            stale_source = self.source_files.get(stale_key)
-                            if stale_source is None:
-                                continue
-                            stale_output = _safe_join(
-                                output_dir, _relative_path(stale_source[1])
-                            )
-                            try:
-                                os.remove(_long_path(stale_output))
-                            except OSError:
-                                pass
+                        # BINs that are no longer linked are not rewritten;
+                        # the originals are kept with the other unused files.
+                        pruned_keys = original_bin_keys - reachable
                         bins = {
                             key: bin_file for key, bin_file in bins.items()
                             if key in reachable
@@ -1658,21 +1907,10 @@ class Bum:
 
                 # Collect every referenced payload before writing. This lets
                 # missing-file validation stop the operation before partial output.
-                references = set()
-                for bin_file in bins.values():
-                    references.update(
-                        self._collect_references_for_bin(
-                            bin_file, hash_helper.Storage.hashtables,
-                            skip_audio_files=skip_audio_files
-                        )
-                    )
-                for split_bin in split_bin_objects.values():
-                    references.update(
-                        self._collect_references_for_bin(
-                            split_bin, hash_helper.Storage.hashtables,
-                            skip_audio_files=skip_audio_files
-                        )
-                    )
+                references = self._collect_references(
+                    [*bins.values(), *split_bin_objects.values()],
+                    skip_audio_files=skip_audio_files
+                )
 
                 self._hashed_asset_paths = self._build_hashed_asset_paths(
                     references
@@ -1720,12 +1958,14 @@ class Bum:
                     # BIN.links are dependency paths, not asset paths. Keep
                     # them verbatim; only values inside the BIN are repathed.
                     self._repath_bin_contents(
-                        bin_file, hash_helper.Storage.hashtables,
+                        bin_file, self._names,
                         file_hash_paths, skip_audio_files=skip_audio_files
                     )
 
                     output_path = _safe_join(output_dir, _relative_path(relative_path))
                     _write_bin(bin_file, output_path)
+                    self._export_written.add(output_path)
+                    self._export_used.add(_same_file_key(source[0]))
                     bin_outputs[key] = output_path
                     key_to_rel[key] = _relative_path(relative_path)
                     result["bins_processed"] += 1
@@ -1739,10 +1979,11 @@ class Bum:
                 # transformations as the remaining skin BIN entries.
                 for split_path, split_bin in split_bin_objects.items():
                     self._repath_bin_contents(
-                        split_bin, hash_helper.Storage.hashtables,
+                        split_bin, self._names,
                         file_hash_paths, skip_audio_files=skip_audio_files
                     )
                     _write_bin(split_bin, split_path)
+                    self._export_written.add(split_path)
                     print(f"bumpath: Finish: Write VFX BIN {split_path}")
 
                 # Copy every referenced file. Hashed non-BIN payloads use
@@ -1768,12 +2009,7 @@ class Bum:
 
                 if combine_linked:
                     selected_roots = set(selected)
-                    combined_linked_keys = set()
                     for seed in selected:
-                        combined_linked_keys.update(
-                            key for key in flat_list_linked_bins(seed, links_of)
-                            if key not in selected_roots
-                        )
                         result["combined"] += self._combine_linked(
                             seed,
                             links_of,
@@ -1782,53 +2018,14 @@ class Bum:
                             protected_bins=selected_roots,
                             delete_linked_files=False,
                         )
-                    # Shared linked BINs must remain on disk until every
-                    # selected root has merged their entries. Delete once all
-                    # roots have consumed the shared parsed objects.
-                    for linked_key in combined_linked_keys:
-                        linked_path = bin_outputs.get(linked_key)
-                        if not linked_path:
-                            continue
-                        try:
-                            os.remove(_long_path(linked_path))
-                        except OSError:
-                            pass
 
-                split_outputs = {}
-                if split_vfx and not pre_split_vfx:
-                    late_split_bins = {}
-                    late_split_bins_by_seed = {}
-                    for seed in selected:
-                        source = self.source_files.get(seed)
-                        if not source or not self._is_skin_bin(source[1]):
-                            continue
-                        main_path = bin_outputs.get(seed)
-                        if not main_path:
-                            continue
-                        split_path = self._split_vfx_bin(
-                            main_path,
-                            output_dir,
-                            bin_file=bins.get(seed),
-                            linked_bin_files=split_linked_bin_files,
-                            output_bin_objects=late_split_bins,
-                        )
-                        if split_path:
-                            split_outputs[seed] = split_path
-                            late_split_bins_by_seed[seed] = late_split_bins[split_path]
-                            result["vfx_split"] += 1
-
-                    if late_split_bins_by_seed:
-                        reachable = self._reachable_bin_keys(
-                            selected, bins, late_split_bins_by_seed
-                        )
-                        for key, output_path in list(bin_outputs.items()):
-                            if key in reachable:
-                                continue
-                            try:
-                                os.remove(_long_path(output_path))
-                            except OSError:
-                                pass
-                            bin_outputs.pop(key, None)
+                kept_count = self._copy_unused_files(output_dir, pruned_keys)
+                result["files_kept"] = kept_count
+                if kept_count:
+                    print(
+                        f"bumpath: Finish: Keep {kept_count} other files "
+                        "unchanged."
+                    )
 
                 # binToPY reads files.txt as a plain path list. Include every
                 # file now present under assets/ and data/, not only FILE hashes
@@ -1838,16 +2035,6 @@ class Bum:
                     f"bumpath: Finish: Write {manifest_count} paths to "
                     f"{os.path.join(output_dir, 'files.txt')}."
                 )
-
-                # Remove empty folders left after combining linked BINs.
-                for root, dirs, files in os.walk(_long_path(output_dir), topdown=False):
-                    for directory in dirs:
-                        child = os.path.join(root, directory)
-                        try:
-                            if not os.listdir(_long_path(child)):
-                                os.rmdir(_long_path(child))
-                        except OSError:
-                            pass
 
                 print(
                     "bumpath: Finish: "
@@ -1861,5 +2048,7 @@ class Bum:
                 self._asset_prefixes = {}
                 self._hashed_asset_paths = {}
                 self._resolved_path_cache = None
+                self._export_written = set()
+                self._export_used = set()
                 if not keep_hash_cache:
-                    hash_helper.Storage.free_all_hashes()
+                    self._forget_names()

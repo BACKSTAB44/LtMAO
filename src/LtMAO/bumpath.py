@@ -164,20 +164,31 @@ def _is_root_cleanup_candidate(value):
 
 
 def _asset_skin_identity(value):
-    """Return (champion, skin index) for an ASSETS/Characters skin path."""
+    """Return (champion, skin index) for source or Bumpath-prefixed ASSETS paths."""
     parts = _relative_path(value).split("/")
-    if (
-        len(parts) < 6
-        or parts[0] != "assets"
-        or parts[1] != "characters"
-        or parts[3] != "skins"
-    ):
+    if not parts or parts[0] != "assets":
         return None
-    skin_stem = os.path.splitext(parts[4])[0]
+
+    # Source WAD paths use ASSETS/Characters/...; repathed exports insert
+    # their prefix after ASSETS, e.g. ASSETS/bum/Characters/....
+    if len(parts) > 1 and parts[1] == "characters":
+        characters_index = 1
+    elif len(parts) > 2 and parts[2] == "characters":
+        characters_index = 2
+    else:
+        return None
+
+    champion_index = characters_index + 1
+    skins_index = characters_index + 2
+    skin_index = characters_index + 3
+    if len(parts) <= skin_index + 1 or parts[skins_index] != "skins":
+        return None
+
+    skin_stem = os.path.splitext(parts[skin_index])[0]
     match = re.fullmatch(r"skin(\d+)", skin_stem)
     if not match:
         return None
-    return parts[2], int(match.group(1))
+    return parts[champion_index], int(match.group(1))
 
 
 def _is_hashed_non_bin_path(value):
@@ -817,12 +828,21 @@ class Bum:
         if assets_dir is None or not self._selected_asset_skins:
             return 0
 
+        written = {
+            _relative_path(os.path.relpath(path, output_dir))
+            for path in self._export_written
+        }
         removed = 0
         for root, dirs, files in os.walk(assets_dir, topdown=False):
             for filename in files:
                 full_path = os.path.join(root, filename)
                 relative = _relative_path(os.path.relpath(full_path, output_dir))
-                if self._is_unselected_skin_asset(relative):
+                # Keep any file emitted during this export so a selected BIN
+                # can never be left referring to an asset that cleanup deletes.
+                if (
+                    self._is_unselected_skin_asset(relative)
+                    and relative not in written
+                ):
                     try:
                         os.remove(_long_path(full_path))
                         removed += 1

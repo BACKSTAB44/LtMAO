@@ -282,6 +282,9 @@ def init_theme():
         QWidget {{
             background-color: rgba(0, 0, 0, 127);        
         }}  
+        QWidget#hapiBinButtonContainer {{
+            background-color: transparent;
+        }}
         QLabel {{
             background-color: transparent;
         }}  

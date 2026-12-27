@@ -271,7 +271,7 @@ if IS_WINDOWS:
 
 
 def _minimum_size(screen):
-    """MINIMUM_SIZE, lowered where needed so that snapping still fits."""
+    """Keep the configured minimum height and fit the width to the screen."""
     width, height = MINIMUM_SIZE
     if screen is None:
         return width, height

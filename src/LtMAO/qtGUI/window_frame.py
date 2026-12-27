@@ -276,7 +276,10 @@ def _minimum_size(screen):
     if screen is None:
         return width, height
     area = screen.availableGeometry()
-    return min(width, area.width() // 2), min(height, area.height() // 2)
+    # Keep the HAI minimum height. Only the width is reduced for narrow
+    # displays; allowing the height to fall below this value makes NXT
+    # resizable much shorter than the legacy window.
+    return min(width, area.width() // 2), height
 
 
 def _valid_state(state):

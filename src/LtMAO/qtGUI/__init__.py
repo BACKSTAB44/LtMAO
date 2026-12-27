@@ -317,6 +317,12 @@ def init_theme():
         QToolButton#titlebarWindowControl:hover {{
             background-color: {qtwidgets.accent_color};
         }}
+        QToolButton#statusBarActionButton {{
+            border-bottom: none;
+        }}
+        QToolButton#statusBarActionButton:checked {{
+            border-bottom: none;
+        }}
         QToolButton#titlebarWindowControl:checked {{
             background-color: {qtwidgets.accent_color};
         }}
@@ -792,7 +798,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     # buttons
     # update hashes
     update_hashes_button = QToolButton()
-    update_hashes_button.setText('🟡 Update Hashes')
+    update_hashes_button.setText('Update Hashes')
     update_hashes_button.setToolTip(
         'Check CommunityDragon Data for hash updates and download changed tables.'
     )
@@ -952,6 +958,7 @@ def build_status_bar(widget: QWidget, layout: QBoxLayout):
     layout.addWidget(statusbar, stretch=94)
 
     changelog_button = QToolButton()
+    changelog_button.setObjectName('statusBarActionButton')
     changelog_button.setText('📑 Changelog')
     changelog_button.setCheckable(True)
     content_widget = QWidget()
@@ -965,6 +972,7 @@ def build_status_bar(widget: QWidget, layout: QBoxLayout):
     layout.addWidget(changelog_button, stretch=3)
 
     setting_button = QToolButton()
+    setting_button.setObjectName('statusBarActionButton')
     setting_button.setText('⚙️ Settings')
     setting_button.setCheckable(True)
     content_widget = QWidget()

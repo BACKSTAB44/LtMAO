@@ -896,6 +896,9 @@ def build_midcontent(widget: QWidget, layout: QBoxLayout):
         control_button.setText(c.name)
         control_button.setMinimumWidth(120)
         control_button.setCheckable(True)
+        # Apply the original Hai sidebar-button styling explicitly. The old
+        # global theme engine used to supply this appearance implicitly.
+        control_button.setStyleSheet(qtwidgets.tab_stylesheet)
         c.widget = control_button
         control_button.clicked.connect(lambda event, page_id=c.page_id: control.on_page_id_changed(event, page_id))
         control_layout.addWidget(control_button, stretch=1)

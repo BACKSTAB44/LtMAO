@@ -792,7 +792,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     # icon
     version = qtwidgets.local_version
     title = f' LtMAO-nxt V{version}' if version else ' LtMAO-nxt'
-    qtwidgets.main_window.setWindowTitle('LtMAO-nxt')
+    qtwidgets.main_window.setWindowTitle('LtMAO')
     qtwidgets.title_label = title_label = QLabel(title)
     title_label.setStyleSheet('background-color: rgba(0, 0, 0, 127)')
     layout.addWidget(title_label, stretch=100)

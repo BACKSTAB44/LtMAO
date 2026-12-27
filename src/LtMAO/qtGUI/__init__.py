@@ -330,7 +330,7 @@ def init_theme():
         QCheckBox {{
             min-height: 30;
             spacing: 8px;
-            background-color: transparent;
+            background-color: rgba(0, 0, 0, 127);
             border-top: 2px solid transparent;
             border-bottom: 2px solid transparent;
         }}

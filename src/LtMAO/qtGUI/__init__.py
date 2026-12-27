@@ -746,8 +746,8 @@ def build_main_window(window: QMainWindow):
     background_pixmap = load_theme_pixmap(qtwidgets.theme_paths['background'])
     background_widget = QLabel()
     background_widget.setObjectName('backgroundWidget')
-    # Otherwise the picture's own size becomes the minimum window size.
-    background_widget.setMinimumSize(1, 1)
+    # Keep the background pixmap's natural minimum size, matching HAI's
+    # minimum window dimensions during vertical and horizontal resizing.
     background_widget.setPixmap(background_pixmap)
     background_widget.setScaledContents(True)
     layout = QVBoxLayout()

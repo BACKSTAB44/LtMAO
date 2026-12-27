@@ -5,7 +5,7 @@ League modding tools. LtMAO-hai but faster and more up-to-date.
 # Installation
 1. Download: [LtMAO-nxt.zip](https://github.com/BACKSTAB44/LtMAO/archive/refs/heads/nxt.zip)
 2. Extract: `LtMAO-nxt.zip`
-3. Run `LtMAO-nxt/start.bat`
+3. Run `LtMAO-nxt/LtMAO.exe`
 
 # Updates
 1. LtMAO-nxt automatically checks for updates when you launch it and notifies you when a new version is available.
@@ -14,11 +14,7 @@ League modding tools. LtMAO-hai but faster and more up-to-date.
 
 # Documentation
 ## Shortcut
-1. Launch shortcut: When running the app for first time, a `LtMAO.lnk` (shortcut file) will be created in same folder as `start.bat`.
-
-![](https://i.imgur.com/5eIWMKJ.png)
-
-2. Desktop shortcut: Can be created in setting tab.
+A desktop shortcut can be created from the Settings tab.
 
 ## hash_helper
 

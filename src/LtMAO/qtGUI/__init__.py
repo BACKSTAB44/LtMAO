@@ -223,7 +223,7 @@ def setup_application_style(app):
     app.setStyle('Fusion')
 
     accent = QColor(178, 62, 128)
-    text = QColor(200, 200, 200)
+    text = QColor(230, 230, 230)
     muted = QColor(145, 145, 145)
     palette = QPalette()
     colors = {

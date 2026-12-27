@@ -312,7 +312,6 @@ def init_theme():
             color: palette(button-text);
             background-color: rgba(0, 0, 0, 127);
             border: none;
-            border-bottom: 2px solid {qtwidgets.accent_color};
             padding: 0px;
         }}
         QToolButton#titlebarWindowControl:hover {{

@@ -4141,6 +4141,9 @@ def build_winLT(widget: QWidget):
     layout2 = QHBoxLayout()
     treewidget = QTreeWidget()
     treewidget.setHeaderHidden(True)
+    # Let hover feedback cover the whole available row, not only the label.
+    treewidget.header().setStretchLastSection(True)
+    treewidget.setMouseTracking(True)
     # Context toggles should not leave a selected tree row highlighted.
     treewidget.setSelectionMode(treewidget.SelectionMode.NoSelection)
     for shell_id in winLT.Context.submenus:

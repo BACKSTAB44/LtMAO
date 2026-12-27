@@ -31,7 +31,7 @@ IS_WINDOWS = os.name == 'nt'
 STATE_KEY = 'qtGUI.window'
 DEFAULT_SIZE = (1280, 640)
 # Pages shrink with the window down to this size (the background picture's).
-MINIMUM_SIZE = (960, 540)
+MINIMUM_WIDTH = 960
 RESIZE_BORDER = 6                          # logical pixels
 SAVE_DELAY_MS = 300
 
@@ -270,16 +270,11 @@ if IS_WINDOWS:
                 setattr(rect, side, getattr(rect, side) + step)
 
 
-def _minimum_size(screen):
-    """Keep the configured minimum height and fit the width to the screen."""
-    width, height = MINIMUM_SIZE
+def _minimum_width(screen):
+    """Keep the minimum width while fitting narrow displays."""
     if screen is None:
-        return width, height
-    area = screen.availableGeometry()
-    # Keep the HAI minimum height. Only the width is reduced for narrow
-    # displays; allowing the height to fall below this value makes NXT
-    # resizable much shorter than the legacy window.
-    return min(width, area.width() // 2), height
+        return MINIMUM_WIDTH
+    return min(MINIMUM_WIDTH, screen.availableGeometry().width() // 2)
 
 
 def _valid_state(state):
@@ -313,10 +308,10 @@ class StandardWindow(QMainWindow):
                 | Qt.WindowType.FramelessWindowHint
                 | Qt.WindowType.WindowMinMaxButtonsHint
             )
-        # The smallest screen's limit until the window knows where it is, so
-        # that restoring a saved position is never enlarged.
-        sizes = [_minimum_size(screen) for screen in QApplication.screens()]
-        self.setMinimumSize(*(min(sizes) if sizes else MINIMUM_SIZE))
+        # Match HAI: let the visible page and its layouts determine the
+        # minimum height instead of imposing an arbitrary fixed height.
+        widths = [_minimum_width(screen) for screen in QApplication.screens()]
+        self.setMinimumWidth(min(widths) if widths else MINIMUM_WIDTH)
 
     # ------------------------------------------------------------ title bar
 
@@ -421,7 +416,7 @@ class StandardWindow(QMainWindow):
         self._restoring_state = False
 
     def _update_minimum_size(self, screen):
-        self.setMinimumSize(*_minimum_size(screen))
+        self.setMinimumWidth(_minimum_width(screen))
 
     def _initial_geometry(self):
         """First-run geometry, kept inside the primary screen."""
@@ -433,8 +428,9 @@ class StandardWindow(QMainWindow):
             return (x or 0, y or 0, width, height)
 
         area = screen.availableGeometry()
-        minimum_width, minimum_height = _minimum_size(screen)
-        width = max(minimum_width, min(width, area.width()))
+        minimum_width = _minimum_width(screen)
+        minimum_height = max(self.minimumSizeHint().height(), self.minimumHeight())
+        width = max(minimum_width, min(width, area.height()))
         height = max(minimum_height, min(height, area.height()))
         fits = (
             x is not None

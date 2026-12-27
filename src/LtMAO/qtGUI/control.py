@@ -1688,21 +1688,11 @@ Hover over a function button to see its description.
 
         helper.SafeThread.start('hapiBin', run_hp_thread)
 
-    # Match HAI's operation area: the grid columns keep their natural button
-    # widths and the remaining horizontal space is left empty on the right.
-    # Keep the scroll-area surfaces transparent so the main background shows
-    # through instead of painting a second dark QWidget panel.
+    # Match HAI's original HapiBin layout: the operation grid is the
+    # scroll area's own layout, so it expands with the tab instead of putting
+    # a separately-sized content widget inside a scrolling viewport.
     scrollarea = QScrollArea()
-    scrollarea.setWidgetResizable(True)
-    scrollarea.setStyleSheet(
-        'QScrollArea { background: transparent; border: none; }'
-    )
-    scrollarea.viewport().setStyleSheet('background: transparent;')
-
-    button_widget = QWidget()
-    button_widget.setStyleSheet('background: transparent;')
-    button_grid = QGridLayout(button_widget)
-
+    button_grid = QGridLayout()
     row_index = 0
     col_index = 0
     for name, description, hp_command, require_dst in hapiBin.Helper.qt_datas:
@@ -1715,16 +1705,15 @@ Hover over a function button to see its description.
         )
         button_grid.addWidget(button, row_index, col_index)
         col_index += 1
-        if col_index == 2:
+        if col_index > 1:
             col_index = 0
             row_index += 1
 
-    # HAI stretches the unused third column, not the two button columns.
-    # This keeps both button columns packed at the left instead of centering
-    # them across the full window width.
-    button_grid.setColumnStretch(2, 1)
-    button_grid.setRowStretch(row_index + 1, 1)
-    scrollarea.setWidget(button_widget)
+    # Keep the two button columns at their natural widths, with the spare
+    # space at the right and below the final row.
+    button_grid.setRowStretch(button_grid.rowCount(), 1)
+    button_grid.setColumnStretch(button_grid.columnCount(), 1)
+    scrollarea.setLayout(button_grid)
     layout.addWidget(scrollarea, stretch=999)
 
     widget.setLayout(layout)

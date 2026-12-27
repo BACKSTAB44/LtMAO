@@ -304,6 +304,9 @@ def init_theme():
         QCheckBox {{
             min-height: 30;
             spacing: 8px;
+            background-color: transparent;
+            border-top: 2px solid transparent;
+            border-bottom: 2px solid transparent;
         }}
         QCheckBox::indicator {{
             width: 18px;

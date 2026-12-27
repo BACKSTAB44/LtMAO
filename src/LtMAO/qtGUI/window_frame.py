@@ -276,7 +276,7 @@ def _minimum_size(screen):
     if screen is None:
         return width, height
     area = screen.availableGeometry()
-    return min(width, area.width() // 2), min(height, area.height() // 2)
+    return min(width, area.width() // 2), min(height, area.height())
 
 
 def _valid_state(state):
@@ -349,7 +349,6 @@ class StandardWindow(QMainWindow):
             titlebar_icon('restore' if maximized else 'maximize')
         )
         self._maximize_button.setText('')
-        self._maximize_button.setToolTip('Restore' if maximized else 'Maximize')
 
     # ---------------------------------------------------------- system tray
 

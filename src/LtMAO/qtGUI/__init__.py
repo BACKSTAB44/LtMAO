@@ -272,8 +272,9 @@ def init_theme():
         'appicon': app_icon
     }
 
-    # Fixed accent color; no wallpaper or palette-extraction package is required.
-    r, g, b = 178, 62, 128
+    # Fixed raora-theme accent sampled to match the legacy Hai UI.
+    # Keep this constant to avoid image sampling and extra startup work.
+    r, g, b = 181, 75, 155
     qtwidgets.accent_color = f'rgb({r}, {g}, {b})'
     qtwidgets.accent_brush = QBrush(QColor(r, g, b))
     # stylesheets
@@ -293,20 +294,59 @@ def init_theme():
         }}         
         QToolButton {{
             min-height: 30;
+            color: white;
+            background-color: rgba(0, 0, 0, 127);
+            border: none;
+            border-bottom: 2px solid {qtwidgets.accent_color};
+            padding: 4px;
+        }}
+        QToolButton:hover {{
+            color: white;
+            background-color: {qtwidgets.accent_color};
+        }}
+        QToolButton:checked {{
+            color: white;
+            background-color: {qtwidgets.accent_color};
             border-bottom: 2px solid {qtwidgets.accent_color};
         }}
-        QToolButton:hover {{ 
-            background-color: {qtwidgets.accent_color}; 
+        QToolButton#titlebarWindowControl {{
+            color: palette(button-text);
+            background-color: rgba(0, 0, 0, 127);
+            border: none;
+            padding: 0px;
         }}
-        QToolButton:checked {{ 
-            background-color: {qtwidgets.accent_color}; 
+        QToolButton#titlebarWindowControl:hover {{
+            background-color: {qtwidgets.accent_color};
+        }}
+        QToolButton#statusBarActionButton {{
+            border-bottom: none;
+        }}
+        QToolButton#statusBarActionButton:checked {{
+            border-bottom: none;
+        }}
+        QToolButton#titlebarWindowControl:checked {{
+            background-color: {qtwidgets.accent_color};
         }}
         QCheckBox {{
             min-height: 30;
+            spacing: 8px;
+            background-color: rgba(0, 0, 0, 127);
+            border-top: 2px solid transparent;
+            border-bottom: 2px solid transparent;
+        }}
+        QCheckBox::indicator {{
+            width: 14px;
+            height: 14px;
+        }}
+        QCheckBox::indicator:checked {{
+            image: url(./res/ui/checkbox-checked.svg);
         }}
         QCheckBox:hover {{
-            background-color: {qtwidgets.accent_color};
+            border-bottom-color: {qtwidgets.accent_color};
         }} 
+        QLineEdit, QPlainTextEdit, QTextEdit {{
+            border: 1px solid rgb(65, 65, 65);
+        }}
         QLineEdit {{
             min-height: 30;
             selection-background-color: {qtwidgets.accent_color};
@@ -362,6 +402,10 @@ def init_theme():
             background-color: {qtwidgets.accent_color};
         }}
         QTreeView:item:selected  {{
+            background-color: {qtwidgets.accent_color};
+        }}
+        QTreeView::item:hover,
+        QTreeView::branch:hover {{
             background-color: {qtwidgets.accent_color};
         }}
         QToolTip {{
@@ -755,7 +799,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     # buttons
     # update hashes
     update_hashes_button = QToolButton()
-    update_hashes_button.setText('🟡 Update Hashes')
+    update_hashes_button.setText('Update Hashes')
     update_hashes_button.setToolTip(
         'Check CommunityDragon Data for hash updates and download changed tables.'
     )
@@ -805,8 +849,8 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # minimize
     min_button = QToolButton()
+    min_button.setObjectName('titlebarWindowControl')
     min_button.setIcon(window_frame.titlebar_icon('minimize'))
-    min_button.setToolTip('Minimize')
     min_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     def min_button_cmd(event=False):
         # The window handles tray routing for this button and
@@ -818,8 +862,8 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # maximize / restore
     qtwidgets.maximize_button = max_button = QToolButton()
+    max_button.setObjectName('titlebarWindowControl')
     max_button.setIcon(window_frame.titlebar_icon('maximize'))
-    max_button.setToolTip('Maximize')
     max_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def toggle_maximize(event=False):
@@ -830,8 +874,8 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # close
     close_button = QToolButton()
+    close_button.setObjectName('titlebarWindowControl')
     close_button.setIcon(window_frame.titlebar_icon('close'))
-    close_button.setToolTip('Close')
     close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     close_button.clicked.connect(qtwidgets.app.quit)
     layout.addWidget(close_button)
@@ -912,6 +956,7 @@ def build_status_bar(widget: QWidget, layout: QBoxLayout):
     layout.addWidget(statusbar, stretch=94)
 
     changelog_button = QToolButton()
+    changelog_button.setObjectName('statusBarActionButton')
     changelog_button.setText('📑 Changelog')
     changelog_button.setCheckable(True)
     content_widget = QWidget()
@@ -925,6 +970,7 @@ def build_status_bar(widget: QWidget, layout: QBoxLayout):
     layout.addWidget(changelog_button, stretch=3)
 
     setting_button = QToolButton()
+    setting_button.setObjectName('statusBarActionButton')
     setting_button.setText('⚙️ Settings')
     setting_button.setCheckable(True)
     content_widget = QWidget()

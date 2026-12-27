@@ -1688,12 +1688,11 @@ Hover over a function button to see its description.
 
         helper.SafeThread.start('hapiBin', run_hp_thread)
 
-    # Put the operation buttons inside a proper scroll-area content widget.
+    # Match HAI's original HapiBin layout: the operation grid is the
+    # scroll area's own layout, so it expands with the tab instead of putting
+    # a separately-sized content widget inside a scrolling viewport.
     scrollarea = QScrollArea()
-    scrollarea.setWidgetResizable(True)
-    button_widget = QWidget()
-    button_grid = QGridLayout(button_widget)
-
+    button_grid = QGridLayout()
     row_index = 0
     col_index = 0
     for name, description, hp_command, require_dst in hapiBin.Helper.qt_datas:
@@ -1706,14 +1705,15 @@ Hover over a function button to see its description.
         )
         button_grid.addWidget(button, row_index, col_index)
         col_index += 1
-        if col_index == 2:
+        if col_index > 1:
             col_index = 0
             row_index += 1
 
-    button_grid.setColumnStretch(0, 1)
-    button_grid.setColumnStretch(1, 1)
-    button_grid.setRowStretch(row_index + 1, 1)
-    scrollarea.setWidget(button_widget)
+    # Keep the two button columns at their natural widths, with the spare
+    # space at the right and below the final row.
+    button_grid.setRowStretch(button_grid.rowCount(), 1)
+    button_grid.setColumnStretch(button_grid.columnCount(), 1)
+    scrollarea.setLayout(button_grid)
     layout.addWidget(scrollarea, stretch=999)
 
     widget.setLayout(layout)
@@ -4141,6 +4141,10 @@ def build_winLT(widget: QWidget):
     layout2 = QHBoxLayout()
     treewidget = QTreeWidget()
     treewidget.setHeaderHidden(True)
+    # Let hover feedback cover the whole available row, not only the label.
+    treewidget.header().setStretchLastSection(True)
+    treewidget.setMouseTracking(True)
+    treewidget.viewport().setMouseTracking(True)
     # Context toggles should not leave a selected tree row highlighted.
     treewidget.setSelectionMode(treewidget.SelectionMode.NoSelection)
     for shell_id in winLT.Context.submenus:

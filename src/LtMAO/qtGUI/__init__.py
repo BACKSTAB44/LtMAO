@@ -303,9 +303,20 @@ def init_theme():
         }}
         QCheckBox {{
             min-height: 30;
+            spacing: 8px;
+        }}
+        QCheckBox::indicator {{
+            width: 18px;
+            height: 18px;
+        }}
+        QCheckBox::indicator:unchecked {{
+            image: url(./res/ui/checkbox-unchecked.png);
+        }}
+        QCheckBox::indicator:checked {{
+            image: url(./res/ui/checkbox-checked.png);
         }}
         QCheckBox:hover {{
-            background-color: {qtwidgets.accent_color};
+            border-bottom: 2px solid {qtwidgets.accent_color};
         }} 
         QLineEdit {{
             min-height: 30;
@@ -363,6 +374,10 @@ def init_theme():
         }}
         QTreeView:item:selected  {{
             background-color: {qtwidgets.accent_color};
+        }}
+        QTreeView::item:!selected:hover,
+        QTreeView::branch:!selected:hover {{
+            background-color: rgba(255, 255, 255, 19);
         }}
         QToolTip {{
             background-color: rgba(0, 0, 0, 127);

@@ -335,8 +335,8 @@ def init_theme():
             border-bottom: 2px solid transparent;
         }}
         QCheckBox::indicator {{
-            width: 18px;
-            height: 18px;
+            width: 14px;
+            height: 14px;
         }}
         QCheckBox::indicator:checked {{
             image: url(./res/ui/checkbox-checked.svg);

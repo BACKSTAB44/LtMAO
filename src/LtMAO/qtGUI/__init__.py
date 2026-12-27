@@ -896,9 +896,27 @@ def build_midcontent(widget: QWidget, layout: QBoxLayout):
         control_button.setText(c.name)
         control_button.setMinimumWidth(120)
         control_button.setCheckable(True)
-        # Apply the original Hai sidebar-button styling explicitly. The old
-        # global theme engine used to supply this appearance implicitly.
-        control_button.setStyleSheet(qtwidgets.tab_stylesheet)
+        # Style each sidebar button directly so the accent/checked rules
+        # cannot be lost among the broader application stylesheet selectors.
+        control_button.setAutoRaise(False)
+        control_button.setStyleSheet(f"""
+            QToolButton {{
+                color: white;
+                background-color: rgba(0, 0, 0, 127);
+                border: none;
+                border-bottom: 2px solid {qtwidgets.accent_color};
+                padding: 4px;
+            }}
+            QToolButton:hover {{
+                color: white;
+                background-color: {qtwidgets.accent_color};
+            }}
+            QToolButton:checked {{
+                color: white;
+                background-color: {qtwidgets.accent_color};
+                border-bottom: 2px solid {qtwidgets.accent_color};
+            }}
+        """)
         c.widget = control_button
         control_button.clicked.connect(lambda event, page_id=c.page_id: control.on_page_id_changed(event, page_id))
         control_layout.addWidget(control_button, stretch=1)

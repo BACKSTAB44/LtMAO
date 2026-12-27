@@ -1691,12 +1691,23 @@ Hover over a function button to see its description.
     # Put the operation buttons inside a proper scroll-area content widget.
     scrollarea = QScrollArea()
     scrollarea.setWidgetResizable(True)
+    scrollarea.setMinimumSize(0, 0)
+    scrollarea.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Expanding,
+    )
     scrollarea.setHorizontalScrollBarPolicy(
         Qt.ScrollBarPolicy.ScrollBarAlwaysOff
     )
     button_widget = QWidget()
     button_widget.setObjectName("hapiBinButtonContainer")
-    button_widget.setMinimumWidth(0)
+    button_widget.setMinimumSize(0, 0)
+    # Let the scroll-area content follow the viewport width when the main
+    # window is resized; the buttons themselves retain their natural widths.
+    button_widget.setSizePolicy(
+        QSizePolicy.Policy.Ignored,
+        QSizePolicy.Policy.Preferred,
+    )
     button_grid = QGridLayout(button_widget)
 
     row_index = 0

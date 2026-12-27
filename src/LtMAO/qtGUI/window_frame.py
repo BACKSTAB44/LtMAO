@@ -349,7 +349,6 @@ class StandardWindow(QMainWindow):
             titlebar_icon('restore' if maximized else 'maximize')
         )
         self._maximize_button.setText('')
-        self._maximize_button.setToolTip('Restore' if maximized else 'Maximize')
 
     # ---------------------------------------------------------- system tray
 

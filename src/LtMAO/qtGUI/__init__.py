@@ -344,6 +344,9 @@ def init_theme():
         QCheckBox:hover {{
             border-bottom-color: {qtwidgets.accent_color};
         }} 
+        QLineEdit, QPlainTextEdit, QTextEdit {{
+            border: 1px solid rgb(100, 100, 100);
+        }}
         QLineEdit {{
             min-height: 30;
             selection-background-color: {qtwidgets.accent_color};

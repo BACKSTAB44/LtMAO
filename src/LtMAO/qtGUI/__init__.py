@@ -845,7 +845,6 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     min_button = QToolButton()
     min_button.setObjectName('titlebarWindowControl')
     min_button.setIcon(window_frame.titlebar_icon('minimize'))
-    min_button.setToolTip('Minimize')
     min_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     def min_button_cmd(event=False):
         # The window handles tray routing for this button and
@@ -859,7 +858,6 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     qtwidgets.maximize_button = max_button = QToolButton()
     max_button.setObjectName('titlebarWindowControl')
     max_button.setIcon(window_frame.titlebar_icon('maximize'))
-    max_button.setToolTip('Maximize')
     max_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def toggle_maximize(event=False):
@@ -872,7 +870,6 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     close_button = QToolButton()
     close_button.setObjectName('titlebarWindowControl')
     close_button.setIcon(window_frame.titlebar_icon('close'))
-    close_button.setToolTip('Close')
     close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     close_button.clicked.connect(qtwidgets.app.quit)
     layout.addWidget(close_button)

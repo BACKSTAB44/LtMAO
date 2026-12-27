@@ -1691,7 +1691,11 @@ Hover over a function button to see its description.
     # Put the operation buttons inside a proper scroll-area content widget.
     scrollarea = QScrollArea()
     scrollarea.setWidgetResizable(True)
+    scrollarea.setHorizontalScrollBarPolicy(
+        Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
     button_widget = QWidget()
+    button_widget.setMinimumWidth(0)
     button_grid = QGridLayout(button_widget)
 
     row_index = 0
@@ -1699,6 +1703,11 @@ Hover over a function button to see its description.
     for name, description, hp_command, require_dst in hapiBin.Helper.qt_datas:
         button = QToolButton()
         button.setText(name)
+        button.setMinimumWidth(0)
+        button.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Fixed,
+        )
         button.setToolTip(description)
         button.clicked.connect(
             lambda checked=False, command=hp_command, needs_target=require_dst:

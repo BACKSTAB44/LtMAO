@@ -319,7 +319,7 @@ def init_theme():
             image: url(./res/ui/checkbox-checked.png);
         }}
         QCheckBox:hover {{
-            border-bottom: 2px solid {qtwidgets.accent_color};
+            background-color: rgba(255, 255, 255, 12);
         }} 
         QLineEdit {{
             min-height: 30;

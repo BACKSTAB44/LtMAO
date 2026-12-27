@@ -308,6 +308,19 @@ def init_theme():
             background-color: {qtwidgets.accent_color};
             border-bottom: 2px solid {qtwidgets.accent_color};
         }}
+        QToolButton#titlebarWindowControl {{
+            color: palette(button-text);
+            background-color: transparent;
+            border: none;
+            border-bottom: 2px solid {qtwidgets.accent_color};
+            padding: 0px;
+        }}
+        QToolButton#titlebarWindowControl:hover {{
+            background-color: {qtwidgets.accent_color};
+        }}
+        QToolButton#titlebarWindowControl:checked {{
+            background-color: {qtwidgets.accent_color};
+        }}
         QCheckBox {{
             min-height: 30;
             spacing: 8px;
@@ -830,6 +843,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # minimize
     min_button = QToolButton()
+    min_button.setObjectName('titlebarWindowControl')
     min_button.setIcon(window_frame.titlebar_icon('minimize'))
     min_button.setToolTip('Minimize')
     min_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -843,6 +857,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # maximize / restore
     qtwidgets.maximize_button = max_button = QToolButton()
+    max_button.setObjectName('titlebarWindowControl')
     max_button.setIcon(window_frame.titlebar_icon('maximize'))
     max_button.setToolTip('Maximize')
     max_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -855,6 +870,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
 
     # close
     close_button = QToolButton()
+    close_button.setObjectName('titlebarWindowControl')
     close_button.setIcon(window_frame.titlebar_icon('close'))
     close_button.setToolTip('Close')
     close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)

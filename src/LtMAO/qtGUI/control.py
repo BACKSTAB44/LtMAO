@@ -1596,12 +1596,6 @@ def build_mask_viewer(widget: QWidget):
 def build_hapiBin(widget: QWidget):
     from .. import hapiBin
 
-    # Match HAI's transparent page surface so the theme background remains visible.
-    widget.setObjectName('hapiBinPage')
-    widget.setStyleSheet(
-        'QWidget#hapiBinPage { background-color: transparent; }'
-    )
-
     layout = QVBoxLayout()
 
     # Help text and backup preference.
@@ -1694,10 +1688,12 @@ Hover over a function button to see its description.
 
         helper.SafeThread.start('hapiBin', run_hp_thread)
 
-    # Keep the operation grid in the page layout itself, like HAI.
-    # This lets the buttons track the available window size without a
-    # separate scroll-area viewport or scrollbar.
-    button_grid = QGridLayout()
+    # Put the operation buttons inside a proper scroll-area content widget.
+    scrollarea = QScrollArea()
+    scrollarea.setWidgetResizable(True)
+    button_widget = QWidget()
+    button_grid = QGridLayout(button_widget)
+
     row_index = 0
     col_index = 0
     for name, description, hp_command, require_dst in hapiBin.Helper.qt_datas:
@@ -1714,11 +1710,11 @@ Hover over a function button to see its description.
             col_index = 0
             row_index += 1
 
-    # HAI keeps each button at its natural width and reserves only the
-    # trailing row/column as stretch space.
-    button_grid.setRowStretch(button_grid.rowCount(), 1)
-    button_grid.setColumnStretch(button_grid.columnCount(), 1)
-    layout.addLayout(button_grid, stretch=999)
+    button_grid.setColumnStretch(0, 1)
+    button_grid.setColumnStretch(1, 1)
+    button_grid.setRowStretch(row_index + 1, 1)
+    scrollarea.setWidget(button_widget)
+    layout.addWidget(scrollarea, stretch=999)
 
     widget.setLayout(layout)
 

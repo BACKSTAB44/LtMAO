@@ -295,6 +295,7 @@ def init_theme():
         QToolButton {{
             min-height: 30;
             color: white;
+            background-color: rgba(0, 0, 0, 127);
             border: none;
             border-bottom: 2px solid {qtwidgets.accent_color};
             padding: 4px;

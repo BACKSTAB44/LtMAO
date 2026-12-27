@@ -282,6 +282,9 @@ def init_theme():
         QWidget {{
             background-color: rgba(0, 0, 0, 127);        
         }}  
+        QWidget#Round {{
+            border-radius: 8px;
+        }}
         QWidget#hapiBinButtonContainer {{
             background-color: transparent;
         }}
@@ -289,7 +292,8 @@ def init_theme():
             background-color: transparent;
         }}  
         QScrollBar:handle {{
-            background-color: {qtwidgets.accent_color}; 
+            background-color: {qtwidgets.accent_color};
+            border-radius: 3px;
         }}
         QScrollArea {{
             border: none;
@@ -298,6 +302,7 @@ def init_theme():
         QToolButton {{
             min-height: 30;
             color: white;
+            border-radius: 8px;
             background-color: rgba(0, 0, 0, 127);
             border: none;
             border-bottom: 2px solid {qtwidgets.accent_color};
@@ -333,6 +338,7 @@ def init_theme():
         QCheckBox {{
             min-height: 30;
             spacing: 8px;
+            border-radius: 8px;
             background-color: rgba(0, 0, 0, 127);
             border-top: 2px solid transparent;
             border-bottom: 2px solid transparent;
@@ -350,21 +356,27 @@ def init_theme():
         QLineEdit {{
             min-height: 30;
             selection-background-color: {qtwidgets.accent_color};
+            border-radius: 8px;
         }}
         QLineEdit:focus {{
             border-color: {qtwidgets.accent_color};  
         }}
         QPlainTextEdit {{
             selection-background-color: {qtwidgets.accent_color};
+            border-radius: 8px;
         }}
         QPlainTextEdit:focus {{
             border-color: {qtwidgets.accent_color};  
+        }}
+        QComboBox {{
+            border-radius: 8px;
         }}
         QComboBox:hover, QComboBox:selected, QComboBox:on {{
             border-color: {qtwidgets.accent_color};
         }}
         QComboBox QAbstractItemView {{
             border-color: {qtwidgets.accent_color};
+            border-radius: 8px;
         }}
         QComboBox QAbstractItemView:item:hover, QComboBox QAbstractItemView:item:selected {{
             background-color: {qtwidgets.accent_color};    
@@ -378,7 +390,8 @@ def init_theme():
         QTabBar:tab {{
             min-height: 30;
             min-width: 120;
-            background-color: rgba(0, 0, 0, 127);        
+            background-color: rgba(0, 0, 0, 127);
+            border-radius: 8px;
         }}
         QTabBar:tab:selected {{
             color: #ffffff;
@@ -390,6 +403,7 @@ def init_theme():
         }}
         QTableView {{
             selection-background-color: {qtwidgets.accent_color};
+            border-radius: 8px;
         }}
         QHeaderView:section {{
             background-color: transparent;
@@ -400,6 +414,9 @@ def init_theme():
         QHeaderView:section:checked {{
             color: #ffffff;
             background-color: {qtwidgets.accent_color};
+        }}
+        QTreeView {{
+            border-radius: 8px;
         }}
         QTreeView:item:selected  {{
             background-color: {qtwidgets.accent_color};
@@ -439,11 +456,15 @@ def init_theme():
     qtwidgets.tab_stylesheet = f"""
         QWidget {{
             background-color: transparent;
-        }}     
+        }}
+        QWidget#Round {{
+            border-radius: 8px;
+        }}
         QToolButton {{
             min-height: 30;
             background-color: rgba(0, 0, 0, 127);
             border-bottom: 2px solid {qtwidgets.accent_color};
+            border-radius: 8px;
         }}
         QLabel {{
             background-color: transparent;
@@ -451,9 +472,11 @@ def init_theme():
         QLineEdit {{
             min-height: 30;
             background-color: rgba(0, 0, 0, 127);
+            border-radius: 8px;
         }}
         QPlainTextEdit {{
             background-color: rgba(0, 0, 0, 127);
+            border-radius: 8px;
         }}
         QToolButton:hover {{ 
             background-color: {qtwidgets.accent_color}; 
@@ -466,9 +489,11 @@ def init_theme():
         }}
         QComboBox {{
             background-color: rgba(0, 0, 0, 127);
+            border-radius: 8px;
         }}
         QComboBox QAbstractItemView {{
             background-color: rgba(0, 0, 0, 255);
+            border-radius: 8px;
         }}
     """
     return theme_paths

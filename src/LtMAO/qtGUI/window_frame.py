@@ -31,7 +31,7 @@ IS_WINDOWS = os.name == 'nt'
 STATE_KEY = 'qtGUI.window'
 DEFAULT_SIZE = (1280, 640)
 # Pages shrink with the window down to this size (the background picture's).
-MINIMUM_SIZE = (960, 540)
+MINIMUM_SIZE = (960, 520)
 RESIZE_BORDER = 6                          # logical pixels
 SAVE_DELAY_MS = 300
 

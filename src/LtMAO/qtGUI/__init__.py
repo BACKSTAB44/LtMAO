@@ -338,12 +338,6 @@ def init_theme():
             width: 18px;
             height: 18px;
         }}
-        QCheckBox::indicator:unchecked {{
-            image: url(./res/ui/checkbox-unchecked.png);
-        }}
-        QCheckBox::indicator:checked {{
-            image: url(./res/ui/checkbox-checked.png);
-        }}
         QCheckBox:hover {{
             background-color: rgba(255, 255, 255, 12);
         }} 

@@ -310,7 +310,7 @@ def init_theme():
         }}
         QToolButton#titlebarWindowControl {{
             color: palette(button-text);
-            background-color: transparent;
+            background-color: rgba(0, 0, 0, 127);
             border: none;
             border-bottom: 2px solid {qtwidgets.accent_color};
             padding: 0px;

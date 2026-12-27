@@ -1690,7 +1690,10 @@ Hover over a function button to see its description.
 
     # Keep the page and scroll-area surfaces transparent so the theme
     # background remains visible behind the operation buttons, as in HAI.
-    widget.setStyleSheet('background-color: transparent;')
+    widget.setObjectName('hapiBinPage')
+    widget.setStyleSheet(
+        'QWidget#hapiBinPage { background-color: transparent; }'
+    )
 
     # Put the operation buttons inside a resizable scroll-area content widget.
     scrollarea = QScrollArea()
@@ -1700,15 +1703,22 @@ Hover over a function button to see its description.
         QSizePolicy.Policy.Expanding,
     )
     scrollarea.setMinimumSize(0, 0)
+    scrollarea.setObjectName('hapiBinScrollArea')
     scrollarea.setStyleSheet(
-        'QScrollArea { background-color: transparent; border: none; }'
+        'QScrollArea#hapiBinScrollArea { '
+        'background-color: transparent; border: none; }'
     )
-    scrollarea.viewport().setStyleSheet(
-        'background-color: transparent;'
+    viewport = scrollarea.viewport()
+    viewport.setObjectName('hapiBinViewport')
+    viewport.setStyleSheet(
+        'QWidget#hapiBinViewport { background-color: transparent; }'
     )
 
     button_widget = QWidget()
-    button_widget.setStyleSheet('background-color: transparent;')
+    button_widget.setObjectName('hapiBinButtonContent')
+    button_widget.setStyleSheet(
+        'QWidget#hapiBinButtonContent { background-color: transparent; }'
+    )
     button_widget.setSizePolicy(
         QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Expanding,

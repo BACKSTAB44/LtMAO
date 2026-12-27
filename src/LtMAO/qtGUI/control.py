@@ -1719,7 +1719,8 @@ Hover over a function button to see its description.
     # Reserve the stretch for an empty trailing column instead of expanding
     # both button columns and centering their labels in oversized backgrounds.
     button_grid.setColumnStretch(2, 1)
-    button_grid.setRowStretch(row_index + 1, 1)
+    for row in range(row_index + 1):
+        button_grid.setRowStretch(row, 1)
     scrollarea.setWidget(button_widget)
     layout.addWidget(scrollarea, stretch=999)
 

@@ -430,7 +430,7 @@ class StandardWindow(QMainWindow):
         area = screen.availableGeometry()
         minimum_width = _minimum_width(screen)
         minimum_height = max(self.minimumSizeHint().height(), self.minimumHeight())
-        width = max(minimum_width, min(width, area.height()))
+        width = max(minimum_width, min(width, area.width()))
         height = max(minimum_height, min(height, area.height()))
         fits = (
             x is not None

@@ -1697,6 +1697,10 @@ Hover over a function button to see its description.
     button_widget = QWidget()
     button_widget.setObjectName("hapiBinButtonContainer")
     button_widget.setMinimumWidth(0)
+    button_widget.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Expanding,
+    )
     button_grid = QGridLayout(button_widget)
 
     row_index = 0

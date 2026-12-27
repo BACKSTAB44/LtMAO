@@ -1688,10 +1688,11 @@ Hover over a function button to see its description.
 
         helper.SafeThread.start('hapiBin', run_hp_thread)
 
-    # Keep the operation grid directly in the page layout, like the other
-    # tabs. This lets the page layout resize it naturally and avoids a
-    # separate scroll-area viewport and scrollbar.
-    button_grid = QGridLayout()
+    # Put the operation buttons inside a proper scroll-area content widget.
+    scrollarea = QScrollArea()
+    scrollarea.setWidgetResizable(True)
+    button_widget = QWidget()
+    button_grid = QGridLayout(button_widget)
 
     row_index = 0
     col_index = 0
@@ -1709,13 +1710,11 @@ Hover over a function button to see its description.
             col_index = 0
             row_index += 1
 
-    # Keep buttons at their natural text-based width, as in HAI.
-    # Reserve the stretch for an empty trailing column instead of expanding
-    # both button columns and centering their labels in oversized backgrounds.
-    button_grid.setColumnStretch(2, 1)
-    for row in range(row_index + 1):
-        button_grid.setRowStretch(row, 1)
-    layout.addLayout(button_grid, stretch=999)
+    button_grid.setColumnStretch(0, 1)
+    button_grid.setColumnStretch(1, 1)
+    button_grid.setRowStretch(row_index + 1, 1)
+    scrollarea.setWidget(button_widget)
+    layout.addWidget(scrollarea, stretch=999)
 
     widget.setLayout(layout)
 

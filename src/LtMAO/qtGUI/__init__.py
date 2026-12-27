@@ -293,13 +293,20 @@ def init_theme():
         }}         
         QToolButton {{
             min-height: 30;
+            color: white;
+            background-color: rgba(0, 0, 0, 127);
+            border: none;
             border-bottom: 2px solid {qtwidgets.accent_color};
+            padding: 4px;
         }}
-        QToolButton:hover {{ 
-            background-color: {qtwidgets.accent_color}; 
+        QToolButton:hover {{
+            color: white;
+            background-color: {qtwidgets.accent_color};
         }}
-        QToolButton:checked {{ 
-            background-color: {qtwidgets.accent_color}; 
+        QToolButton:checked {{
+            color: white;
+            background-color: {qtwidgets.accent_color};
+            border-bottom: 2px solid {qtwidgets.accent_color};
         }}
         QCheckBox {{
             min-height: 30;
@@ -378,9 +385,9 @@ def init_theme():
         QTreeView:item:selected  {{
             background-color: {qtwidgets.accent_color};
         }}
-        QTreeView::item:!selected:hover,
-        QTreeView::branch:!selected:hover {{
-            background-color: rgba(255, 255, 255, 19);
+        QTreeView::item:hover,
+        QTreeView::branch:hover {{
+            background-color: {qtwidgets.accent_color};
         }}
         QToolTip {{
             background-color: rgba(0, 0, 0, 127);
@@ -896,27 +903,6 @@ def build_midcontent(widget: QWidget, layout: QBoxLayout):
         control_button.setText(c.name)
         control_button.setMinimumWidth(120)
         control_button.setCheckable(True)
-        # Style each sidebar button directly so the accent/checked rules
-        # cannot be lost among the broader application stylesheet selectors.
-        control_button.setAutoRaise(False)
-        control_button.setStyleSheet(f"""
-            QToolButton {{
-                color: white;
-                background-color: rgba(0, 0, 0, 127);
-                border: none;
-                border-bottom: 2px solid {qtwidgets.accent_color};
-                padding: 4px;
-            }}
-            QToolButton:hover {{
-                color: white;
-                background-color: {qtwidgets.accent_color};
-            }}
-            QToolButton:checked {{
-                color: white;
-                background-color: {qtwidgets.accent_color};
-                border-bottom: 2px solid {qtwidgets.accent_color};
-            }}
-        """)
         c.widget = control_button
         control_button.clicked.connect(lambda event, page_id=c.page_id: control.on_page_id_changed(event, page_id))
         control_layout.addWidget(control_button, stretch=1)

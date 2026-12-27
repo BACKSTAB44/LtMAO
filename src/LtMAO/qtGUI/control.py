@@ -1714,7 +1714,7 @@ Hover over a function button to see its description.
 
     button_grid.setColumnStretch(0, 1)
     button_grid.setColumnStretch(1, 1)
-    button_grid.setRowStretch(row_index + (1 if col_index == 0 else 0), 1)
+    button_grid.setRowStretch(row_index + (1 if col_index else 0), 1)
     layout.addLayout(button_grid, stretch=999)
 
     widget.setLayout(layout)

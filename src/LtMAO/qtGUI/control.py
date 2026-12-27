@@ -1696,9 +1696,6 @@ Hover over a function button to see its description.
     )
     button_widget = QWidget()
     button_widget.setMinimumWidth(0)
-    # Keep the scroll-area content transparent so the theme background shows through,
-    # matching the legacy HAI HapiBin page instead of a dark rectangular panel.
-    button_widget.setStyleSheet('background-color: transparent;')
     button_grid = QGridLayout(button_widget)
 
     row_index = 0

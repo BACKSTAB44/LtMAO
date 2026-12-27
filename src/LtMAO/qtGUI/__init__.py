@@ -340,6 +340,7 @@ def init_theme():
         }}
         QCheckBox:hover {{
             background-color: rgba(255, 255, 255, 12);
+            border-bottom-color: {qtwidgets.accent_color};
         }} 
         QLineEdit {{
             min-height: 30;

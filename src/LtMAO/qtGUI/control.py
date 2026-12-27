@@ -1596,6 +1596,12 @@ def build_mask_viewer(widget: QWidget):
 def build_hapiBin(widget: QWidget):
     from .. import hapiBin
 
+    # Match HAI's transparent page surface so the theme background remains visible.
+    widget.setObjectName('hapiBinPage')
+    widget.setStyleSheet(
+        'QWidget#hapiBinPage { background-color: transparent; }'
+    )
+
     layout = QVBoxLayout()
 
     # Help text and backup preference.
@@ -1698,10 +1704,6 @@ Hover over a function button to see its description.
         button = QToolButton()
         button.setText(name)
         button.setToolTip(description)
-        button.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Fixed,
-        )
         button.clicked.connect(
             lambda checked=False, command=hp_command, needs_target=require_dst:
                 run_hp_command(command, needs_target)
@@ -1712,9 +1714,10 @@ Hover over a function button to see its description.
             col_index = 0
             row_index += 1
 
-    button_grid.setColumnStretch(0, 1)
-    button_grid.setColumnStretch(1, 1)
-    button_grid.setRowStretch(row_index + (1 if col_index else 0), 1)
+    # HAI keeps each button at its natural width and reserves only the
+    # trailing row/column as stretch space.
+    button_grid.setRowStretch(button_grid.rowCount(), 1)
+    button_grid.setColumnStretch(button_grid.columnCount(), 1)
     layout.addLayout(button_grid, stretch=999)
 
     widget.setLayout(layout)

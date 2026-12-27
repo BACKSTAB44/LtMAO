@@ -349,14 +349,12 @@ def init_theme():
         }} 
         QLineEdit {{
             min-height: 30;
-            border: 1px solid palette(mid);
             selection-background-color: {qtwidgets.accent_color};
         }}
         QLineEdit:focus {{
             border-color: {qtwidgets.accent_color};  
         }}
         QPlainTextEdit {{
-            border: 1px solid palette(mid);
             selection-background-color: {qtwidgets.accent_color};
         }}
         QPlainTextEdit:focus {{
@@ -453,11 +451,9 @@ def init_theme():
         QLineEdit {{
             min-height: 30;
             background-color: rgba(0, 0, 0, 127);
-            border: 1px solid palette(mid);
         }}
         QPlainTextEdit {{
             background-color: rgba(0, 0, 0, 127);
-            border: 1px solid palette(mid);
         }}
         QToolButton:hover {{ 
             background-color: {qtwidgets.accent_color}; 

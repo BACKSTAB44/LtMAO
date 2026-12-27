@@ -272,8 +272,9 @@ def init_theme():
         'appicon': app_icon
     }
 
-    # Fixed accent color; no wallpaper or palette-extraction package is required.
-    r, g, b = 178, 62, 128
+    # Fixed raora-theme accent sampled to match the legacy Hai UI.
+    # Keep this constant to avoid image sampling and extra startup work.
+    r, g, b = 181, 75, 155
     qtwidgets.accent_color = f'rgb({r}, {g}, {b})'
     qtwidgets.accent_brush = QBrush(QColor(r, g, b))
     # stylesheets

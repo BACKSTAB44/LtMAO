@@ -1688,20 +1688,10 @@ Hover over a function button to see its description.
 
         helper.SafeThread.start('hapiBin', run_hp_thread)
 
-    # Put the operation buttons inside a proper scroll-area content widget.
-    scrollarea = QScrollArea()
-    scrollarea.setWidgetResizable(True)
-    scrollarea.setHorizontalScrollBarPolicy(
-        Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-    )
-    button_widget = QWidget()
-    button_widget.setObjectName("hapiBinButtonContainer")
-    button_widget.setMinimumWidth(0)
-    button_widget.setSizePolicy(
-        QSizePolicy.Policy.Expanding,
-        QSizePolicy.Policy.Expanding,
-    )
-    button_grid = QGridLayout(button_widget)
+    # Keep the operation grid directly in the page layout, like the other
+    # tabs. This lets the page layout resize it naturally and avoids a
+    # separate scroll-area viewport and scrollbar.
+    button_grid = QGridLayout()
 
     row_index = 0
     col_index = 0
@@ -1725,8 +1715,7 @@ Hover over a function button to see its description.
     button_grid.setColumnStretch(2, 1)
     for row in range(row_index + 1):
         button_grid.setRowStretch(row, 1)
-    scrollarea.setWidget(button_widget)
-    layout.addWidget(scrollarea, stretch=999)
+    layout.addLayout(button_grid, stretch=999)
 
     widget.setLayout(layout)
 

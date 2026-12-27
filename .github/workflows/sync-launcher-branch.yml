@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - nxt
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -30,5 +31,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin launcher/portable-exe
           git switch -c launcher/portable-exe --track origin/launcher/portable-exe
-          git merge --no-edit origin/nxt
+          git merge -X theirs --no-edit origin/nxt
           git push origin HEAD:launcher/portable-exe

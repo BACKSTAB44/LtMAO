@@ -345,7 +345,7 @@ def init_theme():
             border-bottom-color: {qtwidgets.accent_color};
         }} 
         QLineEdit, QPlainTextEdit, QTextEdit {{
-            border-color: rgb(80, 80, 80);
+            border: 1px solid rgb(65, 65, 65);
         }}
         QLineEdit {{
             min-height: 30;

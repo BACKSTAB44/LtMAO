@@ -1695,6 +1695,7 @@ Hover over a function button to see its description.
         Qt.ScrollBarPolicy.ScrollBarAlwaysOff
     )
     button_widget = QWidget()
+    button_widget.setObjectName("hapiBinButtonContainer")
     button_widget.setMinimumWidth(0)
     button_grid = QGridLayout(button_widget)
 
@@ -1703,11 +1704,6 @@ Hover over a function button to see its description.
     for name, description, hp_command, require_dst in hapiBin.Helper.qt_datas:
         button = QToolButton()
         button.setText(name)
-        button.setMinimumWidth(0)
-        button.setSizePolicy(
-            QSizePolicy.Policy.Ignored,
-            QSizePolicy.Policy.Fixed,
-        )
         button.setToolTip(description)
         button.clicked.connect(
             lambda checked=False, command=hp_command, needs_target=require_dst:
@@ -1719,8 +1715,10 @@ Hover over a function button to see its description.
             col_index = 0
             row_index += 1
 
-    button_grid.setColumnStretch(0, 1)
-    button_grid.setColumnStretch(1, 1)
+    # Keep buttons at their natural text-based width, as in HAI.
+    # Reserve the stretch for an empty trailing column instead of expanding
+    # both button columns and centering their labels in oversized backgrounds.
+    button_grid.setColumnStretch(2, 1)
     button_grid.setRowStretch(row_index + 1, 1)
     scrollarea.setWidget(button_widget)
     layout.addWidget(scrollarea, stretch=999)

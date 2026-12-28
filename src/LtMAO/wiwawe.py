@@ -251,25 +251,22 @@ def ogg2wem(ogg_files):
 
         if converted:
             temporary_wavs = [wav_file for _ogg_file, wav_file in converted]
+            wwise_error = None
             try:
+                # wav2wem already retries only the failed/missing WAVs
+                # individually after a failed Wwise batch.
                 wav2wem(temporary_wavs)
-            except Exception as batch_error:
-                # Retry only missing outputs individually. This keeps the
-                # common path batched while salvaging files from a partial
-                # Wwise batch failure.
-                print(f'wiwawe: Batch Wwise conversion failed; retrying missing outputs: {batch_error}')
+            except Exception as error:
+                wwise_error = str(error)
+                print(f'wiwawe: Wwise conversion error: {wwise_error}')
 
             for ogg_file, wav_file in converted:
                 temporary_wem = lepath.ext(wav_file, '.wav', '.wem')
                 if not os.path.isfile(temporary_wem):
-                    try:
-                        wav2wem([wav_file])
-                    except Exception as error:
-                        errors.append((ogg_file, str(error)))
-                        continue
-
-                if not os.path.isfile(temporary_wem):
-                    errors.append((ogg_file, 'Wwise did not create the WEM output'))
+                    errors.append((
+                        ogg_file,
+                        wwise_error or 'Wwise did not create the WEM output',
+                    ))
                     continue
 
                 destination = lepath.ext(ogg_file, '.ogg', '.wem')

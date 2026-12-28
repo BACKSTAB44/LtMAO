@@ -24,12 +24,15 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QListView,
     QStyledItemDelegate,
+    QStyle,
+    QStyleOptionViewItem,
+    QApplication,
     QSplitter,
     QAbstractItemView,
     QMessageBox,
     QSizePolicy,
 )
-from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence
+from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence, QBrush, QColor
 from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QSortFilterProxyModel, QEvent
 
 
@@ -564,6 +567,43 @@ class _BumpathTreeModel(QAbstractItemModel):
                 self.dataChanged.emit(
                     index, index, [Qt.ItemDataRole.DisplayRole]
                 )
+
+
+class _ExpandableGroupHoverDelegate(QStyledItemDelegate):
+    """Give expandable tree items a neutral grey hover instead of the global pink."""
+
+    # HAI's muted charcoal-grey row highlight.
+    _group_hover_background = QBrush(QColor(45, 45, 45))
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # Use the application's base Fusion style directly. Calling the
+        # widget's stylesheet wrapper would reapply QTreeView::item:hover.
+        self._base_style = QApplication.style()
+
+    def paint(self, painter, option, index):
+        model = index.model()
+        if (
+            option.state & QStyle.StateFlag.State_MouseOver
+            and not option.state & QStyle.StateFlag.State_Selected
+            and model is not None
+            and model.hasChildren(index)
+        ):
+            group_option = QStyleOptionViewItem(option)
+            self.initStyleOption(group_option, index)
+            group_option.state &= ~QStyle.StateFlag.State_MouseOver
+            group_option.backgroundBrush = self._group_hover_background
+            self._base_style.drawControl(
+                QStyle.ControlElement.CE_ItemViewItem,
+                group_option,
+                painter,
+                option.widget,
+            )
+            return
+
+        # Files, WEM rows, checkbox rows and selected groups retain the
+        # original pink stylesheet hover/selection behavior.
+        super().paint(painter, option, index)
 
 
 class _TroygradeBridge(QObject):
@@ -1813,6 +1853,7 @@ def build_bumpath(widget: QWidget):
 
     tree_model = _BumpathTreeModel(bum, treeview)
     treeview.setModel(tree_model)
+    treeview.setItemDelegate(_ExpandableGroupHoverDelegate(treeview))
     layout6.addWidget(treeview, stretch=1)
 
     shortcut = QShortcut(QKeySequence('/'), treeview)
@@ -3691,6 +3732,7 @@ def build_bnk_tool(widget: QWidget):
     treeview.setHeaderHidden(True)
     model = QStandardItemModel()
     treeview.setModel(model)
+    treeview.setItemDelegate(_ExpandableGroupHoverDelegate(treeview))
     treeview.setSelectionMode(treeview.SelectionMode.ExtendedSelection)
     layout2.addWidget(treeview, stretch=1)
     # bind expand all, collapse all
@@ -4147,6 +4189,7 @@ def build_winLT(widget: QWidget):
         setting.save()
     layout2 = QHBoxLayout()
     treewidget = QTreeWidget()
+    treewidget.setItemDelegate(_ExpandableGroupHoverDelegate(treewidget))
     treewidget.setHeaderHidden(True)
     # Let hover feedback cover the whole available row, not only the label.
     treewidget.header().setStretchLastSection(True)

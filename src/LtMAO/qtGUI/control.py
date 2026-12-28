@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence, QBrush, QColor
-from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QSortFilterProxyModel, QEvent
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QPersistentModelIndex, QSortFilterProxyModel, QEvent
 
 
 import os, os.path
@@ -604,6 +604,86 @@ class _ExpandableGroupHoverDelegate(QStyledItemDelegate):
         # Files, WEM rows, checkbox rows and selected groups retain the
         # original pink stylesheet hover/selection behavior.
         super().paint(painter, option, index)
+
+
+class _ExpandableGroupHoverMixin:
+    """Extend the grey group hover across the branch/arrow indentation area."""
+
+    _group_hover_background = _ExpandableGroupHoverDelegate._group_hover_background
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._last_hovered_index = QPersistentModelIndex()
+        self._hovered_group_index = QPersistentModelIndex()
+        # Mouse tracking is needed to update the single hovered row without
+        # waiting for a button press. It does not change item selection.
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+
+    def _update_hovered_row(self, index):
+        if not index.isValid():
+            return
+        rect = self.visualRect(QModelIndex(index))
+        rect.setLeft(self.viewport().rect().left())
+        rect.setRight(self.viewport().rect().right())
+        self.viewport().update(rect)
+
+    def viewportEvent(self, event):
+        event_type = event.type()
+
+        if event_type == QEvent.Type.MouseMove:
+            index = self.indexAt(event.position().toPoint())
+            hovered = QPersistentModelIndex(index) if index.isValid() else QPersistentModelIndex()
+
+            # The model is queried only when the pointer enters a different
+            # item. Repeated mouse-move events within the same row are cheap.
+            if hovered != self._last_hovered_index:
+                self._last_hovered_index = hovered
+                model = self.model()
+                group = (
+                    hovered
+                    if hovered.isValid()
+                    and model is not None
+                    and model.hasChildren(index)
+                    else QPersistentModelIndex()
+                )
+                if group != self._hovered_group_index:
+                    previous = self._hovered_group_index
+                    self._hovered_group_index = group
+                    self._update_hovered_row(previous)
+                    self._update_hovered_row(group)
+
+        elif event_type == QEvent.Type.Leave:
+            self._last_hovered_index = QPersistentModelIndex()
+            if self._hovered_group_index.isValid():
+                previous = self._hovered_group_index
+                self._hovered_group_index = QPersistentModelIndex()
+                self._update_hovered_row(previous)
+
+        return super().viewportEvent(event)
+
+    def drawBranches(self, painter, rect, index):
+        hovered = self._hovered_group_index
+        if (
+            hovered.isValid()
+            and hovered == index
+            and self.selectionModel() is not None
+            and not self.selectionModel().isSelected(index)
+        ):
+            # QTreeView paints the branch background before this call.
+            # Repaint only that indentation rectangle grey, then let Qt
+            # render the native disclosure arrow and branch connectors.
+            painter.fillRect(rect, self._group_hover_background)
+
+        super().drawBranches(painter, rect, index)
+
+
+class _ExpandableGroupHoverTreeView(_ExpandableGroupHoverMixin, QTreeView):
+    pass
+
+
+class _ExpandableGroupHoverTreeWidget(_ExpandableGroupHoverMixin, QTreeWidget):
+    pass
 
 
 class _TroygradeBridge(QObject):
@@ -1831,7 +1911,7 @@ def build_bumpath(widget: QWidget):
     layout9.addWidget(missing_checkbox)
     layout6.addLayout(layout9)
 
-    treeview = QTreeView()
+    treeview = _ExpandableGroupHoverTreeView()
     treeview.setHeaderHidden(True)
     # Every row is one line of text. Telling Qt so keeps large trees fast to
     # expand, scroll and refresh.
@@ -3728,7 +3808,7 @@ def build_bnk_tool(widget: QWidget):
     layout2 = QHBoxLayout()
     # treeview
     qtwidgets.inspector = None
-    treeview = QTreeView()
+    treeview = _ExpandableGroupHoverTreeView()
     treeview.setHeaderHidden(True)
     model = QStandardItemModel()
     treeview.setModel(model)
@@ -4188,7 +4268,7 @@ def build_winLT(widget: QWidget):
         setting.set(f'winLT.{shell_id}.{command_id}', value)
         setting.save()
     layout2 = QHBoxLayout()
-    treewidget = QTreeWidget()
+    treewidget = _ExpandableGroupHoverTreeWidget()
     treewidget.setItemDelegate(_ExpandableGroupHoverDelegate(treewidget))
     treewidget.setHeaderHidden(True)
     # Let hover feedback cover the whole available row, not only the label.

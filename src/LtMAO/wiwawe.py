@@ -13,7 +13,7 @@ input_dir = f'{wiwawe_dir}/input'
 ouput_dir = f'{wiwawe_dir}/output'
 
 
-def copy_wav_to_input(wav_files, target_input_dir=None):
+def copy_wav_to_input(wav_files, target_input_dir=None, errors=None):
     """Copy WAVs to Wwise's flat source directory without basename collisions.
 
     Wwise's ExternalSourcesList identifies sources by the filename inside one
@@ -56,7 +56,13 @@ def copy_wav_to_input(wav_files, target_input_dir=None):
 
         used.add(folded)
         input_file = os.path.join(target_input_dir, f'{staging_stem}.wav')
-        shutil.copy2(wav_file, input_file)
+        try:
+            shutil.copy2(wav_file, input_file)
+        except Exception as error:
+            if errors is None:
+                raise
+            errors.append((wav_file, str(error)))
+            continue
         map_sounds[staging_stem] = [wav_file]
 
     return map_sounds
@@ -112,19 +118,17 @@ def copy_output_to_wem(map_sounds, target_output_dir=None):
     errors = []
     for basename, source_files in map_sounds.items():
         output_file = map_wems.get(basename.casefold())
-        if output_file is None:
-            errors.append(f'Wwise did not create {basename}.wem')
-            continue
-
         for wav_file in source_files:
+            if output_file is None:
+                errors.append((wav_file, f'Wwise did not create {basename}.wem'))
+                continue
             wem_file = lepath.ext(wav_file, '.wav', '.wem')
             try:
                 shutil.copy2(output_file, wem_file)
             except Exception as error:
-                errors.append(f'{wav_file}: {error}')
+                errors.append((wav_file, str(error)))
 
-    if errors:
-        raise RuntimeError('Wwise output copy failed: ' + '; '.join(errors))
+    return errors
 
 
 def reset_cache():
@@ -132,13 +136,8 @@ def reset_cache():
     shutil.rmtree(wiwawe_dir, ignore_errors=True)
 
 
-def wav2wem(wav_files):
-    wav_files = list(wav_files)
-    if not wav_files:
-        return
-
-    # Separate workspaces prevent two simultaneous conversions from sharing or
-    # deleting each other's input, project-list, or output files.
+def _convert_wav_batch(wav_files):
+    """Run one isolated Wwise batch and return file-specific failures."""
     pref_dir = os.path.abspath('./pref')
     os.makedirs(pref_dir, exist_ok=True)
     workspace = tempfile.mkdtemp(prefix='.wiwawe-', dir=pref_dir)
@@ -146,19 +145,57 @@ def wav2wem(wav_files):
     target_output_dir = os.path.join(workspace, 'output')
     target_wsources_file = os.path.join(workspace, 'wiwawe.wsources')
 
+    errors = []
+    conversion_failed = False
     try:
-        map_sounds = copy_wav_to_input(wav_files, target_input_dir)
-        if not map_sounds:
-            return
-        generate_wsources(
-            map_sounds,
+        map_sounds = copy_wav_to_input(
+            wav_files,
             target_input_dir,
-            target_wsources_file,
+            errors=errors,
         )
-        convert_inputs(target_wsources_file, target_output_dir)
-        copy_output_to_wem(map_sounds, target_output_dir)
+        if map_sounds:
+            try:
+                generate_wsources(
+                    map_sounds,
+                    target_input_dir,
+                    target_wsources_file,
+                )
+                convert_inputs(target_wsources_file, target_output_dir)
+            except Exception as error:
+                conversion_failed = True
+                print(f'wiwawe: Wwise batch conversion failed: {error}')
+
+            errors.extend(copy_output_to_wem(map_sounds, target_output_dir))
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
+
+    return errors, conversion_failed
+
+
+def wav2wem(wav_files):
+    wav_files = list(wav_files)
+    if not wav_files:
+        return
+
+    batch_errors, conversion_failed = _convert_wav_batch(wav_files)
+    if conversion_failed:
+        # A failed Wwise batch can still have produced some output files, but
+        # its non-zero status makes the result untrustworthy. Re-convert each
+        # source independently so one bad WAV cannot discard the good ones.
+        retry_paths = list(wav_files)
+    else:
+        retry_paths = list(dict.fromkeys(path for path, _error in batch_errors))
+
+    if retry_paths:
+        remaining_errors = []
+        for wav_file in retry_paths:
+            errors, single_failed = _convert_wav_batch([wav_file])
+            if single_failed and not errors:
+                errors = [(wav_file, 'Wwise failed to convert this WAV')]
+            remaining_errors.extend(errors)
+        _raise_conversion_errors('WAV to WEM conversion', remaining_errors)
+
+
 
 
 def _raise_conversion_errors(operation, errors):

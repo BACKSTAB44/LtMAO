@@ -910,7 +910,8 @@ class ExtractedHashes:
                         * {'bin': 1.0, None: 0.25}.get(chunk.extension, 0.05)
                         for chunk in candidates
                     )
-            del wads, names
+                del names
+            del wads
         units.extend(
             (None, direct_assets[start:start + batch_size])
             for start in range(0, len(direct_assets), batch_size)

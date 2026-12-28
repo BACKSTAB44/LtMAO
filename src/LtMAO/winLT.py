@@ -454,6 +454,11 @@ class Context:
                     winreg.SetValueEx(
                         verb_key, 'Icon', 0, winreg.REG_SZ, icon_file
                     )
+                    if shell_id != 'Directory':
+                        winreg.SetValueEx(
+                            verb_key, 'MultiSelectModel', 0,
+                            winreg.REG_SZ, 'Player'
+                        )
 
                 command_value = command_info['value']
                 if shell_id != 'Directory':
@@ -469,10 +474,6 @@ class Context:
                         f'--context-menu --tool "{tool_match.group(1)}" '
                         '--source "%1"'
                     )
-                    winreg.SetValueEx(
-                        verb_key, 'MultiSelectModel', 0, winreg.REG_SZ, 'Player'
-                    )
-
                 with winreg.CreateKeyEx(
                     hkcu, f'{verb_key_path}\\command', 0, winreg.KEY_WRITE
                 ) as command_key:

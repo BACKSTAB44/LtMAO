@@ -16,7 +16,6 @@ from PySide6.QtGui import (
     QPalette,
     QShortcut,
     QKeySequence,
-    QFontDatabase,
 )
     
 from PySide6.QtWidgets import (
@@ -32,8 +31,6 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
     QSizePolicy,
     QMessageBox,
-    QMenu,
-    QStyleFactory,
 )
 
 from . import helper, log, window_frame
@@ -897,44 +894,153 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     qtwidgets.tray_icon = tray_icon = QSystemTrayIcon()
     tray_icon.setIcon(QIcon(qtwidgets.theme_paths['appicon']))
 
-    # Use Qt's built-in Windows style with its own standard palette.
-    # Do not apply LtMAO's dark palette, custom highlight colors, or stylesheet.
-    # This keeps the tray menu plain and consistent with generic Windows menus.
-    qtwidgets.tray_menu = tray_menu = QMenu()
-    tray_menu_style = QStyleFactory.create('Windows')
-    if tray_menu_style is not None:
-        qtwidgets.tray_menu_style = tray_menu_style
-        tray_menu.setStyle(tray_menu_style)
-        tray_menu.setPalette(tray_menu_style.standardPalette())
-
-    # Match ordinary Windows menus instead of the app's Consolas UI font.
-    tray_menu.setFont(
-        QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
-    )
-
-    show_action = tray_menu.addAction('Show LtMAO')
-    show_action.triggered.connect(qtwidgets.main_window.restore_from_tray)
-
-    update_action = tray_menu.addAction('Check for Updates')
-    update_action.triggered.connect(
-        qtwidgets.updater_import_bridge.request_manual_check
-    )
-
-    tray_menu.addSeparator()
-    exit_action = tray_menu.addAction('Exit')
-
     def exit_tray_cmd():
         tray_icon.hide()
         qtwidgets.app.quit()
 
-    exit_action.triggered.connect(exit_tray_cmd)
-    tray_icon.setContextMenu(tray_menu)
+    def show_native_tray_menu():
+        """Show a real Windows popup menu owned by Qt's tray callback window."""
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL('user32', use_last_error=True)
+
+        # Qt 6.8's Windows platform plugin creates this hidden top-level window
+        # for Shell_NotifyIcon. Reuse it as the popup owner, matching Qt's own
+        # native tray-menu path (SetForegroundWindow + TrackPopupMenu).
+        callback_type = ctypes.WINFUNCTYPE(
+            wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
+        )
+        owner = []
+
+        def find_tray_window(hwnd, _):
+            process_id = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+            if process_id.value != os.getpid():
+                return True
+
+            title = ctypes.create_unicode_buffer(128)
+            user32.GetWindowTextW(hwnd, title, len(title))
+            if title.value == 'QTrayIconMessageWindow':
+                owner.append(hwnd)
+                return False
+            return True
+
+        callback = callback_type(find_tray_window)
+        user32.EnumWindows(callback, 0)
+        if not owner:
+            print('qtGUI: Error: Could not find the Windows tray owner window.')
+            return
+
+        class Point(ctypes.Structure):
+            _fields_ = (('x', wintypes.LONG), ('y', wintypes.LONG))
+
+        user32.GetCursorPos.argtypes = (ctypes.POINTER(Point),)
+        user32.GetCursorPos.restype = wintypes.BOOL
+        user32.CreatePopupMenu.restype = ctypes.c_void_p
+        user32.AppendMenuW.argtypes = (
+            ctypes.c_void_p,
+            wintypes.UINT,
+            ctypes.c_size_t,
+            wintypes.LPCWSTR,
+        )
+        user32.AppendMenuW.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+        user32.TrackPopupMenuEx.argtypes = (
+            ctypes.c_void_p,
+            wintypes.UINT,
+            wintypes.INT,
+            wintypes.INT,
+            wintypes.HWND,
+            ctypes.c_void_p,
+        )
+        user32.TrackPopupMenuEx.restype = wintypes.UINT
+        user32.PostMessageW.argtypes = (
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        )
+        user32.DestroyMenu.argtypes = (ctypes.c_void_p,)
+        user32.DestroyMenu.restype = wintypes.BOOL
+
+        point = Point()
+        if not user32.GetCursorPos(ctypes.byref(point)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        menu = user32.CreatePopupMenu()
+        if not menu:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        selected = 0
+        owner_hwnd = owner[0]
+        try:
+            # Native Win32 menu: Windows supplies its own current system theme,
+            # typography, spacing, hover state, and separator rendering.
+            items = (
+                (0x0000, 1, 'Show LtMAO'),
+                (0x0000, 2, 'Check for Updates'),
+                (0x0800, 0, None),  # MF_SEPARATOR
+                (0x0000, 3, 'Exit'),
+            )
+            for flags, command_id, label in items:
+                if not user32.AppendMenuW(menu, flags, command_id, label):
+                    raise ctypes.WinError(ctypes.get_last_error())
+
+            # TPM_RIGHTBUTTON | TPM_RETURNCMD.
+            user32.SetForegroundWindow(owner_hwnd)
+            selected = user32.TrackPopupMenuEx(
+                menu,
+                0x0002 | 0x0100,
+                point.x,
+                point.y,
+                owner_hwnd,
+                None,
+            )
+            # Required by the standard Win32 tray-menu pattern so the menu
+            # closes correctly after dismissal, including clicks outside it.
+            user32.PostMessageW(owner_hwnd, 0, 0, 0)
+        finally:
+            user32.DestroyMenu(menu)
+
+        if selected == 1:
+            qtwidgets.main_window.restore_from_tray()
+        elif selected == 2:
+            qtwidgets.updater_import_bridge.request_manual_check()
+        elif selected == 3:
+            exit_tray_cmd()
 
     def show_tray_cmd(reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             qtwidgets.main_window.restore_from_tray()
+        elif (
+            os.name == 'nt'
+            and reason == QSystemTrayIcon.ActivationReason.Context
+        ):
+            try:
+                show_native_tray_menu()
+            except Exception as error:
+                print(f'qtGUI: Error: Could not show tray menu: {error}')
 
     tray_icon.activated.connect(show_tray_cmd)
+
+    # Non-Windows fallback. On Windows, use TrackPopupMenuEx above so the
+    # context menu is a real OS menu rather than a separate Qt popup window.
+    if os.name != 'nt':
+        from PySide6.QtWidgets import QMenu
+
+        qtwidgets.tray_menu = tray_menu = QMenu()
+        tray_menu.addAction(
+            'Show LtMAO',
+            qtwidgets.main_window.restore_from_tray,
+        )
+        tray_menu.addAction(
+            'Check for Updates',
+            qtwidgets.updater_import_bridge.request_manual_check,
+        )
+        tray_menu.addSeparator()
+        tray_menu.addAction('Exit', exit_tray_cmd)
+        tray_icon.setContextMenu(tray_menu)
 
     # minimize
     min_button = QToolButton()

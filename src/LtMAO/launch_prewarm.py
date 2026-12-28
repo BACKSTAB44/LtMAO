@@ -13,6 +13,7 @@ PAGE_MODULES = {
     1: ('hash_helper', 'pyRitoFile'),
     2: ('hash_helper', 'mask_viewer', 'pyRitoFile'),
     3: ('hapiBin',),
+    14: ('hash_helper', 'hacksaw'),
     5: ('bumpath',),
     6: ('hash_helper', 'pyRitoFile', 'wad_tool'),
     7: ('sborf',),

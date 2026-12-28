@@ -346,6 +346,14 @@ def _parse(data):
     return BIN('PROP', version, False, links, entries)
 
 
+def parse(data):
+    """Parse the bytes of an ordinary BIN, raising on anything unusual.
+
+    Unlike read(), this never skips an object it cannot read.
+    """
+    return _parse(data)
+
+
 def read(path):
     """BIN.read(path, skip_ambiguous_entries=True, fast_hash_width=True)."""
     with open(path, 'rb') as source:

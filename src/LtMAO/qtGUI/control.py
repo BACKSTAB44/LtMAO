@@ -627,7 +627,7 @@ def on_page_id_changed(event, page_id):
 # click only has to show an already finished page.
 PREWARM_MODULES = tuple(dict.fromkeys(
     name
-    for page_id in (10, 11, 13, 1, 2, 3, 5, 6, 7, 9, 12)
+    for page_id in (10, 11, 13, 1, 2, 3, 14, 5, 6, 7, 9, 12)
     for name in launch_prewarm.modules_for(page_id)
 ))
 # Keep pages with heavyweight or external-tool setup lazy. winLT's page
@@ -750,6 +750,7 @@ all = [
     Control('📖\nhash_helper', 1, lambda widget: build_hash_helper(widget)),
     Control('🎬\nmask_viewer', 2, lambda widget: build_mask_viewer(widget)),
     Control('🐱\nhapiBin', 3, lambda widget: build_hapiBin(widget)),
+    Control('🎨\nhacksaw', 14, lambda widget: build_hacksaw(widget)),
     Control('🍑\nbumpath', 5, lambda widget: build_bumpath(widget)),
     Control('📦\nwad_tool', 6, lambda widget: build_wad_tool(widget)),
     Control('🛠️\nsborf', 7, lambda widget: build_sborf(widget)),
@@ -1592,6 +1593,10 @@ def build_mask_viewer(widget: QWidget):
                 anm_bin_line.setText(path)
 
     helper.link_dnd_cmd(widget, dnd_cmd)
+
+def build_hacksaw(widget: QWidget):
+    from . import hacksaw_page
+    hacksaw_page.build(widget)
 
 def build_hapiBin(widget: QWidget):
     from .. import hapiBin

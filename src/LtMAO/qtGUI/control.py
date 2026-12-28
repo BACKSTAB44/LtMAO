@@ -623,7 +623,7 @@ class _ExpandableGroupHoverMixin:
     def _update_hovered_row(self, index):
         if not index.isValid():
             return
-        rect = self.visualRect(index.toModelIndex())
+        rect = self.visualRect(index.sibling(index.row(), index.column()))
         rect.setLeft(self.viewport().rect().left())
         rect.setRight(self.viewport().rect().right())
         self.viewport().update(rect)

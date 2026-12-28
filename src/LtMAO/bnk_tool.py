@@ -511,7 +511,7 @@ class Inspector:
                 except FileNotFoundError:
                     pass
 
-            process = tools.VGMStream.to_wav(primary_wem)
+            process = tools.VGMStream.to_wav(primary_wem, primary_wav)
             if process.returncode != 0:
                 raise RuntimeError(
                     f'VGMStream exited with code {process.returncode}.'

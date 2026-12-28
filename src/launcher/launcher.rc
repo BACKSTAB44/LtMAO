@@ -1,5 +1,7 @@
 #include <windows.h>
 
+#define IDI_APP_ICON 101
+
 IDI_APP_ICON ICON "res\\themes\\raora\\appicon.ico"
 
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US

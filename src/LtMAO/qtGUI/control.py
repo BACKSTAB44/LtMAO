@@ -4388,6 +4388,10 @@ def build_winLT(widget: QWidget):
             if self._row_hovered == hovered:
                 return
             self._row_hovered = hovered
+            self.setProperty('rowHovered', hovered)
+            style = self.style()
+            style.unpolish(self)
+            style.polish(self)
             self.update()
 
         def enterEvent(self, event):
@@ -4401,17 +4405,8 @@ def build_winLT(widget: QWidget):
             super().leaveEvent(event)
 
         def paintEvent(self, event):
-            # The tree's item-hover background is disabled for WINLT so this
-            # widget can paint the final row color itself in one pass.
-            painter = QPainter(self)
-            painter.fillRect(
-                self.rect(),
-                self._tree_widget._winlt_hover_background
-                if self._row_hovered
-                else QColor(0, 0, 0, 127),
-            )
-            painter.end()
-
+            # The checkbox stylesheet owns its background; the outline is
+            # overlaid in this same widget paint without changing geometry.
             super().paintEvent(event)
             if self._row_hovered:
                 # Keep the existing one-pixel accent outline as a paint overlay.

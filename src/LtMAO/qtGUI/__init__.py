@@ -722,6 +722,11 @@ def build_app(on_shown=None):
     setup_application_style(app)
     prepare_theme()
 
+    # Keep Qt's application-level identity aligned with the native LtMAO.exe
+    # host. This also gives any secondary Qt windows the same application icon.
+    app.setApplicationDisplayName('LtMAO')
+    app.setWindowIcon(QIcon(qtwidgets.theme_paths['appicon']))
+
     def create_main_window():
         try:
             before_main_window()

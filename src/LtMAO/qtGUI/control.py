@@ -621,7 +621,6 @@ class _ExpandableGroupHoverMixin:
         super().__init__(*args, **kwargs)
         self._last_hovered_index = QPersistentModelIndex()
         self._hovered_grey_item_index = QPersistentModelIndex()
-        self._winlt_hovered_checkbox = None
         # Mouse tracking is needed to update the single hovered row without
         # waiting for a button press. It does not change item selection.
         self.setMouseTracking(True)
@@ -635,42 +634,11 @@ class _ExpandableGroupHoverMixin:
         rect.setRight(self.viewport().rect().right())
         self.viewport().update(rect)
 
-    def _set_winlt_option_hover(self, checkbox):
-        """Apply HAI's checkbox hover cue to the option under the pointer."""
-        if self._winlt_hovered_checkbox is checkbox:
-            return
-
-        previous = self._winlt_hovered_checkbox
-        self._winlt_hovered_checkbox = checkbox
-        for option, hovered in ((previous, False), (checkbox, True)):
-            if option is None:
-                continue
-            option.setProperty('rowHovered', hovered)
-            style = option.style()
-            style.unpolish(option)
-            style.polish(option)
-            option.update()
-
     def viewportEvent(self, event):
         event_type = event.type()
 
         if event_type == QEvent.Type.MouseMove:
-            position = event.position().toPoint()
-            index = self.indexAt(position)
-
-            # WINLT embeds its option checkboxes as item widgets. Track the
-            # row under the pointer in the viewport gutter as well as inside
-            # each checkbox, without scanning rows or handling every move
-            # beyond the current item lookup.
-            if self.objectName() == 'winLTContextTree':
-                item = self.itemFromIndex(index) if index.isValid() else None
-                checkbox = (
-                    self.itemWidget(item, 0)
-                    if item is not None and item.childCount() == 0
-                    else None
-                )
-                self._set_winlt_option_hover(checkbox)
-
+            index = self.indexAt(event.position().toPoint())
             hovered = QPersistentModelIndex(index) if index.isValid() else QPersistentModelIndex()
 
             # The model is queried only when the pointer enters a different
@@ -696,8 +664,6 @@ class _ExpandableGroupHoverMixin:
 
         elif event_type == QEvent.Type.Leave:
             self._last_hovered_index = QPersistentModelIndex()
-            if self.objectName() == 'winLTContextTree':
-                self._set_winlt_option_hover(None)
             if self._hovered_grey_item_index.isValid():
                 previous = self._hovered_grey_item_index
                 self._hovered_grey_item_index = QPersistentModelIndex()
@@ -4320,18 +4286,8 @@ def build_winLT(widget: QWidget):
     # Context-menu option rows use embedded checkboxes. Expand their hit
     # area to the full widget so clicking anywhere across a row toggles it.
     class FullRowCheckBox(QCheckBox):
-        def __init__(self, tree_widget, text):
-            super().__init__(text)
-            self._tree_widget = tree_widget
-
         def hitButton(self, pos):
             return self.rect().contains(pos)
-
-        def leaveEvent(self, event):
-            # The tree viewport will take over hover tracking if the pointer
-            # moves into the small gutter beside this embedded checkbox.
-            self._tree_widget._set_winlt_option_hover(None)
-            super().leaveEvent(event)
 
     # contexts
     # treewidget
@@ -4358,7 +4314,6 @@ def build_winLT(widget: QWidget):
             command_item = QTreeWidgetItem(shell_item)
             command_item.setText(0, '')
             checkbox = FullRowCheckBox(
-                treewidget,
                 f'🔧 {winLT.Context.commands[command_id]["desc"]}'
             )
             checkbox.setObjectName('winLTContextCheckBox')

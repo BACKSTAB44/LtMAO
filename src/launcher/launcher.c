@@ -284,10 +284,15 @@ static int run_context_menu(
                     return 1;
                 }
                 leader = TRUE;
-            } else {
-                /* Preserve and process queued paths if the timestamp is unavailable. */
-                leader = TRUE;
             }
+            /*
+             * A non-empty, recent queue already has a leader. Leave this
+             * helper as an appender; only an empty or stale queue may elect
+             * the current process as leader.
+             *
+             * If GetFileTime fails, remain a non-leader. Competing consumers
+             * could otherwise both try to move the same queue into a manifest.
+             */
         }
     }
 

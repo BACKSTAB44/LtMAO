@@ -6,7 +6,6 @@ from PySide6.QtCore import (
     Signal,
     Slot,
     QCoreApplication,
-    QUrl,
 )
 from PySide6.QtGui import (
     QFont,
@@ -326,12 +325,6 @@ def init_theme():
         'appicon': app_icon
     }
 
-    # Resolve the checked indicator independently of the executable directory.
-    # LtMAO.exe now hosts Python from the repository root, not from cpy\\.
-    checkbox_checked_icon = QUrl.fromLocalFile(
-        os.path.abspath(os.path.join('res', 'ui', 'checkbox-checked.svg'))
-    ).toString()
-
     # Fixed raora-theme accent sampled to match the legacy Hai UI.
     # Keep this constant to avoid image sampling and extra startup work.
     r, g, b = 181, 75, 155
@@ -399,7 +392,7 @@ def init_theme():
             height: 14px;
         }}
         QCheckBox::indicator:checked {{
-            image: url("{checkbox_checked_icon}");
+            image: url(./res/ui/checkbox-checked.svg);
         }}
         QCheckBox:hover {{
             border-bottom-color: {qtwidgets.accent_color};

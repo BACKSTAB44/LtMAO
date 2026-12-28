@@ -15,7 +15,8 @@ from PySide6.QtGui import (
     QBrush,
     QPalette,
     QShortcut,
-    QKeySequence
+    QKeySequence,
+    QFontDatabase,
 )
     
 from PySide6.QtWidgets import (
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QMessageBox,
     QMenu,
+    QStyleFactory,
 )
 
 from . import helper, log, window_frame
@@ -895,9 +897,42 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     qtwidgets.tray_icon = tray_icon = QSystemTrayIcon()
     tray_icon.setIcon(QIcon(qtwidgets.theme_paths['appicon']))
 
-    # Keep the context menu owned by the main window so it remains alive for
-    # the lifetime of the tray icon.
-    qtwidgets.tray_menu = tray_menu = QMenu(qtwidgets.main_window)
+    # Use a standalone menu so it cannot inherit the main window's dark
+    # stylesheet. Give it the Windows menu style and light system-menu colors.
+    qtwidgets.tray_menu = tray_menu = QMenu()
+    tray_menu_style = QStyleFactory.create('Windows')
+    if tray_menu_style is not None:
+        qtwidgets.tray_menu_style = tray_menu_style
+        tray_menu.setStyle(tray_menu_style)
+
+    tray_menu_palette = QPalette()
+    for role, color in (
+        (QPalette.ColorRole.Window, QColor(255, 255, 255)),
+        (QPalette.ColorRole.WindowText, QColor(32, 32, 32)),
+        (QPalette.ColorRole.Base, QColor(255, 255, 255)),
+        (QPalette.ColorRole.AlternateBase, QColor(255, 255, 255)),
+        (QPalette.ColorRole.Text, QColor(32, 32, 32)),
+        (QPalette.ColorRole.Button, QColor(255, 255, 255)),
+        (QPalette.ColorRole.ButtonText, QColor(32, 32, 32)),
+        (QPalette.ColorRole.Highlight, QColor(0, 120, 215)),
+        (QPalette.ColorRole.HighlightedText, QColor(255, 255, 255)),
+    ):
+        tray_menu_palette.setColor(QPalette.ColorGroup.All, role, color)
+
+    for role in (
+        QPalette.ColorRole.WindowText,
+        QPalette.ColorRole.Text,
+        QPalette.ColorRole.ButtonText,
+    ):
+        tray_menu_palette.setColor(
+            QPalette.ColorGroup.Disabled, role, QColor(128, 128, 128)
+        )
+
+    tray_menu.setPalette(tray_menu_palette)
+    tray_menu.setFont(
+        QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
+    )
+
     show_action = tray_menu.addAction('Show LtMAO')
     show_action.triggered.connect(qtwidgets.main_window.restore_from_tray)
 

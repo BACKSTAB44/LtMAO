@@ -497,12 +497,13 @@ class Shortcut:
         # COM must be initialized separately on every thread that creates a shortcut.
         import pywin32_bootstrap
         import pythoncom
+        import userpaths
 
         pythoncom.CoInitialize()
         try:
             from win32com.client import Dispatch
 
-            desktop_dir = __import__('userpaths').get_desktop()
+            desktop_dir = userpaths.get_desktop()
             desktop_file = os.path.join(desktop_dir, 'LtMAO.lnk')
             shell = Dispatch('WScript.Shell')
             shortcut = shell.CreateShortCut(desktop_file)

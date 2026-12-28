@@ -516,11 +516,7 @@ def init_theme():
         QCheckBox#winLTContextCheckBox[rowHovered="true"] {{
             /* Exact opaque result of the old pink hover under the 50%-black
                checkbox background, so only one layer needs to be repainted. */
-            background-color: rgb(
-                {(r * 128 + 127) // 255},
-                {(g * 128 + 127) // 255},
-                {(b * 128 + 127) // 255}
-            );
+            background-color: rgb({(r * 128 + 127) // 255}, {(g * 128 + 127) // 255}, {(b * 128 + 127) // 255});
         }}
         QCheckBox#winLTContextCheckBox:hover {{
             /* The outline is painted over the row, not by a layout border. */

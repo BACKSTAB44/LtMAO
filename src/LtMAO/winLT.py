@@ -1,6 +1,7 @@
 import os
 import winreg
 import ctypes
+import re
 
 # Resolve all bundled paths relative to the application, not the process
 # working directory. This keeps Explorer commands valid for portable installs.
@@ -456,9 +457,21 @@ class Context:
 
                 command_value = command_info['value']
                 if shell_id != 'Directory':
-                    # File associations receive the selected file (%1);
-                    # Directory verbs receive the selected folder (%V).
-                    command_value = command_value.replace('"%V"', '"%1"')
+                    # The native LtMAO host collects Explorer's per-file
+                    # activations and starts one CLI process for the selection.
+                    tool_match = re.search(r'-t="([^"]+)"', command_value)
+                    if tool_match is None:
+                        raise ValueError(
+                            f'No CLI tool is configured for context command: {command_id}'
+                        )
+                    command_value = (
+                        f'"{os.path.abspath(launcher_file)}" '
+                        f'--context-menu --tool "{tool_match.group(1)}" '
+                        '--source "%1"'
+                    )
+                    winreg.SetValueEx(
+                        verb_key, 'MultiSelectModel', 0, winreg.REG_SZ, 'Player'
+                    )
 
                 with winreg.CreateKeyEx(
                     hkcu, f'{verb_key_path}\\command', 0, winreg.KEY_WRITE

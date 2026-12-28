@@ -14,10 +14,10 @@ jobs:
   build-and-publish:
     runs-on: windows-latest
     steps:
-      - name: Check out nxt
+      - name: Check out selected branch
         uses: actions/checkout@v7
         with:
-          ref: nxt
+          ref: ${{ github.ref_name }}
           path: main
           fetch-depth: 1
 
@@ -83,7 +83,7 @@ jobs:
           git add -- LtMAO.exe
           if (-not (git diff --cached --quiet)) {
             git commit -m "Update portable LtMAO launcher"
-            git push origin HEAD:nxt
+            git push origin "HEAD:${{ github.ref_name }}"
           } else {
             Write-Host "The published launcher is already up to date."
           }

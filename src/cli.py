@@ -11,6 +11,11 @@ def parse_arguments():
     parser.add_argument('-src', '--source', type=str, help='Input file')
     parser.add_argument('-dst', '--destination',
                         type=str, help='Output file')
+    parser.add_argument(
+        '--source-list-file',
+        type=str,
+        help='UTF-8 text file containing one input path per line'
+    )
     if len(sys.argv) == 1:
         parser.print_help()
         input()
@@ -85,7 +90,66 @@ class CLI:
             raise ValueError(f'Could not determine output filename for: {src}')
 
         tools.RITOBIN.run((src, dst), dir_hashes=hash_helper.CustomHashes.local_dir)
-        
+
+    @staticmethod
+    def ritobin_many(sources):
+        """Batch selected BIN/text files through one RitoShark operation."""
+        from LtMAO import lepath, hash_helper, pyRitoFile, tools
+        import traceback
+
+        file_pairs = []
+        failures = 0
+        for src in sources:
+            try:
+                src_lower = src.lower()
+                dst = None
+
+                if src_lower.endswith('.cdtb.py'):
+                    dst = lepath.ext(src, '.cdtb.py', '')
+                elif src_lower.endswith('.cdtb.rito'):
+                    dst = lepath.ext(src, '.cdtb.rito', '')
+                elif src_lower.endswith('.cdtb.ritobin'):
+                    dst = lepath.ext(src, '.cdtb.ritobin', '')
+                elif src_lower.endswith('.py'):
+                    dst = lepath.ext(src, '.py', '.bin')
+                elif src_lower.endswith('.ritobin'):
+                    dst = lepath.ext(src, '.ritobin', '.bin')
+                elif src_lower.endswith('.rito'):
+                    dst = lepath.ext(src, '.rito', '.bin')
+                elif src_lower.endswith('.bin'):
+                    dst = lepath.ext(src, '.bin', '.py')
+                else:
+                    with pyRitoFile.stream.BytesStream.reader(src) as bs:
+                        if (
+                            pyRitoFile.wad.WADExtensioner.guess_extension(
+                                bs.read(20)
+                            ) == 'bin'
+                        ):
+                            dst = src + '.cdtb.py'
+
+                if dst is None:
+                    raise ValueError(
+                        f'Could not determine output filename for: {src}'
+                    )
+                file_pairs.extend((src, dst))
+            except Exception as error:
+                failures += 1
+                print(f'ritobin: Error: {src}: {error}')
+                traceback.print_exc()
+
+        if file_pairs:
+            try:
+                tools.RITOBIN.run(
+                    file_pairs,
+                    dir_hashes=hash_helper.CustomHashes.local_dir,
+                )
+            except Exception as error:
+                failures += 1
+                print(f'ritobin: Batch error: {error}')
+                traceback.print_exc()
+
+        return failures
+
     @staticmethod
     def ritobindir(src, dst, bin2py=True):
         from LtMAO import lepath, hash_helper, pyRitoFile, tools
@@ -530,15 +594,88 @@ class CLI:
         with zipfile.ZipFile(src, 'r') as zip:
             zip.extractall(dst)
 
-    def geb(src):
+    def geb(src, wait=True):
         from LtMAO import bnk_tool
         bnk_tool.guess_events_bnk(src)
-        input('Press enter to exit')
+        if wait:
+            input('Press enter to exit')
 
     def sync():
         from LtMAO import hash_helper
         hash_helper.init()
         hash_helper.CDTBHashes.sync_all()
+
+
+
+def run_batch(tool, sources, destination, funcs):
+    """Run one Explorer selection in a single CLI process."""
+    import traceback
+
+    if tool not in funcs:
+        raise ValueError(f'Unknown context-menu tool: {tool}')
+    if not sources:
+        raise ValueError('The Explorer selection did not contain any files.')
+
+    failures = 0
+
+    if tool == 'wadunpack':
+        # Match folder mode: read mappings for the selected WADs once, then
+        # unpack each archive in sequence instead of starting one CLI per WAD.
+        from LtMAO import lepath, wad_tool
+
+        hashtables = wad_tool.read_hashtables(sources)
+        for source in sources:
+            try:
+                destination = lepath.ext(source, '.wad.client', '.wad')
+                wad_tool.unpack(source, destination, hashtables)
+            except Exception as error:
+                failures += 1
+                print(f'wad_tool: Error: Unpack WAD: {source}: {error}')
+                traceback.print_exc()
+
+    elif tool == 'ritobin':
+        # RitoShark receives all selected file pairs in a single batch.
+        failures += CLI.ritobin_many(sources)
+
+    elif tool == 'hashextract':
+        # The extractor accepts multiple paths, just like its folder command.
+        from LtMAO import hash_helper
+        hash_helper.ExtractedHashes.extract(*sources)
+
+    elif tool in ('wem2wav', 'wav2wem', 'ogg2wem'):
+        # These converters already accept lists and handle them sequentially.
+        from LtMAO import wiwawe
+        getattr(wiwawe, tool)(sources)
+
+    elif tool == 'mipmapstrip':
+        from LtMAO import mipmap_stripper
+        summary = mipmap_stripper.strip_paths(sources)
+        print(
+            'Ritoddstex: Strip all MipMaps: '
+            + mipmap_stripper.format_summary(summary)
+        )
+
+    else:
+        for source in sources:
+            try:
+                if tool == 'geb':
+                    CLI.geb(source, wait=False)
+                else:
+                    funcs[tool](source, destination)
+            except Exception as error:
+                failures += 1
+                print(f'LtMAO context batch: Error: {tool}: {source}: {error}')
+                traceback.print_exc()
+
+    if tool == 'geb':
+        input('Press enter to exit')
+    elif failures:
+        print(
+            f'LtMAO context batch: Finished with {failures} error(s) '
+            f'out of {len(sources)} file(s).'
+        )
+        input('Press Enter to close LtMAO...')
+
 
 
 
@@ -606,7 +743,29 @@ def main():
 
     args = parse_arguments()
     ensure_curdir()
-    funcs[args.tool](args.source, args.destination)
+    if args.source_list_file:
+        with open(
+            args.source_list_file, 'r', encoding='utf-8-sig'
+        ) as manifest:
+            sources = [
+                line.rstrip('\\r\\n')
+                for line in manifest
+                if line.rstrip('\\r\\n')
+            ]
+
+        # Guard against duplicate shell activations while keeping Explorer order.
+        import os
+        unique_sources = []
+        seen_sources = set()
+        for source in sources:
+            key = os.path.normcase(os.path.abspath(source))
+            if key not in seen_sources:
+                seen_sources.add(key)
+                unique_sources.append(source)
+
+        run_batch(args.tool, unique_sources, args.destination, funcs)
+    else:
+        funcs[args.tool](args.source, args.destination)
 
 if __name__ == '__main__':
     try:

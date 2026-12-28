@@ -4302,7 +4302,7 @@ def build_winLT(widget: QWidget):
     treewidget.header().setStretchLastSection(True)
     treewidget.setMouseTracking(True)
     treewidget.viewport().setMouseTracking(True)
-    # Context toggles should not leave a selected tree row highlighted.
+    # Keep the clicked checkbox row selected so its HAI-style outline remains visible.
     treewidget.setSelectionMode(treewidget.SelectionMode.SingleSelection)
     for shell_id in winLT.Context.submenus:
         shell_item = QTreeWidgetItem(treewidget)

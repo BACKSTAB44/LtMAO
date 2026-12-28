@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QSizePolicy,
 )
-from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence, QBrush, QColor
+from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence, QBrush, QColor, QPainter
 from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QPersistentModelIndex, QSortFilterProxyModel, QEvent
 
 
@@ -4288,6 +4288,18 @@ def build_winLT(widget: QWidget):
     class FullRowCheckBox(QCheckBox):
         def hitButton(self, pos):
             return self.rect().contains(pos)
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            if not self.underMouse():
+                return
+
+            # Draw the HAI-accent outline as a paint overlay. It does not
+            # change the widget's size or the checkbox contents' position.
+            painter = QPainter(self)
+            painter.setPen(qtwidgets.accent_brush.color())
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
     # contexts
     # treewidget

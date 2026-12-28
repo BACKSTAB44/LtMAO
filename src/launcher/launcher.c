@@ -202,7 +202,7 @@ static int run_context_menu(
 
     HANDLE queue = CreateFileW(
         queue_path,
-        FILE_APPEND_DATA,
+        GENERIC_READ | FILE_APPEND_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         NULL,
         OPEN_ALWAYS,
@@ -259,7 +259,7 @@ static int run_context_menu(
                 CloseHandle(queue);
                 queue = CreateFileW(
                     queue_path,
-                    FILE_APPEND_DATA,
+                    GENERIC_READ | FILE_APPEND_DATA,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                     NULL,
                     CREATE_ALWAYS,

@@ -73,7 +73,7 @@ jobs:
           if (-not (Test-Path "main/res/ui/checkbox-checked.svg" -PathType Leaf)) { throw "LtMAO checkbox indicator asset is missing." }
           Write-Host "Validated x64 LtMAO GUI executable, app metadata, icon resources, bundled Python, and Qt SVG dependencies ($($bytes.Length) bytes)."
 
-      - name: Publish only LtMAO.exe to nxt
+      - name: Publish LtMAO.exe to selected branch
         shell: pwsh
         run: |
           Copy-Item "main/build/LtMAO.exe" "main/LtMAO.exe" -Force

@@ -4400,14 +4400,21 @@ def build_setting(widget: QWidget):
         root_dir = os.path.abspath(
             os.path.join(os.path.dirname(__file__), '..', '..', '..')
         )
+        launcher_file = os.path.join(root_dir, 'LtMAO.exe')
         pythonw_file = os.path.join(root_dir, 'cpy', 'pythonw.exe')
         gui_file = os.path.join(root_dir, 'src', 'gui.py')
 
         try:
-            # Launch the new GUI directly. Passing an argument list avoids
-            # command-shell quoting issues when the install path contains spaces.
+            # Prefer the native host so restarts retain the LtMAO process name
+            # and embedded application icon. Keep the Python fallback for
+            # source-only installs where the launcher has not been built.
+            command = (
+                [launcher_file]
+                if os.path.isfile(launcher_file)
+                else [pythonw_file, gui_file]
+            )
             subprocess.Popen(
-                [pythonw_file, gui_file],
+                command,
                 cwd=root_dir,
                 close_fds=True,
             )

@@ -164,8 +164,14 @@ def _convert_wav_batch(wav_files):
             except Exception as error:
                 conversion_failed = True
                 print(f'wiwawe: Wwise batch conversion failed: {error}')
+                for source_files in map_sounds.values():
+                    for source_file in source_files:
+                        errors.append((source_file, str(error)))
 
-            errors.extend(copy_output_to_wem(map_sounds, target_output_dir))
+            # Never publish output from a failed Wwise process. The caller will
+            # retry those sources one at a time and only copy successful results.
+            if not conversion_failed:
+                errors.extend(copy_output_to_wem(map_sounds, target_output_dir))
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 

@@ -126,12 +126,10 @@ def ask_update_dialog(parent, current, new):
     box = QMessageBox(parent)
     box.setWindowTitle('LtMAO update')
     box.setIcon(QMessageBox.Icon.Information)
-    box.setText(f'🆕 A new version of LtMAO is available: {new}')
+    box.setText(f'🆕 New version available: {new}')
     box.setInformativeText(
-        f'You are using version {current}.\n\n'
-        'Updating downloads only the files that changed and restarts LtMAO '
-        'when it is done. Your settings and hashes are kept.\n\n'
-        'Do you want to update now?'
+        f'Your settings/hashes will be kept.\n\n'
+        'Do you want to update?'
     )
 
     def make(text, color):
@@ -143,7 +141,7 @@ def ask_update_dialog(parent, current, new):
         )
         return button
 
-    update_button = make('✅ Update now', 'rgb(0, 160, 0)')
+    update_button = make('✅ Update now', 'rgb(0, 140, 5)')
     later_button = make('⏳ Later', 'rgb(70, 70, 70)')
     box.addButton(update_button, QMessageBox.ButtonRole.AcceptRole)
     box.addButton(later_button, QMessageBox.ButtonRole.RejectRole)
@@ -194,7 +192,7 @@ def startup_check():
         _resume_pending_if_any()
         return
 
-    _log(f'New version available: {remote} (installed: {local}).')
+    _log(f'New version available: {remote}')
     qtwidgets.version_bridge.title_ready.emit(
         f' LtMAO-nxt V{local} - New version available: {remote}'
     )

@@ -911,6 +911,14 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
         callback_type = ctypes.WINFUNCTYPE(
             wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
         )
+        user32.GetWindowThreadProcessId.argtypes = (
+            wintypes.HWND, ctypes.POINTER(wintypes.DWORD)
+        )
+        user32.GetWindowTextW.argtypes = (
+            wintypes.HWND, ctypes.POINTER(ctypes.c_wchar), ctypes.c_int
+        )
+        user32.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
+        user32.EnumWindows.restype = wintypes.BOOL
         owner = []
 
         def find_tray_window(hwnd, _):

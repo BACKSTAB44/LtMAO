@@ -504,8 +504,14 @@ def init_theme():
         QTreeView::item:hover {{
             background-color: {qtwidgets.accent_color};
         }}
+        QCheckBox#winLTContextCheckBox {{
+            /* Reserve the outline width before hover so the label never shifts. */
+            border-left: 1px solid transparent;
+            border-right: 1px solid transparent;
+        }}
         QCheckBox#winLTContextCheckBox:hover {{
-            border: 1px solid rgba(220, 220, 220, 190);
+            /* Match HAI's accent color while keeping the row geometry fixed. */
+            border-color: {qtwidgets.accent_color};
         }}
         QToolTip {{
             background-color: rgba(0, 0, 0, 127);

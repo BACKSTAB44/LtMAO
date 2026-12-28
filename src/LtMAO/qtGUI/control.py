@@ -4117,16 +4117,12 @@ def build_winLT(widget: QWidget):
     from .. import winLT, tex_thumbnail_provider
     layout = QVBoxLayout()
 
-    # shortcuts
+    # desktop shortcut
     layout2 = QHBoxLayout()
     desktop_button = QToolButton()
     desktop_button.setText('🖥️ Create desktop shortcut')
     desktop_button.clicked.connect(lambda: winLT.Shortcut.create_desktop(qtwidgets.theme_paths['appicon']))
     layout2.addWidget(desktop_button)
-    launch_button = QToolButton()
-    launch_button.setText('🚀 Create launch shortcut')
-    launch_button.clicked.connect(lambda: winLT.Shortcut.create_launch(qtwidgets.theme_paths['appicon']))
-    layout2.addWidget(launch_button)
     layout2.addStretch()
     layout.addLayout(layout2)
 

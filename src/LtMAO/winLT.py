@@ -6,9 +6,7 @@ import ctypes
 # working directory. This keeps Explorer commands valid for portable installs.
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 launcher_file = os.path.join(ROOT_DIR, 'LtMAO.exe')
-pythonw_file = os.path.join(ROOT_DIR, 'cpy', 'pythonw.exe')
 python_file = os.path.join(ROOT_DIR, 'cpy', 'python.exe')
-gui_file = os.path.join(ROOT_DIR, 'src', 'gui.py')
 cli_file = os.path.join(ROOT_DIR, 'src', 'cli.py')
 
 
@@ -492,7 +490,10 @@ class Context:
 
 class Shortcut:
     @staticmethod
-    def create_shortcut(path, icon_file):
+    def create_desktop(icon_file):
+        if not os.path.isfile(launcher_file):
+            raise FileNotFoundError(f'LtMAO.exe was not found: {launcher_file}')
+
         # COM must be initialized separately on every thread that creates a shortcut.
         import pywin32_bootstrap
         import pythoncom
@@ -501,32 +502,17 @@ class Shortcut:
         try:
             from win32com.client import Dispatch
 
+            desktop_dir = __import__('userpaths').get_desktop()
+            desktop_file = os.path.join(desktop_dir, 'LtMAO.lnk')
             shell = Dispatch('WScript.Shell')
-            shortcut = shell.CreateShortCut(path)
-            # Use the native host so Windows sees LtMAO rather than Python.
-            # Keep a Python fallback for source-only installs without LtMAO.exe.
-            has_launcher = os.path.isfile(launcher_file)
-            shortcut.Targetpath = os.path.abspath(
-                launcher_file if has_launcher else pythonw_file
-            )
+            shortcut = shell.CreateShortCut(desktop_file)
+            shortcut.Targetpath = os.path.abspath(launcher_file)
             shortcut.WorkingDirectory = ROOT_DIR
-            shortcut.Arguments = '' if has_launcher else f'"{gui_file}"'
+            shortcut.Arguments = ''
             shortcut.IconLocation = os.path.abspath(icon_file)
             shortcut.Description = 'Run LtMAO-nxt'
             shortcut.save()
         finally:
             pythoncom.CoUninitialize()
 
-    @staticmethod
-    def create_desktop(icon_file):
-        import userpaths
-        desktop_dir = userpaths.get_desktop()
-        desktop_file = os.path.join(desktop_dir, 'LtMAO.lnk')
-        Shortcut.create_shortcut(desktop_file, icon_file)
         print(f'winLT: Finish: Create Desktop Shortcut: {desktop_file}')
-
-    @staticmethod
-    def create_launch(icon_file):
-        launch_file = os.path.join(ROOT_DIR, 'LtMAO.lnk')
-        Shortcut.create_shortcut(launch_file, icon_file)
-        print(f'winLT: Finish: Create Launch Shortcut: {launch_file}')

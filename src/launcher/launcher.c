@@ -224,6 +224,6 @@ int WINAPI wWinMain(
 
     FreeLibrary(python_dll);
     RemoveDllDirectory(pyside_cookie);
-        RemoveDllDirectory(python_cookie);
+    RemoveDllDirectory(python_cookie);
     return result;
 }

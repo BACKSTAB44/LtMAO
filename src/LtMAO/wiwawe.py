@@ -204,10 +204,23 @@ def wav2wem(wav_files):
 
 
 
+class ConversionBatchError(RuntimeError):
+    """A conversion failed for a known subset of a multi-file operation."""
+
+    def __init__(self, operation, errors):
+        self.errors = tuple(errors)
+        self.failure_count = len(self.errors)
+        details = '\n'.join(
+            f'  {path}: {message}' for path, message in self.errors
+        )
+        super().__init__(
+            f'{operation} failed for {self.failure_count} file(s):\n{details}'
+        )
+
+
 def _raise_conversion_errors(operation, errors):
     if errors:
-        details = '\n'.join(f'  {path}: {message}' for path, message in errors)
-        raise RuntimeError(f'{operation} failed for {len(errors)} file(s):\n{details}')
+        raise ConversionBatchError(operation, errors)
 
 
 def wem2wav(wem_files):

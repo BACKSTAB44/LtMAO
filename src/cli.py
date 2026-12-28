@@ -650,7 +650,8 @@ def run_batch(tool, sources, destination, funcs):
         try:
             getattr(wiwawe, tool)(sources)
         except Exception as error:
-            failures += len(sources)
+            failure_count = getattr(error, 'failure_count', len(sources))
+            failures += min(len(sources), max(1, int(failure_count)))
             print(f'wiwawe: Error: {tool}: {error}')
             traceback.print_exc()
 

@@ -5,6 +5,7 @@ import ctypes
 # Resolve all bundled paths relative to the application, not the process
 # working directory. This keeps Explorer commands valid for portable installs.
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+launcher_file = os.path.join(ROOT_DIR, 'LtMAO.exe')
 pythonw_file = os.path.join(ROOT_DIR, 'cpy', 'pythonw.exe')
 python_file = os.path.join(ROOT_DIR, 'cpy', 'python.exe')
 gui_file = os.path.join(ROOT_DIR, 'src', 'gui.py')
@@ -502,9 +503,14 @@ class Shortcut:
 
             shell = Dispatch('WScript.Shell')
             shortcut = shell.CreateShortCut(path)
-            shortcut.Targetpath = os.path.abspath(pythonw_file)
+            # Use the native host so Windows sees LtMAO rather than Python.
+            # Keep a Python fallback for source-only installs without LtMAO.exe.
+            has_launcher = os.path.isfile(launcher_file)
+            shortcut.Targetpath = os.path.abspath(
+                launcher_file if has_launcher else pythonw_file
+            )
             shortcut.WorkingDirectory = ROOT_DIR
-            shortcut.Arguments = f'"{gui_file}"'
+            shortcut.Arguments = '' if has_launcher else f'"{gui_file}"'
             shortcut.IconLocation = os.path.abspath(icon_file)
             shortcut.Description = 'Run LtMAO-nxt'
             shortcut.save()

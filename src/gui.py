@@ -4,9 +4,46 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def relaunch_with_bundled_runtime():
-    """Restart under the portable interpreter when launched by system Python."""
+    """Ensure the GUI is hosted by LtMAO.exe, with a portable-Python fallback."""
     if os.name != 'nt':
         return False
+
+    launcher = os.path.normcase(os.path.abspath(
+        os.path.join(ROOT_DIR, 'LtMAO.exe')
+    ))
+
+    # Existing shortcuts may still target pythonw.exe directly. Detect the
+    # actual Windows process image (not sys.executable): the embedded launcher
+    # intentionally sets Python's argv[0] to cpy\\pythonw.exe, while the real
+    # process image remains LtMAO.exe.
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    get_module_file_name = kernel32.GetModuleFileNameW
+    get_module_file_name.argtypes = (
+        wintypes.HMODULE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+    )
+    get_module_file_name.restype = wintypes.DWORD
+    process_image = ctypes.create_unicode_buffer(32768)
+    length = get_module_file_name(
+        None, process_image, len(process_image)
+    )
+    current_image = (
+        os.path.normcase(os.path.abspath(process_image.value))
+        if length and length < len(process_image)
+        else ''
+    )
+
+    # Hand off old Python-targeted shortcuts to the native host. A launch
+    # started by LtMAO.exe itself is already in the correct process and must
+    # not spawn a second GUI.
+    if os.path.isfile(launcher) and current_image != launcher:
+        import subprocess
+        subprocess.Popen([launcher], cwd=ROOT_DIR, close_fds=True)
+        return True
 
     bundled_python = os.path.normcase(os.path.abspath(
         os.path.join(ROOT_DIR, 'cpy', 'python.exe')
@@ -16,9 +53,8 @@ def relaunch_with_bundled_runtime():
     ))
     current_python = os.path.normcase(os.path.abspath(sys.executable))
 
-    # The normal shortcut already uses this exact interpreter. Avoid resolving
-    # filesystem aliases on every launch; keep the real-path fallback for
-    # users who start LtMAO through a symlink or alternate path.
+    # Keep the real-path fallback for users who start LtMAO through a symlink
+    # or alternate path when the native launcher is not present.
     if current_python in (bundled_python, bundled_pythonw):
         return False
 

@@ -115,11 +115,16 @@ class VGMStream:
             dst,
             src,
         ]
+        # vgmstream output is intentionally discarded. DEVNULL avoids
+        # creating a pipe that can fill while several independent WEMs are
+        # decoded concurrently.
         p = subprocess.Popen(
-            cmds, creationflags=subprocess.CREATE_NO_WINDOW,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            cmds,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
-        block_and_stream_nothing(p)
+        p.wait()
         return p
     
 

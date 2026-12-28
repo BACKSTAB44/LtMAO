@@ -321,7 +321,7 @@ def init_theme():
     theme_paths = {
         # Shared by the main window, taskbar, tray icon, and launch shortcut.
         'background': f'{theme_dir}/background.webp',
-        'titlebaricon': f'{theme_dir}/titlebaricon.png',
+        'titlebaricon': f'{theme_dir}/titlebaricon.webp',
         'appicon': app_icon
     }
 

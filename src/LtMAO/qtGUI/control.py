@@ -24,13 +24,16 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QListView,
     QStyledItemDelegate,
+    QStyle,
+    QStyleOptionViewItem,
+    QApplication,
     QSplitter,
     QAbstractItemView,
     QMessageBox,
     QSizePolicy,
 )
-from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence
-from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QSortFilterProxyModel, QEvent
+from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence, QBrush, QColor, QPainter, QCursor
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QPersistentModelIndex, QSortFilterProxyModel, QEvent, QPoint
 
 
 import os, os.path
@@ -564,6 +567,269 @@ class _BumpathTreeModel(QAbstractItemModel):
                 self.dataChanged.emit(
                     index, index, [Qt.ItemDataRole.DisplayRole]
                 )
+
+
+_BNK_WEM_HOVER_ROLE = int(Qt.ItemDataRole.UserRole) + 0x4C4D
+
+
+class _ExpandableGroupHoverDelegate(QStyledItemDelegate):
+    """Give expandable groups and parsed BNK WEM rows a neutral grey hover."""
+
+    # HAI's muted charcoal-grey row highlight.
+    _group_hover_background = QBrush(QColor(62, 51, 51))
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # Use the application's base Fusion style directly. Calling the
+        # widget's stylesheet wrapper would reapply QTreeView::item:hover.
+        self._base_style = QApplication.style()
+
+    def paint(self, painter, option, index):
+        model = index.model()
+        if (
+            option.state & QStyle.StateFlag.State_MouseOver
+            and not option.state & QStyle.StateFlag.State_Selected
+            and model is not None
+            and (
+                model.hasChildren(index)
+                or bool(index.data(_BNK_WEM_HOVER_ROLE))
+            )
+        ):
+            group_option = QStyleOptionViewItem(option)
+            self.initStyleOption(group_option, index)
+            group_option.state &= ~QStyle.StateFlag.State_MouseOver
+            group_option.backgroundBrush = self._group_hover_background
+            self._base_style.drawControl(
+                QStyle.ControlElement.CE_ItemViewItem,
+                group_option,
+                painter,
+                option.widget,
+            )
+            return
+
+        # Unmarked leaf rows and selected items retain the original pink
+        # stylesheet hover/selection behavior.
+        super().paint(painter, option, index)
+
+
+class _ExpandableGroupHoverMixin:
+    """Extend grey hover across branch indentation for groups and WEM rows."""
+
+    _group_hover_background = _ExpandableGroupHoverDelegate._group_hover_background
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._last_hovered_index = QPersistentModelIndex()
+        self._hovered_grey_item_index = QPersistentModelIndex()
+        self._winlt_hovered_checkbox = None
+        self._winlt_hovered_item_index = QPersistentModelIndex()
+        accent = getattr(
+            qtwidgets,
+            'accent_brush',
+            QBrush(QColor(181, 75, 155)),
+        ).color()
+        # The old appearance was the pink tree highlight composited with the
+        # checkbox's 50%-black background. Precompute that exact opaque tint
+        # so WINLT can paint the finished color once instead of layering them.
+        self._winlt_hover_background = QColor(
+            (accent.red() * 128 + 127) // 255,
+            (accent.green() * 128 + 127) // 255,
+            (accent.blue() * 128 + 127) // 255,
+        )
+        self._winlt_normal_background = QColor(0, 0, 0, 127)
+        # Mouse tracking is needed to update the single hovered row without
+        # waiting for a button press. It does not change item selection.
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+
+    def _update_hovered_row(self, index):
+        if not index.isValid():
+            return
+        rect = self.visualRect(index.sibling(index.row(), index.column()))
+        rect.setLeft(self.viewport().rect().left())
+        rect.setRight(self.viewport().rect().right())
+        self.viewport().update(rect)
+
+    def _set_winlt_hovered_checkbox(self, checkbox):
+        """Keep the option-row highlight in sync with the hovered item."""
+        if self._winlt_hovered_checkbox is checkbox:
+            return
+
+        previous_index = self._winlt_hovered_item_index
+        self._winlt_hovered_checkbox = checkbox
+        self._winlt_hovered_item_index = (
+            QPersistentModelIndex(
+                self.indexFromItem(checkbox._tree_item, 0)
+            )
+            if checkbox is not None
+            else QPersistentModelIndex()
+        )
+        # The tree paints both the row fill and outline in one viewport pass.
+        # Repaint only the old/new row rectangles and their branch gutters.
+        self._update_winlt_row_area(previous_index)
+        self._update_winlt_branch_area(previous_index)
+        self._update_winlt_row_area(self._winlt_hovered_item_index)
+        self._update_winlt_branch_area(self._winlt_hovered_item_index)
+
+    def _update_winlt_row_area(self, index):
+        """Repaint one WINLT option row in the tree viewport."""
+        if not index.isValid():
+            return
+        rect = self.visualRect(index)
+        if rect.isValid():
+            self.viewport().update(rect)
+
+    def _update_winlt_branch_area(self, index):
+        """Repaint only the branch gutter for a WINLT option row."""
+        if not index.isValid():
+            return
+        rect = self.visualRect(index)
+        branch_right = rect.left() - 1
+        rect.setLeft(self.viewport().rect().left())
+        rect.setRight(branch_right)
+        if rect.isValid():
+            self.viewport().update(rect)
+
+    def _sync_winlt_hover_from_position(self, position):
+        if self.objectName() != 'winLTContextTree':
+            return
+
+        viewport = self.viewport()
+        if not viewport.rect().contains(position):
+            self._set_winlt_hovered_checkbox(None)
+            return
+
+        # Resolve by the row's far edge, not the pointer's x-coordinate.
+        # That keeps the same option active while the pointer is over the
+        # branch/connector gutter to the left of its embedded checkbox.
+        row_position = QPoint(viewport.rect().right(), position.y())
+        index = self.indexAt(row_position)
+        item = self.itemFromIndex(index) if index.isValid() else None
+        checkbox = (
+            self.itemWidget(item, 0)
+            if item is not None and item.childCount() == 0
+            else None
+        )
+        self._set_winlt_hovered_checkbox(checkbox)
+
+    def _sync_winlt_hover_from_cursor(self):
+        position = self.viewport().mapFromGlobal(QCursor.pos())
+        self._sync_winlt_hover_from_position(position)
+
+    def viewportEvent(self, event):
+        event_type = event.type()
+
+        if event_type == QEvent.Type.MouseMove:
+            position = event.position().toPoint()
+            self._sync_winlt_hover_from_position(position)
+            index = self.indexAt(position)
+            hovered = QPersistentModelIndex(index) if index.isValid() else QPersistentModelIndex()
+
+            # The model is queried only when the pointer enters a different
+            # item. Repeated mouse-move events within the same row are cheap.
+            if hovered != self._last_hovered_index:
+                self._last_hovered_index = hovered
+                model = self.model()
+                group = (
+                    hovered
+                    if hovered.isValid()
+                    and model is not None
+                    and (
+                        model.hasChildren(index)
+                        or bool(index.data(_BNK_WEM_HOVER_ROLE))
+                    )
+                    else QPersistentModelIndex()
+                )
+                if group != self._hovered_grey_item_index:
+                    previous = self._hovered_grey_item_index
+                    self._hovered_grey_item_index = group
+                    self._update_hovered_row(previous)
+                    self._update_hovered_row(group)
+
+        elif event_type == QEvent.Type.Leave:
+            self._last_hovered_index = QPersistentModelIndex()
+            if self.objectName() == 'winLTContextTree':
+                self._set_winlt_hovered_checkbox(None)
+            if self._hovered_grey_item_index.isValid():
+                previous = self._hovered_grey_item_index
+                self._hovered_grey_item_index = QPersistentModelIndex()
+                self._update_hovered_row(previous)
+
+        return super().viewportEvent(event)
+
+    def drawRow(self, painter, option, index):
+        super().drawRow(painter, option, index)
+
+        if (
+            self.objectName() != 'winLTContextTree'
+            or not index.parent().isValid()
+        ):
+            return
+
+        hovered = (
+            self._winlt_hovered_item_index.isValid()
+            and self._winlt_hovered_item_index == index
+        )
+        painter.save()
+        painter.fillRect(
+            option.rect,
+            self._winlt_hover_background
+            if hovered else self._winlt_normal_background,
+        )
+        if hovered:
+            # Paint the same one-pixel outline in the same pass as the fill.
+            painter.setPen(qtwidgets.accent_brush.color())
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
+        painter.restore()
+
+    def drawBranches(self, painter, rect, index):
+        winlt_hovered = self._winlt_hovered_item_index
+        if (
+            self.objectName() == 'winLTContextTree'
+            and winlt_hovered.isValid()
+            and winlt_hovered == index
+        ):
+            # Continue the option's single-layer dark-pink highlight through
+            # the branch gutter. Native connectors are drawn on top below.
+            painter.fillRect(rect, self._winlt_hover_background)
+
+        hovered = self._hovered_grey_item_index
+        if (
+            hovered.isValid()
+            and hovered == index
+            and self.selectionModel() is not None
+            and not self.selectionModel().isSelected(index)
+        ):
+            # QTreeView paints the branch background before this call.
+            # Repaint only this item's indentation rectangle grey, then let
+            # Qt render the native disclosure arrow and branch connectors.
+            painter.fillRect(rect, self._group_hover_background)
+
+        super().drawBranches(painter, rect, index)
+
+        # The NXT stylesheet/style combination omits the faint vertical
+        # connector that HAI shows beneath expanded winLT groups. Draw the
+        # direct-child segment explicitly without changing other tree views.
+        if (
+            self.objectName() == 'winLTContextTree'
+            and index.parent().isValid()
+            and not index.parent().parent().isValid()
+        ):
+            painter.save()
+            # HAI's branch connector is a subdued grey, not a bright white line.
+            painter.setPen(QColor(112, 106, 106, 150))
+            branch_x = rect.left() + max(1, self.indentation() // 2)
+            painter.drawLine(branch_x, rect.top(), branch_x, rect.bottom())
+            painter.restore()
+
+
+class _ExpandableGroupHoverTreeView(_ExpandableGroupHoverMixin, QTreeView):
+    pass
+
+
+class _ExpandableGroupHoverTreeWidget(_ExpandableGroupHoverMixin, QTreeWidget):
+    pass
 
 
 class _TroygradeBridge(QObject):
@@ -1791,7 +2057,7 @@ def build_bumpath(widget: QWidget):
     layout9.addWidget(missing_checkbox)
     layout6.addLayout(layout9)
 
-    treeview = QTreeView()
+    treeview = _ExpandableGroupHoverTreeView()
     treeview.setHeaderHidden(True)
     # Every row is one line of text. Telling Qt so keeps large trees fast to
     # expand, scroll and refresh.
@@ -1813,6 +2079,7 @@ def build_bumpath(widget: QWidget):
 
     tree_model = _BumpathTreeModel(bum, treeview)
     treeview.setModel(tree_model)
+    treeview.setItemDelegate(_ExpandableGroupHoverDelegate(treeview))
     layout6.addWidget(treeview, stretch=1)
 
     shortcut = QShortcut(QKeySequence('/'), treeview)
@@ -3687,10 +3954,11 @@ def build_bnk_tool(widget: QWidget):
     layout2 = QHBoxLayout()
     # treeview
     qtwidgets.inspector = None
-    treeview = QTreeView()
+    treeview = _ExpandableGroupHoverTreeView()
     treeview.setHeaderHidden(True)
     model = QStandardItemModel()
     treeview.setModel(model)
+    treeview.setItemDelegate(_ExpandableGroupHoverDelegate(treeview))
     treeview.setSelectionMode(treeview.SelectionMode.ExtendedSelection)
     layout2.addWidget(treeview, stretch=1)
     # bind expand all, collapse all
@@ -3747,15 +4015,18 @@ def build_bnk_tool(widget: QWidget):
                 for wem_id in container.wems:
                     wem_item = QStandardItem('🎵 ' + str(wem_id))
                     wem_item.setEditable(False)
+                    wem_item.setData(True, _BNK_WEM_HOVER_ROLE)
                     container_item.appendRow(wem_item)
             
             for wem_id in bank_event.wems:
                 wem_item = QStandardItem('🎵 ' + str(wem_id))
                 wem_item.setEditable(False)
+                wem_item.setData(True, _BNK_WEM_HOVER_ROLE)
                 event_item.appendRow(wem_item)
         for wem_id in inspector.bank_tree.wems:
             wem_item = QStandardItem('🎵 ' + str(wem_id))
             wem_item.setEditable(False)
+            wem_item.setData(True, _BNK_WEM_HOVER_ROLE)
             root_item.appendRow(wem_item)
     
     
@@ -3982,6 +4253,7 @@ def build_bnk_tool(widget: QWidget):
 
     # volume
     volume_slider = QSlider()
+    volume_slider.setObjectName('bnkToolVolumeSlider')
     volume_slider.setOrientation(Qt.Orientation.Horizontal)
     volume_slider.setRange(0, 100)
     volume_slider.setValue(int(setting.get('bnk_tool.volume', 0.5)*100))
@@ -4136,8 +4408,23 @@ def build_winLT(widget: QWidget):
     # Context-menu option rows use embedded checkboxes. Expand their hit
     # area to the full widget so clicking anywhere across a row toggles it.
     class FullRowCheckBox(QCheckBox):
+        def __init__(self, tree_widget, tree_item, text):
+            super().__init__(text)
+            self._tree_widget = tree_widget
+            self._tree_item = tree_item
+
         def hitButton(self, pos):
             return self.rect().contains(pos)
+
+        def enterEvent(self, event):
+            self._tree_widget._set_winlt_hovered_checkbox(self)
+            super().enterEvent(event)
+
+        def leaveEvent(self, event):
+            # The pointer may have moved into the tree's branch gutter. Resolve
+            # the row there before deciding whether its highlight should vanish.
+            self._tree_widget._sync_winlt_hover_from_cursor()
+            super().leaveEvent(event)
 
     # contexts
     # treewidget
@@ -4146,13 +4433,16 @@ def build_winLT(widget: QWidget):
         setting.set(f'winLT.{shell_id}.{command_id}', value)
         setting.save()
     layout2 = QHBoxLayout()
-    treewidget = QTreeWidget()
+    treewidget = _ExpandableGroupHoverTreeWidget()
+    treewidget.setObjectName('winLTContextTree')
+    treewidget.setItemDelegate(_ExpandableGroupHoverDelegate(treewidget))
     treewidget.setHeaderHidden(True)
     # Let hover feedback cover the whole available row, not only the label.
     treewidget.header().setStretchLastSection(True)
     treewidget.setMouseTracking(True)
     treewidget.viewport().setMouseTracking(True)
-    # Context toggles should not leave a selected tree row highlighted.
+    # Context options are hover-driven; clicking a checkbox must not leave
+    # either it or its expandable parent in a persistent selected state.
     treewidget.setSelectionMode(treewidget.SelectionMode.NoSelection)
     for shell_id in winLT.Context.submenus:
         shell_item = QTreeWidgetItem(treewidget)
@@ -4161,6 +4451,8 @@ def build_winLT(widget: QWidget):
             command_item = QTreeWidgetItem(shell_item)
             command_item.setText(0, '')
             checkbox = FullRowCheckBox(
+                treewidget,
+                command_item,
                 f'🔧 {winLT.Context.commands[command_id]["desc"]}'
             )
             checkbox.setObjectName('winLTContextCheckBox')
@@ -4174,7 +4466,10 @@ def build_winLT(widget: QWidget):
             checkbox_value = setting.get(f'winLT.{shell_id}.{command_id}', True)
             checkbox.setChecked(checkbox_value)
             winLT.Context.submenus[shell_id][command_id] = checkbox_value
-            checkbox.clicked.connect(lambda value, shell_id=shell_id, command_id=command_id: set_context_data(shell_id, command_id, value))
+            checkbox.clicked.connect(
+                lambda value, shell_id=shell_id, command_id=command_id:
+                    set_context_data(shell_id, command_id, value)
+            )
             treewidget.setItemWidget(command_item, 0, checkbox)
     treewidget.expandAll()
 

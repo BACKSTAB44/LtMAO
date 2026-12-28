@@ -320,7 +320,7 @@ def init_theme():
     app_icon = f'{theme_dir}/appicon.ico'
     theme_paths = {
         # Shared by the main window, taskbar, tray icon, and launch shortcut.
-        'background': f'{theme_dir}/background.webp',
+        'background': f'{theme_dir}/background.png',
         'titlebaricon': f'{theme_dir}/titlebaricon.png',
         'appicon': app_icon
     }
@@ -340,6 +340,50 @@ def init_theme():
         }}  
         QScrollBar:handle {{
             background-color: {qtwidgets.accent_color}; 
+        }}
+        /* Compact, rounded HAI-style scrollbars; stylesheet-only, no custom
+           widget, animation, timer, or per-frame work. */
+        QScrollBar:vertical {{
+            width: 8px;
+            background: transparent;
+            border: none;
+            margin: 0px;
+        }}
+        QScrollBar::handle:vertical {{
+            background-color: {qtwidgets.accent_color};
+            min-height: 20px;
+            border: none;
+            border-radius: 4px;
+        }}
+        QScrollBar::add-line:vertical,
+        QScrollBar::sub-line:vertical {{
+            height: 0px;
+            border: none;
+        }}
+        QScrollBar::add-page:vertical,
+        QScrollBar::sub-page:vertical {{
+            background: transparent;
+        }}
+        QScrollBar:horizontal {{
+            height: 8px;
+            background: transparent;
+            border: none;
+            margin: 0px;
+        }}
+        QScrollBar::handle:horizontal {{
+            background-color: {qtwidgets.accent_color};
+            min-width: 20px;
+            border: none;
+            border-radius: 4px;
+        }}
+        QScrollBar::add-line:horizontal,
+        QScrollBar::sub-line:horizontal {{
+            width: 0px;
+            border: none;
+        }}
+        QScrollBar::add-page:horizontal,
+        QScrollBar::sub-page:horizontal {{
+            background: transparent;
         }}
         QScrollArea {{
             border: none;
@@ -460,6 +504,18 @@ def init_theme():
         QTreeView::item:hover {{
             background-color: {qtwidgets.accent_color};
         }}
+        /* WINLT paints option-row fills and outlines in its tree viewport,
+           so the embedded checkbox widgets remain background-transparent. */
+        QTreeWidget#winLTContextTree::item:hover {{
+            background-color: transparent;
+        }}
+        QCheckBox#winLTContextCheckBox {{
+            background-color: transparent;
+        }}
+        QCheckBox#winLTContextCheckBox:hover {{
+            /* The tree paints the complete hover outline in one pass. */
+            border-bottom-color: transparent;
+        }}
         QToolTip {{
             background-color: rgba(0, 0, 0, 127);
             border: none;   
@@ -467,6 +523,12 @@ def init_theme():
         QSlider:handle {{
             background-color: {qtwidgets.accent_color};
             border: none;
+        }}
+        QSlider#bnkToolVolumeSlider::handle:horizontal {{
+            width: 12px;
+            height: 12px;
+            margin: -5px 0px;
+            border-radius: 6px;
         }}
         QSlider:sub-page {{
             background-color: {qtwidgets.accent_color};

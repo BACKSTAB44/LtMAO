@@ -81,12 +81,19 @@ int WINAPI wWinMain(
     *slash = L'\0';
 
     wchar_t python_dir[PATH_CAP];
+    wchar_t pyside_dir[PATH_CAP];
     wchar_t python_dll_path[PATH_CAP];
     wchar_t python_path[PATH_CAP];
     wchar_t gui_path[PATH_CAP];
 
     if (
         !join_path(python_dir, PATH_CAP, exe_path, L"cpy") ||
+        !join_path(
+            pyside_dir,
+            PATH_CAP,
+            exe_path,
+            L"cpy\\Lib\\site-packages\\PySide6"
+        ) ||
         !join_path(
             python_dll_path,
             PATH_CAP,
@@ -139,12 +146,29 @@ int WINAPI wWinMain(
         return 1;
     }
 
-    DLL_DIRECTORY_COOKIE dll_cookie = AddDllDirectory(python_dir);
-    if (!dll_cookie) {
+    DLL_DIRECTORY_COOKIE python_cookie = AddDllDirectory(python_dir);
+    if (!python_cookie) {
         show_win32_error(
             L"Could not register the bundled Python DLL directory",
             python_dir,
             GetLastError()
+        );
+        return 1;
+    }
+
+    /*
+     * PySide6 adds its package directory to PATH so Qt image plugins such as
+     * qsvg.dll can locate Qt6Svg.dll. SetDefaultDllDirectories deliberately
+     * disables PATH-based DLL lookup, so register that directory explicitly.
+     */
+    DLL_DIRECTORY_COOKIE pyside_cookie = AddDllDirectory(pyside_dir);
+    if (!pyside_cookie) {
+        DWORD error = GetLastError();
+        RemoveDllDirectory(python_cookie);
+        show_win32_error(
+            L"Could not register the bundled PySide6 DLL directory",
+            pyside_dir,
+            error
         );
         return 1;
     }
@@ -157,7 +181,8 @@ int WINAPI wWinMain(
     );
     if (!python_dll) {
         DWORD error = GetLastError();
-        RemoveDllDirectory(dll_cookie);
+        RemoveDllDirectory(pyside_cookie);
+        RemoveDllDirectory(python_cookie);
         show_win32_error(
             L"Could not load the bundled Python 3.13 runtime",
             python_dll_path,
@@ -173,7 +198,8 @@ int WINAPI wWinMain(
     if (!py_main) {
         DWORD error = GetLastError();
         FreeLibrary(python_dll);
-        RemoveDllDirectory(dll_cookie);
+        RemoveDllDirectory(pyside_cookie);
+        RemoveDllDirectory(python_cookie);
         show_win32_error(
             L"The bundled Python runtime does not export Py_Main",
             python_dll_path,
@@ -197,6 +223,7 @@ int WINAPI wWinMain(
     int result = py_main(2, python_argv);
 
     FreeLibrary(python_dll);
-    RemoveDllDirectory(dll_cookie);
+    RemoveDllDirectory(pyside_cookie);
+        RemoveDllDirectory(python_cookie);
     return result;
 }

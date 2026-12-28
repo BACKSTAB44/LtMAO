@@ -5,6 +5,8 @@ from PySide6.QtCore import (
     QObject,
     Signal,
     Slot,
+    QCoreApplication,
+    QUrl,
 )
 from PySide6.QtGui import (
     QFont,
@@ -324,6 +326,12 @@ def init_theme():
         'appicon': app_icon
     }
 
+    # Resolve the checked indicator independently of the executable directory.
+    # LtMAO.exe now hosts Python from the repository root, not from cpy\\.
+    checkbox_checked_icon = QUrl.fromLocalFile(
+        os.path.abspath(os.path.join('res', 'ui', 'checkbox-checked.svg'))
+    ).toString()
+
     # Fixed raora-theme accent sampled to match the legacy Hai UI.
     # Keep this constant to avoid image sampling and extra startup work.
     r, g, b = 181, 75, 155
@@ -391,7 +399,7 @@ def init_theme():
             height: 14px;
         }}
         QCheckBox::indicator:checked {{
-            image: url(./res/ui/checkbox-checked.svg);
+            image: url("{checkbox_checked_icon}");
         }}
         QCheckBox:hover {{
             border-bottom-color: {qtwidgets.accent_color};
@@ -713,6 +721,19 @@ def build_app(on_shown=None):
     # Create the Qt application and schedule imports/layout work after the
     # event loop starts. No splash window or splash image is created.
     qtwidgets.app = app = QApplication([])
+
+    # The native LtMAO.exe host lives one directory above the bundled Python
+    # runtime, so Qt's appDirPath no longer points at PySide6's plugin folder.
+    # Register the package plugin directory explicitly; the SVG image plugin
+    # is required by the checked-checkbox indicator stylesheet.
+    import PySide6
+    pyside_plugins = os.path.join(
+        os.path.dirname(os.path.abspath(PySide6.__file__)),
+        'plugins',
+    )
+    if os.path.isdir(pyside_plugins):
+        QCoreApplication.addLibraryPath(pyside_plugins)
+
     app.aboutToQuit.connect(cleanup_bnk_tool)
     qtwidgets.changelog_text = ''
     qtwidgets.changelog_bridge = ChangelogBridge()

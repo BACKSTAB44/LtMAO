@@ -504,14 +504,9 @@ def init_theme():
         QTreeView::item:hover {{
             background-color: {qtwidgets.accent_color};
         }}
-        QCheckBox#winLTContextCheckBox {{
-            /* Keep HAI's underline space reserved so the row never shifts. */
-            border-top: 2px solid transparent;
-            border-bottom: 2px solid transparent;
-        }}
         QCheckBox#winLTContextCheckBox:hover {{
-            /* Same native hover state and accent underline as HAI. */
-            border-bottom-color: {qtwidgets.accent_color};
+            /* The outline is painted over the row, not by a layout border. */
+            border-bottom-color: transparent;
         }}
         QToolTip {{
             background-color: rgba(0, 0, 0, 127);

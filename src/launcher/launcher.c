@@ -675,16 +675,12 @@ static int run_context_menu(
         }
 
         /*
-         * Only the elected leader can consume the queue, and all appends are
-         * excluded by queue_mutex. MoveFileEx therefore cannot race another
-         * leader. Immediately recreate the persistent queue before allowing
-         * appenders through; late activations are collected for the next pass.
+         * The elected leader snapshots and clears the persistent queue while
+         * holding queue_mutex. The shared queue path is never renamed or
+         * removed, so appenders cannot observe a missing file and no other
+         * finalizer can consume the same selection.
          */
-        if (!MoveFileExW(
-                queue_path,
-                manifest_path,
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
-            )) {
+        if (!CopyFileW(queue_path, manifest_path, FALSE)) {
             DWORD error = GetLastError();
             DeleteFileW(manifest_path);
             ReleaseMutex(queue_mutex);
@@ -692,43 +688,57 @@ static int run_context_menu(
             CloseHandle(leader_mutex);
             CloseHandle(queue_mutex);
             show_win32_error(
-                L"Could not finalize the context-menu batch manifest",
+                L"Could not copy the context-menu batch manifest",
                 queue_path,
                 error
             );
             return 1;
         }
 
-        queue = CreateFileW(
+        HANDLE queue_writer = CreateFileW(
             queue_path,
-            GENERIC_READ | FILE_APPEND_DATA,
+            GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             NULL,
-            CREATE_ALWAYS,
+            OPEN_EXISTING,
             FILE_ATTRIBUTE_TEMPORARY,
             NULL
         );
-        if (queue == INVALID_HANDLE_VALUE) {
+        if (queue_writer == INVALID_HANDLE_VALUE) {
             DWORD error = GetLastError();
-            /* Restore the pending paths if the next queue cannot be created. */
-            MoveFileExW(
-                manifest_path,
-                queue_path,
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
-            );
             DeleteFileW(manifest_path);
             ReleaseMutex(queue_mutex);
             ReleaseMutex(leader_mutex);
             CloseHandle(leader_mutex);
             CloseHandle(queue_mutex);
             show_win32_error(
-                L"Could not reopen the context-menu file queue",
+                L"Could not reset the context-menu file queue",
                 queue_path,
                 error
             );
             return 1;
         }
-        CloseHandle(queue);
+
+        LARGE_INTEGER beginning = {0};
+        if (
+            !SetFilePointerEx(queue_writer, beginning, NULL, FILE_BEGIN) ||
+            !SetEndOfFile(queue_writer)
+        ) {
+            DWORD error = GetLastError();
+            CloseHandle(queue_writer);
+            DeleteFileW(manifest_path);
+            ReleaseMutex(queue_mutex);
+            ReleaseMutex(leader_mutex);
+            CloseHandle(leader_mutex);
+            CloseHandle(queue_mutex);
+            show_win32_error(
+                L"Could not reset the context-menu file queue",
+                queue_path,
+                error
+            );
+            return 1;
+        }
+        CloseHandle(queue_writer);
         ReleaseMutex(queue_mutex);
 
         if (launch_context_manifest(root_dir, tool, manifest_path) != 0) {

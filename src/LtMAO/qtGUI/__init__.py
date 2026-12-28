@@ -460,6 +460,10 @@ def init_theme():
         QTreeView::item:hover {{
             background-color: {qtwidgets.accent_color};
         }}
+        QTreeWidget#winLTContextTree::item:selected {{
+            background-color: {qtwidgets.accent_color};
+            border: 1px solid rgba(220, 220, 220, 190);
+        }}
         QToolTip {{
             background-color: rgba(0, 0, 0, 127);
             border: none;   

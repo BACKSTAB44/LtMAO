@@ -686,6 +686,20 @@ class _ExpandableGroupHoverMixin:
 
         super().drawBranches(painter, rect, index)
 
+        # The NXT stylesheet/style combination omits the faint vertical
+        # connector that HAI shows beneath expanded winLT groups. Draw the
+        # direct-child segment explicitly without changing other tree views.
+        if (
+            self.objectName() == 'winLTContextTree'
+            and index.parent().isValid()
+            and not index.parent().parent().isValid()
+        ):
+            painter.save()
+            painter.setPen(QColor(190, 190, 190, 170))
+            branch_x = rect.left() + max(1, self.indentation() // 2)
+            painter.drawLine(branch_x, rect.top(), branch_x, rect.bottom())
+            painter.restore()
+
 
 class _ExpandableGroupHoverTreeView(_ExpandableGroupHoverMixin, QTreeView):
     pass
@@ -4281,6 +4295,7 @@ def build_winLT(widget: QWidget):
         setting.save()
     layout2 = QHBoxLayout()
     treewidget = _ExpandableGroupHoverTreeWidget()
+    treewidget.setObjectName('winLTContextTree')
     treewidget.setItemDelegate(_ExpandableGroupHoverDelegate(treewidget))
     treewidget.setHeaderHidden(True)
     # Let hover feedback cover the whole available row, not only the label.
@@ -4288,7 +4303,7 @@ def build_winLT(widget: QWidget):
     treewidget.setMouseTracking(True)
     treewidget.viewport().setMouseTracking(True)
     # Context toggles should not leave a selected tree row highlighted.
-    treewidget.setSelectionMode(treewidget.SelectionMode.NoSelection)
+    treewidget.setSelectionMode(treewidget.SelectionMode.SingleSelection)
     for shell_id in winLT.Context.submenus:
         shell_item = QTreeWidgetItem(treewidget)
         shell_item.setText(0, f'💬 {shell_id}')
@@ -4309,7 +4324,7 @@ def build_winLT(widget: QWidget):
             checkbox_value = setting.get(f'winLT.{shell_id}.{command_id}', True)
             checkbox.setChecked(checkbox_value)
             winLT.Context.submenus[shell_id][command_id] = checkbox_value
-            checkbox.clicked.connect(lambda value, shell_id=shell_id, command_id=command_id: set_context_data(shell_id, command_id, value))
+            checkbox.clicked.connect(lambda value, shell_id=shell_id, command_id=command_id, item=command_item: (set_context_data(shell_id, command_id, value), treewidget.setCurrentItem(item)))
             treewidget.setItemWidget(command_item, 0, checkbox)
     treewidget.expandAll()
 

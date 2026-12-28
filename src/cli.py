@@ -638,14 +638,21 @@ def run_batch(tool, sources, destination, funcs):
         failures += CLI.ritobin_many(sources)
 
     elif tool == 'hashextract':
-        # The extractor accepts multiple paths, just like its folder command.
+        # Use the exact same multi-input extraction path as the folder command.
+        # The extractor skips damaged WADs but continues with all loose assets.
         from LtMAO import hash_helper
-        hash_helper.ExtractedHashes.extract(*sources)
+        failures += hash_helper.ExtractedHashes.extract(*sources) or 0
 
     elif tool in ('wem2wav', 'wav2wem', 'ogg2wem'):
-        # These converters already accept lists and handle them sequentially.
+        # List conversion stays batched; converters report failures after
+        # attempting every independently processable source.
         from LtMAO import wiwawe
-        getattr(wiwawe, tool)(sources)
+        try:
+            getattr(wiwawe, tool)(sources)
+        except Exception as error:
+            failures += len(sources)
+            print(f'wiwawe: Error: {tool}: {error}')
+            traceback.print_exc()
 
     elif tool == 'mipmapstrip':
         from LtMAO import mipmap_stripper
@@ -654,6 +661,7 @@ def run_batch(tool, sources, destination, funcs):
             'Ritoddstex: Strip all MipMaps: '
             + mipmap_stripper.format_summary(summary)
         )
+        failures += len(summary.get('errors', ()))
 
     else:
         for source in sources:
@@ -676,7 +684,7 @@ def run_batch(tool, sources, destination, funcs):
         )
         input('Press Enter to close LtMAO...')
 
-
+    return failures
 
 
 def main():
@@ -763,14 +771,16 @@ def main():
                 seen_sources.add(key)
                 unique_sources.append(source)
 
-        run_batch(args.tool, unique_sources, args.destination, funcs)
+        return 1 if run_batch(
+            args.tool, unique_sources, args.destination, funcs
+        ) else 0
     else:
         funcs[args.tool](args.source, args.destination)
+        return 0
 
 if __name__ == '__main__':
     try:
-        main()
-        sys.exit(0)
+        sys.exit(main() or 0)
     except Exception as e:
         import traceback
         print(traceback.format_exc())

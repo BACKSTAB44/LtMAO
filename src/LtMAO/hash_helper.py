@@ -666,6 +666,7 @@ class ExtractedHashes:
         wad_duplicate_count = 0
         full_read_count = 0
         raw_scan_fallback_count = 0
+        wad_errors = []
 
         start_game_path = (
             'assets/',
@@ -871,26 +872,44 @@ class ExtractedHashes:
         units = []    # (WAD path or None, chunks or file paths)
         estimated_bytes = 0
         batch_size = 32
-        wad_count = len(wad_paths)
+        wad_count = 0
         if wad_paths:
-            wads = [pyRitoFile.wad.WAD().read(path) for path in wad_paths]
-            # Only the names of these WADs' own files, not the whole tables.
-            names = Storage.read_hashes_for_wad(pyRitoFile.wad.WAD(
-                chunks=[chunk for wad in wads for chunk in wad.chunks]
-            ))
-            for path, wad in zip(wad_paths, wads):
-                candidates = wad_candidates(wad, names)
-                units.extend(
-                    (path, candidates[start:start + batch_size])
-                    for start in range(0, len(candidates), batch_size)
-                )
-                # Unknown chunks are mostly only sniffed, and only the start of
-                # a mesh is parsed, so both count for little.
-                estimated_bytes += sum(
-                    (chunk.decompressed_size or 0)
-                    * {'bin': 1.0, None: 0.25}.get(chunk.extension, 0.05)
-                    for chunk in candidates
-                )
+            valid_wad_paths = []
+            wads = []
+            for path in wad_paths:
+                try:
+                    wads.append(pyRitoFile.wad.WAD().read(path))
+                    valid_wad_paths.append(path)
+                except Exception as error:
+                    wad_errors.append((path, error))
+
+            # Keep only readable archives in the combined name lookup and
+            # processing plan. Loose BIN/SKN/SKL inputs still proceed if one
+            # selected WAD is damaged or inaccessible.
+            wad_paths = valid_wad_paths
+            wad_count = len(wads)
+            if wads:
+                names = Storage.read_hashes_for_wad(pyRitoFile.wad.WAD(
+                    chunks=[chunk for wad in wads for chunk in wad.chunks]
+                ))
+                for path, wad in zip(wad_paths, wads):
+                    try:
+                        candidates = wad_candidates(wad, names)
+                    except Exception as error:
+                        wad_errors.append((path, error))
+                        continue
+
+                    units.extend(
+                        (path, candidates[start:start + batch_size])
+                        for start in range(0, len(candidates), batch_size)
+                    )
+                    # Unknown chunks are mostly only sniffed, and only the start of
+                    # a mesh is parsed, so both count for little.
+                    estimated_bytes += sum(
+                        (chunk.decompressed_size or 0)
+                        * {'bin': 1.0, None: 0.25}.get(chunk.extension, 0.05)
+                        for chunk in candidates
+                    )
             del wads, names
         units.extend(
             (None, direct_assets[start:start + batch_size])
@@ -983,6 +1002,9 @@ class ExtractedHashes:
 
             Storage._loaded_signatures.pop(filename, None)
 
+        for path, error in wad_errors:
+            print(f'hash_helper: Error: Could not process WAD: {path}: {error}')
+
         print(
             f'hash_helper: Finish: Extract: {len(file_paths)} input(s), '
             f'{wad_count} WAD(s), {wad_candidate_count} candidate WAD chunks, '
@@ -995,6 +1017,7 @@ class ExtractedHashes:
             f'{wad_decompressed_bytes / (1024 * 1024):.1f} MiB, '
             f'in {time() - started:.1f}s.'
         )
+        return len(wad_errors)
 
 class CustomHashes:
     # User-maintained mappings only; runtime lookup layers all three stores.

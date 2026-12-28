@@ -62,7 +62,13 @@ static void show_win32_error(
 
 static BOOL acquire_mutex(HANDLE mutex, DWORD timeout_ms) {
     DWORD result = WaitForSingleObject(mutex, timeout_ms);
-    return result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
+    if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED) {
+        return TRUE;
+    }
+    if (result == WAIT_TIMEOUT) {
+        SetLastError(ERROR_TIMEOUT);
+    }
+    return FALSE;
 }
 
 static ULONGLONG file_last_write_ticks(const wchar_t *path) {
@@ -278,6 +284,9 @@ static int run_context_menu(
                     return 1;
                 }
                 leader = TRUE;
+            } else {
+                /* Preserve and process queued paths if the timestamp is unavailable. */
+                leader = TRUE;
             }
         }
     }
@@ -370,7 +379,18 @@ static int run_context_menu(
         return 1;
     }
 
-    FlushFileBuffers(queue);
+    if (!FlushFileBuffers(queue)) {
+        DWORD error = GetLastError();
+        CloseHandle(queue);
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+        show_win32_error(
+            L"Could not flush the context-menu file queue",
+            queue_path,
+            error
+        );
+        return 1;
+    }
     CloseHandle(queue);
     ReleaseMutex(mutex);
 
@@ -388,7 +408,7 @@ static int run_context_menu(
     ULONGLONG started = GetTickCount64();
     ULONGLONG last_change = started;
     ULONGLONG last_write_ticks = file_last_write_ticks(queue_path);
-    while (GetTickCount64() - started < 4000) {
+    while (GetTickCount64() - started < 10000) {
         Sleep(50);
         ULONGLONG now = GetTickCount64();
         ULONGLONG current_ticks = file_last_write_ticks(queue_path);
@@ -396,7 +416,7 @@ static int run_context_menu(
             last_write_ticks = current_ticks;
             last_change = now;
         }
-        if (now - last_change >= 400) {
+        if (now - last_change >= 500) {
             break;
         }
     }
@@ -498,12 +518,43 @@ static int run_context_menu(
         return 1;
     }
 
-    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD wait_result = WaitForSingleObject(process.hProcess, INFINITE);
+    if (wait_result != WAIT_OBJECT_0) {
+        DWORD error = wait_result == WAIT_FAILED
+            ? GetLastError()
+            : ERROR_GEN_FAILURE;
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        DeleteFileW(manifest_path);
+        CloseHandle(mutex);
+        show_win32_error(
+            L"Could not wait for the LtMAO batch operation",
+            python_path,
+            error
+        );
+        return 1;
+    }
+
+    DWORD child_exit_code = 1;
+    if (!GetExitCodeProcess(process.hProcess, &child_exit_code)) {
+        DWORD error = GetLastError();
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        DeleteFileW(manifest_path);
+        CloseHandle(mutex);
+        show_win32_error(
+            L"Could not read the LtMAO batch operation result",
+            python_path,
+            error
+        );
+        return 1;
+    }
+
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     DeleteFileW(manifest_path);
     CloseHandle(mutex);
-    return 0;
+    return child_exit_code == 0 ? 0 : 1;
 }
 
 

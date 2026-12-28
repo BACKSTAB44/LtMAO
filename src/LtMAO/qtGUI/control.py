@@ -4147,6 +4147,15 @@ def build_winLT(widget: QWidget):
         setting.save()
     layout2 = QHBoxLayout()
     treewidget = QTreeWidget()
+    treewidget.setObjectName('winLTContextTree')
+    # Keep the legacy neutral-grey hover only on this winLT tree. The global
+    # tree hover accent remains intact for other tabs and tools.
+    treewidget.setStyleSheet("""
+        QTreeWidget#winLTContextTree::item:hover,
+        QTreeWidget#winLTContextTree::branch:hover {
+            background-color: palette(alternate-base);
+        }
+    """)
     treewidget.setHeaderHidden(True)
     # Let hover feedback cover the whole available row, not only the label.
     treewidget.header().setStretchLastSection(True)

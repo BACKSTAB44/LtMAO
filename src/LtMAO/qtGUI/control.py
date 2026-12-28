@@ -576,7 +576,7 @@ class _ExpandableGroupHoverDelegate(QStyledItemDelegate):
     """Give expandable groups and parsed BNK WEM rows a neutral grey hover."""
 
     # HAI's muted charcoal-grey row highlight.
-    _group_hover_background = QBrush(QColor(45, 45, 45))
+    _group_hover_background = QBrush(QColor(62, 51, 51))
 
     def __init__(self, parent=None):
         super().__init__(parent)

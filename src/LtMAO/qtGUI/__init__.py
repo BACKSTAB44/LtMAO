@@ -504,6 +504,14 @@ def init_theme():
         QTreeView::item:hover {{
             background-color: {qtwidgets.accent_color};
         }}
+        /* WINLT paints its checkbox hover fill itself, avoiding an
+           overlapping pink tree-item layer beneath the embedded widgets. */
+        QTreeWidget#winLTContextTree::item:hover {{
+            background-color: transparent;
+        }}
+        QCheckBox#winLTContextCheckBox {{
+            background-color: transparent;
+        }}
         QCheckBox#winLTContextCheckBox:hover {{
             /* The outline is painted over the row, not by a layout border. */
             border-bottom-color: transparent;

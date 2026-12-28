@@ -36,7 +36,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cl /nologo /O2 /MT /W4 /DUNICODE /D_UNICODE /c src\launcher\launcher.c /Fobuild\launcher.obj
           if errorlevel 1 exit /b 1
-          link /nologo /SUBSYSTEM:WINDOWS /MACHINE:X64 /OUT:build\LtMAO.exe build\launcher.obj build\launcher.res kernel32.lib user32.lib
+          link /nologo /SUBSYSTEM:WINDOWS /MACHINE:X64 /OUT:build\LtMAO.exe build\launcher.obj build\launcher.res kernel32.lib user32.lib shell32.lib
           if errorlevel 1 exit /b 1
 
       - name: Validate executable
@@ -55,7 +55,11 @@ jobs:
           if ([BitConverter]::ToUInt16($bytes, $optional) -ne 0x20B) { throw "Launcher is not PE32+." }
           if ([BitConverter]::ToUInt16($bytes, $optional + 68) -ne 2) { throw "Launcher is not a Windows GUI executable." }
           if ([BitConverter]::ToUInt32($bytes, $optional + 112 + 16) -eq 0) { throw "Executable resource directory is missing." }
-          Write-Host "Validated x64 GUI executable with embedded resources ($($bytes.Length) bytes)."
+          $versionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $path))
+          if ($versionInfo.FileDescription -ne "LtMAO") { throw "Executable FileDescription is not LtMAO." }
+          if ($versionInfo.ProductName -ne "LtMAO") { throw "Executable ProductName is not LtMAO." }
+          if (-not (Test-Path "main/cpy/python313.dll" -PathType Leaf)) { throw "Bundled Python 3.13 runtime DLL is missing." }
+          Write-Host "Validated x64 LtMAO GUI executable, app metadata, icon resources, and bundled Python runtime ($($bytes.Length) bytes)."
 
       - name: Publish only LtMAO.exe to nxt
         shell: pwsh

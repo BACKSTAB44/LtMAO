@@ -668,8 +668,19 @@ class _ExpandableGroupHoverMixin:
             previous.set_row_hovered(False)
         if checkbox is not None:
             checkbox.set_row_hovered(True)
-        self._update_hovered_row(previous_index)
-        self._update_hovered_row(self._winlt_hovered_item_index)
+        self._update_winlt_branch_area(previous_index)
+        self._update_winlt_branch_area(self._winlt_hovered_item_index)
+
+    def _update_winlt_branch_area(self, index):
+        """Repaint only the branch gutter for a WINLT option row."""
+        if not index.isValid():
+            return
+        rect = self.visualRect(index)
+        branch_right = rect.left() - 1
+        rect.setLeft(self.viewport().rect().left())
+        rect.setRight(branch_right)
+        if rect.isValid():
+            self.viewport().update(rect)
 
     def _sync_winlt_hover_from_position(self, position):
         if self.objectName() != 'winLTContextTree':

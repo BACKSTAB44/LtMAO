@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
     QSizePolicy,
     QMessageBox,
+    QMenu,
 )
 
 from . import helper, log, window_frame
@@ -100,6 +101,7 @@ class VersionBridge(QObject):
 class UpdaterImportBridge(QObject):
     """Import updater code off the startup path, then start its check after show."""
     ready = Signal(object, str)
+    startup_check_finished = Signal()
 
     def __init__(self):
         super().__init__()
@@ -107,10 +109,15 @@ class UpdaterImportBridge(QObject):
             self._on_ready,
             Qt.ConnectionType.QueuedConnection,
         )
+        self.startup_check_finished.connect(
+            self._run_deferred_manual_check,
+            Qt.ConnectionType.QueuedConnection,
+        )
         self.module = None
         self.error = ''
         self.window_is_visible = False
         self.started = False
+        self.manual_check_requested = False
 
     def preload(self):
         def load_module():
@@ -136,6 +143,45 @@ class UpdaterImportBridge(QObject):
         self.window_is_visible = True
         self._start_check_if_ready()
 
+    def request_manual_check(self):
+        """Run a manual update check after any startup check has finished."""
+        self.manual_check_requested = True
+        self._run_deferred_manual_check()
+
+    @Slot()
+    def _run_deferred_manual_check(self):
+        if not self.manual_check_requested or not self.started:
+            return
+
+        if self.error:
+            self.manual_check_requested = False
+            QMessageBox.warning(
+                getattr(qtwidgets, 'main_window', None),
+                'LtMAO update',
+                f'Could not load the updater:\n{self.error}',
+            )
+            return
+
+        if self.module is None:
+            return
+
+        # The startup and manual checks must not run together; otherwise they
+        # could show duplicate update dialogs for the same release.
+        worker = helper.SafeThread.cached.get('check_updates')
+        if worker is not None and worker.is_alive():
+            return
+
+        self.manual_check_requested = False
+        try:
+            self.module.manual_check()
+        except Exception as error:
+            print(f'updater: Error: Could not start manual update check: {error}')
+            QMessageBox.warning(
+                getattr(qtwidgets, 'main_window', None),
+                'LtMAO update',
+                f'Could not start the update check:\n{error}',
+            )
+
     @Slot(object, str)
     def _on_ready(self, module, error):
         self.module = module
@@ -148,6 +194,7 @@ class UpdaterImportBridge(QObject):
         if self.error:
             self.started = True
             print(f'updater: Error: Could not load updater UI: {self.error}')
+            self._run_deferred_manual_check()
             return
         if self.module is None:
             return
@@ -155,12 +202,18 @@ class UpdaterImportBridge(QObject):
         self.started = True
         try:
             self.module.init(qtwidgets)
-            helper.SafeThread.start(
+            started = helper.SafeThread.start(
                 'check_updates',
                 self.module.startup_check,
+                on_finished=self.startup_check_finished.emit,
             )
+            if not started:
+                self.startup_check_finished.emit()
+            self._run_deferred_manual_check()
         except Exception as error:
-            print(f'updater: Error: Could not start update check: {error}')
+            self.error = f'{type(error).__name__}: {error}'
+            print(f'updater: Error: Could not start update check: {self.error}')
+            self._run_deferred_manual_check()
 
 
 class HashUpdateBridge(QObject):
@@ -841,6 +894,27 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     # system tray
     qtwidgets.tray_icon = tray_icon = QSystemTrayIcon()
     tray_icon.setIcon(QIcon(qtwidgets.theme_paths['appicon']))
+
+    # Keep the context menu owned by the main window so it remains alive for
+    # the lifetime of the tray icon.
+    qtwidgets.tray_menu = tray_menu = QMenu(qtwidgets.main_window)
+    show_action = tray_menu.addAction('Show LtMAO')
+    show_action.triggered.connect(qtwidgets.main_window.restore_from_tray)
+
+    update_action = tray_menu.addAction('Check for Updates')
+    update_action.triggered.connect(
+        qtwidgets.updater_import_bridge.request_manual_check
+    )
+
+    tray_menu.addSeparator()
+    exit_action = tray_menu.addAction('Exit')
+
+    def exit_tray_cmd():
+        tray_icon.hide()
+        qtwidgets.app.quit()
+
+    exit_action.triggered.connect(exit_tray_cmd)
+    tray_icon.setContextMenu(tray_menu)
 
     def show_tray_cmd(reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:

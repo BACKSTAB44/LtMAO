@@ -32,8 +32,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QSizePolicy,
 )
-from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence, QBrush, QColor, QPainter
-from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QPersistentModelIndex, QSortFilterProxyModel, QEvent
+from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence, QBrush, QColor, QPainter, QCursor
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QPersistentModelIndex, QSortFilterProxyModel, QEvent, QPoint
 
 
 import os, os.path
@@ -621,6 +621,7 @@ class _ExpandableGroupHoverMixin:
         super().__init__(*args, **kwargs)
         self._last_hovered_index = QPersistentModelIndex()
         self._hovered_grey_item_index = QPersistentModelIndex()
+        self._winlt_hovered_checkbox = None
         # Mouse tracking is needed to update the single hovered row without
         # waiting for a button press. It does not change item selection.
         self.setMouseTracking(True)
@@ -634,11 +635,51 @@ class _ExpandableGroupHoverMixin:
         rect.setRight(self.viewport().rect().right())
         self.viewport().update(rect)
 
+    def _set_winlt_hovered_checkbox(self, checkbox):
+        """Keep the option outline in sync with the hovered tree row."""
+        if self._winlt_hovered_checkbox is checkbox:
+            return
+
+        previous = self._winlt_hovered_checkbox
+        self._winlt_hovered_checkbox = checkbox
+        if previous is not None:
+            previous.set_row_hovered(False)
+        if checkbox is not None:
+            checkbox.set_row_hovered(True)
+
+    def _sync_winlt_hover_from_position(self, position):
+        if self.objectName() != 'winLTContextTree':
+            return
+
+        viewport = self.viewport()
+        if not viewport.rect().contains(position):
+            self._set_winlt_hovered_checkbox(None)
+            return
+
+        # Resolve by the row's far edge, not the pointer's x-coordinate.
+        # That keeps the same option active while the pointer is over the
+        # branch/connector gutter to the left of its embedded checkbox.
+        row_position = QPoint(viewport.rect().right(), position.y())
+        index = self.indexAt(row_position)
+        item = self.itemFromIndex(index) if index.isValid() else None
+        checkbox = (
+            self.itemWidget(item, 0)
+            if item is not None and item.childCount() == 0
+            else None
+        )
+        self._set_winlt_hovered_checkbox(checkbox)
+
+    def _sync_winlt_hover_from_cursor(self):
+        position = self.viewport().mapFromGlobal(QCursor.pos())
+        self._sync_winlt_hover_from_position(position)
+
     def viewportEvent(self, event):
         event_type = event.type()
 
         if event_type == QEvent.Type.MouseMove:
-            index = self.indexAt(event.position().toPoint())
+            position = event.position().toPoint()
+            self._sync_winlt_hover_from_position(position)
+            index = self.indexAt(position)
             hovered = QPersistentModelIndex(index) if index.isValid() else QPersistentModelIndex()
 
             # The model is queried only when the pointer enters a different
@@ -664,6 +705,8 @@ class _ExpandableGroupHoverMixin:
 
         elif event_type == QEvent.Type.Leave:
             self._last_hovered_index = QPersistentModelIndex()
+            if self.objectName() == 'winLTContextTree':
+                self._set_winlt_hovered_checkbox(None)
             if self._hovered_grey_item_index.isValid():
                 previous = self._hovered_grey_item_index
                 self._hovered_grey_item_index = QPersistentModelIndex()
@@ -4286,16 +4329,37 @@ def build_winLT(widget: QWidget):
     # Context-menu option rows use embedded checkboxes. Expand their hit
     # area to the full widget so clicking anywhere across a row toggles it.
     class FullRowCheckBox(QCheckBox):
+        def __init__(self, tree_widget, text):
+            super().__init__(text)
+            self._tree_widget = tree_widget
+            self._row_hovered = False
+
         def hitButton(self, pos):
             return self.rect().contains(pos)
 
+        def set_row_hovered(self, hovered):
+            hovered = bool(hovered)
+            if self._row_hovered == hovered:
+                return
+            self._row_hovered = hovered
+            self.update()
+
+        def enterEvent(self, event):
+            self._tree_widget._set_winlt_hovered_checkbox(self)
+            super().enterEvent(event)
+
+        def leaveEvent(self, event):
+            # The pointer may have moved into the tree's branch gutter. Resolve
+            # the row there before deciding whether its outline should vanish.
+            self._tree_widget._sync_winlt_hover_from_cursor()
+            super().leaveEvent(event)
+
         def paintEvent(self, event):
             super().paintEvent(event)
-            if not self.underMouse():
+            if not self._row_hovered:
                 return
 
-            # Draw the HAI-accent outline as a paint overlay. It does not
-            # change the widget's size or the checkbox contents' position.
+            # Paint the accent outline without changing row or checkbox geometry.
             painter = QPainter(self)
             painter.setPen(qtwidgets.accent_brush.color())
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -4326,6 +4390,7 @@ def build_winLT(widget: QWidget):
             command_item = QTreeWidgetItem(shell_item)
             command_item.setText(0, '')
             checkbox = FullRowCheckBox(
+                treewidget,
                 f'🔧 {winLT.Context.commands[command_id]["desc"]}'
             )
             checkbox.setObjectName('winLTContextCheckBox')

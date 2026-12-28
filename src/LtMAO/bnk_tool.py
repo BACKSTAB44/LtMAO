@@ -450,7 +450,6 @@ class Inspector:
             return
 
         import shutil
-        import os
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         jobs = []

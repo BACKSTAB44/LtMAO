@@ -407,45 +407,164 @@ class Inspector:
                     os.remove(wav_file)
 
     def extract(self, output_dir, convert_wavs=True):
-        map_wem_paths = {}
-        for wem in self.wems:
-            map_wem_paths[wem.id] = []
-        # read tree -> create dirs first -> map wem path to extract
+        map_wem_paths = {wem.id: [] for wem in self.wems}
+
+        # Build the complete output tree before starting the decoders. A WEM
+        # may be referenced by several events/containers, but its audio data is
+        # identical at every destination.
         bank_tree = self.bank_tree
-        tree_dir = output_dir
-        os.makedirs(tree_dir, exist_ok=True)
-        for event_id in bank_tree.events:
-            bank_event = bank_tree.events[event_id]
+        os.makedirs(output_dir, exist_ok=True)
+        for event_id, bank_event in bank_tree.events.items():
             event_dir = lepath.join(output_dir, str(event_id))
             os.makedirs(event_dir, exist_ok=True)
-            for container_id in bank_event.containers:
-                bank_container = bank_event.containers[container_id]
+            for container_id, bank_container in bank_event.containers.items():
                 container_dir = lepath.join(event_dir, str(container_id))
                 os.makedirs(container_dir, exist_ok=True)
-                # map wems inside container
                 for wem_id in bank_container.wems:
-                    wem_file = lepath.join(container_dir, f'{wem_id}.wem')
-                    map_wem_paths[wem_id].append(wem_file)
-            # map wems inside event
+                    map_wem_paths[wem_id].append(
+                        lepath.join(container_dir, f'{wem_id}.wem')
+                    )
             for wem_id in bank_event.wems:
-                wem_file = lepath.join(event_dir, f'{wem_id}.wem')
-                map_wem_paths[wem_id].append(wem_file)
-        # map wems inside tree
+                map_wem_paths[wem_id].append(
+                    lepath.join(event_dir, f'{wem_id}.wem')
+                )
         for wem_id in bank_tree.wems:
-            wem_file = lepath.join(tree_dir, f'{wem_id}.wem')
-            map_wem_paths[wem_id].append(wem_file)
-        # extract wems with map
-        with pyRitoFile.stream.BytesStream.reader(self.audio_path) as bs:
-            for wem in self.wems:
+            map_wem_paths[wem_id].append(
+                lepath.join(output_dir, f'{wem_id}.wem')
+            )
+
+        if not convert_wavs:
+            # Keep BNK/WPK folder unpacking on its original lightweight path:
+            # no decoder processes or thread pool are needed there.
+            with pyRitoFile.stream.BytesStream.reader(self.audio_path) as bs:
+                for wem in self.wems:
+                    bs.seek(self.get_wem_offset(wem))
+                    wem_data = bs.read(wem.size)
+                    for wem_file in map_wem_paths.get(wem.id, ()):
+                        with open(wem_file, 'wb') as output:
+                            output.write(wem_data)
+                    print(
+                        f'bnk_tool: Finish: Extracted '
+                        f'[{BankHelper.to_human(wem.size)}] {wem.id}.wem'
+                    )
+            return
+
+        import shutil
+        import os
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        jobs = []
+        total_destinations = 0
+        for wem in self.wems:
+            destinations = []
+            seen = set()
+            for path in map_wem_paths.get(wem.id, ()):
+                normalized = os.path.normcase(os.path.abspath(path))
+                if normalized not in seen:
+                    seen.add(normalized)
+                    destinations.append(path)
+            if destinations:
+                jobs.append((wem, destinations))
+                total_destinations += len(destinations)
+
+        if not jobs:
+            print('bnk_tool: Finish: Extract all sounds: no mapped WEMs.')
+            return
+
+        # VGMStream is CPU-bound. A small bounded pool keeps the four-core
+        # desktop class of systems busy without launching an unbounded number
+        # of decoder processes or holding every WEM in memory at once.
+        cpu_count = os.cpu_count() or 1
+        worker_count = min(4, len(jobs), max(1, (cpu_count + 1) // 2))
+        print(
+            f'bnk_tool: Start: Extract all sounds: {len(jobs)} unique WEM(s), '
+            f'{total_destinations} output location(s), {worker_count} decoder(s).'
+        )
+
+        def extract_one(wem, destinations):
+            # Each worker owns its file reader. No shared seek position or
+            # large bank-wide in-memory copy is required.
+            with pyRitoFile.stream.BytesStream.reader(self.audio_path) as bs:
                 bs.seek(self.get_wem_offset(wem))
                 wem_data = bs.read(wem.size)
-                for wem_file in map_wem_paths[wem.id]:
-                    with open(wem_file, 'wb') as f:
-                        f.write(wem_data)
-                    if convert_wavs:
-                        tools.VGMStream.to_wav(wem_file)
-                print(f'bnk_tool: Finish: Extracted [{BankHelper.to_human(wem.size)}] {wem.id}.wem')
-                    
+
+            if len(wem_data) != wem.size:
+                raise IOError(
+                    f'Incomplete WEM data for {wem.id}: '
+                    f'read {len(wem_data)} of {wem.size} bytes.'
+                )
+
+            primary_wem = destinations[0]
+            with open(primary_wem, 'wb') as output:
+                output.write(wem_data)
+
+            # Decode only once per WEM ID. Other event/container locations get
+            # byte-identical WEM and WAV copies, rather than extra VGMStream
+            # process launches for the same audio.
+            for destination in destinations[1:]:
+                shutil.copyfile(primary_wem, destination)
+
+            primary_wav = lepath.ext(primary_wem, '.wem', '.wav')
+            for destination in destinations:
+                wav_path = lepath.ext(destination, '.wem', '.wav')
+                try:
+                    os.remove(wav_path)
+                except FileNotFoundError:
+                    pass
+
+            process = tools.VGMStream.to_wav(primary_wem)
+            if process.returncode != 0:
+                raise RuntimeError(
+                    f'VGMStream exited with code {process.returncode}.'
+                )
+            if not os.path.isfile(primary_wav) or os.path.getsize(primary_wav) == 0:
+                raise RuntimeError('VGMStream did not create a valid WAV file.')
+
+            for destination in destinations[1:]:
+                shutil.copyfile(
+                    primary_wav,
+                    lepath.ext(destination, '.wem', '.wav')
+                )
+
+            return wem.id, wem.size, len(destinations)
+
+        succeeded = 0
+        failed = 0
+        with ThreadPoolExecutor(
+            max_workers=worker_count,
+            thread_name_prefix='bnk-extract',
+        ) as executor:
+            futures = {
+                executor.submit(extract_one, wem, destinations): (wem, destinations)
+                for wem, destinations in jobs
+            }
+            for future in as_completed(futures):
+                wem, destinations = futures[future]
+                try:
+                    wem_id, wem_size, destination_count = future.result()
+                except Exception as error:
+                    failed += 1
+                    print(
+                        f'bnk_tool: Error: Extract {wem.id}.wem: {error}'
+                    )
+                else:
+                    succeeded += 1
+                    print(
+                        f'bnk_tool: Finish: Extracted '
+                        f'[{BankHelper.to_human(wem_size)}] {wem_id}.wem '
+                        f'({destination_count} location(s))'
+                    )
+
+        print(
+            f'bnk_tool: Finish: Extract all sounds: '
+            f'{succeeded}/{len(jobs)} WEM(s) extracted, {failed} failed.'
+        )
+        if failed:
+            raise RuntimeError(
+                f'Failed to extract {failed} of {len(jobs)} WEM files. '
+                'See the preceding bnk_tool errors.'
+            )
+
     def unpack(self, output_dir):
         os.makedirs(output_dir, exist_ok=True)
         with pyRitoFile.stream.BytesStream.reader(self.audio_path) as bs:

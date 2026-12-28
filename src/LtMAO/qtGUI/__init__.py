@@ -504,15 +504,6 @@ def init_theme():
         QTreeView::item:hover {{
             background-color: {qtwidgets.accent_color};
         }}
-        /* WINLT option-row hover is painted once by its tree view. */
-        QTreeWidget#winLTContextTree::item:hover {{
-            background-color: transparent;
-        }}
-        QCheckBox#winLTContextCheckBox {{
-            /* Let the tree paint its pink hover background once, underneath
-               the embedded checkbox, instead of alpha-blending a second layer. */
-            background-color: transparent;
-        }}
         QCheckBox#winLTContextCheckBox:hover {{
             /* The outline is painted over the row, not by a layout border. */
             border-bottom-color: transparent;

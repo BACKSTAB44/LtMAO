@@ -569,8 +569,11 @@ class _BumpathTreeModel(QAbstractItemModel):
                 )
 
 
+_BNK_WEM_HOVER_ROLE = int(Qt.ItemDataRole.UserRole) + 0x4C4D
+
+
 class _ExpandableGroupHoverDelegate(QStyledItemDelegate):
-    """Give expandable tree items a neutral grey hover instead of the global pink."""
+    """Give expandable groups and parsed BNK WEM rows a neutral grey hover."""
 
     # HAI's muted charcoal-grey row highlight.
     _group_hover_background = QBrush(QColor(45, 45, 45))
@@ -587,7 +590,10 @@ class _ExpandableGroupHoverDelegate(QStyledItemDelegate):
             option.state & QStyle.StateFlag.State_MouseOver
             and not option.state & QStyle.StateFlag.State_Selected
             and model is not None
-            and model.hasChildren(index)
+            and (
+                model.hasChildren(index)
+                or bool(index.data(_BNK_WEM_HOVER_ROLE))
+            )
         ):
             group_option = QStyleOptionViewItem(option)
             self.initStyleOption(group_option, index)
@@ -601,20 +607,20 @@ class _ExpandableGroupHoverDelegate(QStyledItemDelegate):
             )
             return
 
-        # Files, WEM rows, checkbox rows and selected groups retain the
-        # original pink stylesheet hover/selection behavior.
+        # Unmarked leaf rows and selected items retain the original pink
+        # stylesheet hover/selection behavior.
         super().paint(painter, option, index)
 
 
 class _ExpandableGroupHoverMixin:
-    """Extend the grey group hover across the branch/arrow indentation area."""
+    """Extend grey hover across branch indentation for groups and WEM rows."""
 
     _group_hover_background = _ExpandableGroupHoverDelegate._group_hover_background
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._last_hovered_index = QPersistentModelIndex()
-        self._hovered_group_index = QPersistentModelIndex()
+        self._hovered_grey_item_index = QPersistentModelIndex()
         # Mouse tracking is needed to update the single hovered row without
         # waiting for a button press. It does not change item selection.
         self.setMouseTracking(True)
@@ -644,26 +650,29 @@ class _ExpandableGroupHoverMixin:
                     hovered
                     if hovered.isValid()
                     and model is not None
-                    and model.hasChildren(index)
+                    and (
+                        model.hasChildren(index)
+                        or bool(index.data(_BNK_WEM_HOVER_ROLE))
+                    )
                     else QPersistentModelIndex()
                 )
-                if group != self._hovered_group_index:
-                    previous = self._hovered_group_index
-                    self._hovered_group_index = group
+                if group != self._hovered_grey_item_index:
+                    previous = self._hovered_grey_item_index
+                    self._hovered_grey_item_index = group
                     self._update_hovered_row(previous)
                     self._update_hovered_row(group)
 
         elif event_type == QEvent.Type.Leave:
             self._last_hovered_index = QPersistentModelIndex()
-            if self._hovered_group_index.isValid():
-                previous = self._hovered_group_index
-                self._hovered_group_index = QPersistentModelIndex()
+            if self._hovered_grey_item_index.isValid():
+                previous = self._hovered_grey_item_index
+                self._hovered_grey_item_index = QPersistentModelIndex()
                 self._update_hovered_row(previous)
 
         return super().viewportEvent(event)
 
     def drawBranches(self, painter, rect, index):
-        hovered = self._hovered_group_index
+        hovered = self._hovered_grey_item_index
         if (
             hovered.isValid()
             and hovered == index
@@ -671,8 +680,8 @@ class _ExpandableGroupHoverMixin:
             and not self.selectionModel().isSelected(index)
         ):
             # QTreeView paints the branch background before this call.
-            # Repaint only that indentation rectangle grey, then let Qt
-            # render the native disclosure arrow and branch connectors.
+            # Repaint only this item's indentation rectangle grey, then let
+            # Qt render the native disclosure arrow and branch connectors.
             painter.fillRect(rect, self._group_hover_background)
 
         super().drawBranches(painter, rect, index)
@@ -3869,15 +3878,18 @@ def build_bnk_tool(widget: QWidget):
                 for wem_id in container.wems:
                     wem_item = QStandardItem('🎵 ' + str(wem_id))
                     wem_item.setEditable(False)
+                    wem_item.setData(True, _BNK_WEM_HOVER_ROLE)
                     container_item.appendRow(wem_item)
             
             for wem_id in bank_event.wems:
                 wem_item = QStandardItem('🎵 ' + str(wem_id))
                 wem_item.setEditable(False)
+                wem_item.setData(True, _BNK_WEM_HOVER_ROLE)
                 event_item.appendRow(wem_item)
         for wem_id in inspector.bank_tree.wems:
             wem_item = QStandardItem('🎵 ' + str(wem_id))
             wem_item.setEditable(False)
+            wem_item.setData(True, _BNK_WEM_HOVER_ROLE)
             root_item.appendRow(wem_item)
     
     

@@ -14,10 +14,10 @@ jobs:
   build-and-publish:
     runs-on: windows-latest
     steps:
-      - name: Check out nxt
+      - name: Check out selected branch
         uses: actions/checkout@v7
         with:
-          ref: nxt
+          ref: ${{ github.ref_name }}
           path: main
           fetch-depth: 1
 
@@ -73,7 +73,7 @@ jobs:
           if (-not (Test-Path "main/res/ui/checkbox-checked.svg" -PathType Leaf)) { throw "LtMAO checkbox indicator asset is missing." }
           Write-Host "Validated x64 LtMAO GUI executable, app metadata, icon resources, bundled Python, and Qt SVG dependencies ($($bytes.Length) bytes)."
 
-      - name: Publish only LtMAO.exe to nxt
+      - name: Publish LtMAO.exe to selected branch
         shell: pwsh
         run: |
           Copy-Item "main/build/LtMAO.exe" "main/LtMAO.exe" -Force
@@ -83,7 +83,7 @@ jobs:
           git add -- LtMAO.exe
           if (-not (git diff --cached --quiet)) {
             git commit -m "Update portable LtMAO launcher"
-            git push origin HEAD:nxt
+            git push origin "HEAD:${{ github.ref_name }}"
           } else {
             Write-Host "The published launcher is already up to date."
           }

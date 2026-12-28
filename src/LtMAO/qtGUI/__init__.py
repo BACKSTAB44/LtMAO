@@ -457,6 +457,10 @@ def init_theme():
         QTreeView:item:selected  {{
             background-color: {qtwidgets.accent_color};
         }}
+        QTreeView::item:hover,
+        QTreeView::branch:hover {{
+            background-color: {qtwidgets.accent_color};
+        }}
         QToolTip {{
             background-color: rgba(0, 0, 0, 127);
             border: none;   

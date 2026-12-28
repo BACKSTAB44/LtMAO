@@ -636,6 +636,7 @@ class _ExpandableGroupHoverMixin:
             (accent.green() * 128 + 127) // 255,
             (accent.blue() * 128 + 127) // 255,
         )
+        self._winlt_normal_background = QColor(0, 0, 0, 127)
         # Mouse tracking is needed to update the single hovered row without
         # waiting for a button press. It does not change item selection.
         self.setMouseTracking(True)
@@ -650,11 +651,10 @@ class _ExpandableGroupHoverMixin:
         self.viewport().update(rect)
 
     def _set_winlt_hovered_checkbox(self, checkbox):
-        """Keep the option outline in sync with the hovered tree row."""
+        """Keep the option-row highlight in sync with the hovered item."""
         if self._winlt_hovered_checkbox is checkbox:
             return
 
-        previous = self._winlt_hovered_checkbox
         previous_index = self._winlt_hovered_item_index
         self._winlt_hovered_checkbox = checkbox
         self._winlt_hovered_item_index = (
@@ -664,12 +664,20 @@ class _ExpandableGroupHoverMixin:
             if checkbox is not None
             else QPersistentModelIndex()
         )
-        if previous is not None:
-            previous.set_row_hovered(False)
-        if checkbox is not None:
-            checkbox.set_row_hovered(True)
+        # The tree paints both the row fill and outline in one viewport pass.
+        # Repaint only the old/new row rectangles and their branch gutters.
+        self._update_winlt_row_area(previous_index)
         self._update_winlt_branch_area(previous_index)
+        self._update_winlt_row_area(self._winlt_hovered_item_index)
         self._update_winlt_branch_area(self._winlt_hovered_item_index)
+
+    def _update_winlt_row_area(self, index):
+        """Repaint one WINLT option row in the tree viewport."""
+        if not index.isValid():
+            return
+        rect = self.visualRect(index)
+        if rect.isValid():
+            self.viewport().update(rect)
 
     def _update_winlt_branch_area(self, index):
         """Repaint only the branch gutter for a WINLT option row."""
@@ -748,6 +756,32 @@ class _ExpandableGroupHoverMixin:
                 self._update_hovered_row(previous)
 
         return super().viewportEvent(event)
+
+    def drawRow(self, painter, option, index):
+        super().drawRow(painter, option, index)
+
+        if (
+            self.objectName() != 'winLTContextTree'
+            or not index.parent().isValid()
+        ):
+            return
+
+        hovered = (
+            self._winlt_hovered_item_index.isValid()
+            and self._winlt_hovered_item_index == index
+        )
+        painter.save()
+        painter.fillRect(
+            option.rect,
+            self._winlt_hover_background
+            if hovered else self._winlt_normal_background,
+        )
+        if hovered:
+            # Paint the same one-pixel outline in the same pass as the fill.
+            painter.setPen(qtwidgets.accent_brush.color())
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
+        painter.restore()
 
     def drawBranches(self, painter, rect, index):
         winlt_hovered = self._winlt_hovered_item_index
@@ -4378,21 +4412,9 @@ def build_winLT(widget: QWidget):
             super().__init__(text)
             self._tree_widget = tree_widget
             self._tree_item = tree_item
-            self._row_hovered = False
 
         def hitButton(self, pos):
             return self.rect().contains(pos)
-
-        def set_row_hovered(self, hovered):
-            hovered = bool(hovered)
-            if self._row_hovered == hovered:
-                return
-            self._row_hovered = hovered
-            self.setProperty('rowHovered', hovered)
-            style = self.style()
-            style.unpolish(self)
-            style.polish(self)
-            self.update()
 
         def enterEvent(self, event):
             self._tree_widget._set_winlt_hovered_checkbox(self)
@@ -4400,20 +4422,9 @@ def build_winLT(widget: QWidget):
 
         def leaveEvent(self, event):
             # The pointer may have moved into the tree's branch gutter. Resolve
-            # the row there before deciding whether its outline should vanish.
+            # the row there before deciding whether its highlight should vanish.
             self._tree_widget._sync_winlt_hover_from_cursor()
             super().leaveEvent(event)
-
-        def paintEvent(self, event):
-            # The checkbox stylesheet owns its background; the outline is
-            # overlaid in this same widget paint without changing geometry.
-            super().paintEvent(event)
-            if self._row_hovered:
-                # Keep the existing one-pixel accent outline as a paint overlay.
-                painter = QPainter(self)
-                painter.setPen(qtwidgets.accent_brush.color())
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
     # contexts
     # treewidget

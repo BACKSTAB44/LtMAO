@@ -341,6 +341,50 @@ def init_theme():
         QScrollBar:handle {{
             background-color: {qtwidgets.accent_color}; 
         }}
+        /* Compact, rounded HAI-style scrollbars; stylesheet-only, no custom
+           widget, animation, timer, or per-frame work. */
+        QScrollBar:vertical {{
+            width: 8px;
+            background: transparent;
+            border: none;
+            margin: 0px;
+        }}
+        QScrollBar::handle:vertical {{
+            background-color: {qtwidgets.accent_color};
+            min-height: 20px;
+            border: none;
+            border-radius: 4px;
+        }}
+        QScrollBar::add-line:vertical,
+        QScrollBar::sub-line:vertical {{
+            height: 0px;
+            border: none;
+        }}
+        QScrollBar::add-page:vertical,
+        QScrollBar::sub-page:vertical {{
+            background: transparent;
+        }}
+        QScrollBar:horizontal {{
+            height: 8px;
+            background: transparent;
+            border: none;
+            margin: 0px;
+        }}
+        QScrollBar::handle:horizontal {{
+            background-color: {qtwidgets.accent_color};
+            min-width: 20px;
+            border: none;
+            border-radius: 4px;
+        }}
+        QScrollBar::add-line:horizontal,
+        QScrollBar::sub-line:horizontal {{
+            width: 0px;
+            border: none;
+        }}
+        QScrollBar::add-page:horizontal,
+        QScrollBar::sub-page:horizontal {{
+            background: transparent;
+        }}
         QScrollArea {{
             border: none;
             background-color: transparent;
@@ -460,8 +504,7 @@ def init_theme():
         QTreeView::item:hover {{
             background-color: {qtwidgets.accent_color};
         }}
-        QTreeWidget#winLTContextTree::item:selected {{
-            background-color: {qtwidgets.accent_color};
+        QCheckBox#winLTContextCheckBox:hover {{
             border: 1px solid rgba(220, 220, 220, 190);
         }}
         QToolTip {{
@@ -471,6 +514,12 @@ def init_theme():
         QSlider:handle {{
             background-color: {qtwidgets.accent_color};
             border: none;
+        }}
+        QSlider#bnkToolVolumeSlider::handle:horizontal {{
+            width: 12px;
+            height: 12px;
+            margin: -5px 0px;
+            border-radius: 6px;
         }}
         QSlider:sub-page {{
             background-color: {qtwidgets.accent_color};

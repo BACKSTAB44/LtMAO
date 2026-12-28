@@ -663,7 +663,7 @@ class _ExpandableGroupHoverMixin:
             # each checkbox, without scanning rows or handling every move
             # beyond the current item lookup.
             if self.objectName() == 'winLTContextTree':
-                item = self.itemAt(position)
+                item = self.itemFromIndex(index) if index.isValid() else None
                 checkbox = (
                     self.itemWidget(item, 0)
                     if item is not None and item.childCount() == 0

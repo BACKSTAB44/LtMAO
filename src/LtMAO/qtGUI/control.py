@@ -4133,6 +4133,12 @@ def build_winLT(widget: QWidget):
 
     layout.addSpacing(30)
     
+    # Context-menu option rows use embedded checkboxes. Expand their hit
+    # area to the full widget so clicking anywhere across a row toggles it.
+    class FullRowCheckBox(QCheckBox):
+        def hitButton(self, pos):
+            return self.rect().contains(pos)
+
     # contexts
     # treewidget
     def set_context_data(shell_id, command_id, value):
@@ -4154,7 +4160,9 @@ def build_winLT(widget: QWidget):
         for command_id in winLT.Context.submenus[shell_id]:
             command_item = QTreeWidgetItem(shell_item)
             command_item.setText(0, '')
-            checkbox = QCheckBox(f'🔧 {winLT.Context.commands[command_id]["desc"]}')
+            checkbox = FullRowCheckBox(
+                f'🔧 {winLT.Context.commands[command_id]["desc"]}'
+            )
             checkbox.setObjectName('winLTContextCheckBox')
             # Clicking a toggle must not leave a persistent focus highlight.
             checkbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)

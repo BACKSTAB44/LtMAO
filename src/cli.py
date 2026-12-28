@@ -748,9 +748,9 @@ def main():
             args.source_list_file, 'r', encoding='utf-8-sig'
         ) as manifest:
             sources = [
-                line.rstrip('\\r\\n')
+                line.rstrip('\r\n')
                 for line in manifest
-                if line.rstrip('\\r\\n')
+                if line.rstrip('\r\n')
             ]
 
         # Guard against duplicate shell activations while keeping Explorer order.

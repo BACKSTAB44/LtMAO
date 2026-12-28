@@ -622,6 +622,20 @@ class _ExpandableGroupHoverMixin:
         self._last_hovered_index = QPersistentModelIndex()
         self._hovered_grey_item_index = QPersistentModelIndex()
         self._winlt_hovered_checkbox = None
+        self._winlt_hovered_item_index = QPersistentModelIndex()
+        accent = getattr(
+            qtwidgets,
+            'accent_brush',
+            QBrush(QColor(181, 75, 155)),
+        ).color()
+        # The old appearance was the pink tree highlight composited with the
+        # checkbox's 50%-black background. Precompute that exact opaque tint
+        # so WINLT can paint the finished color once instead of layering them.
+        self._winlt_hover_background = QColor(
+            (accent.red() * 128 + 127) // 255,
+            (accent.green() * 128 + 127) // 255,
+            (accent.blue() * 128 + 127) // 255,
+        )
         # Mouse tracking is needed to update the single hovered row without
         # waiting for a button press. It does not change item selection.
         self.setMouseTracking(True)
@@ -641,11 +655,21 @@ class _ExpandableGroupHoverMixin:
             return
 
         previous = self._winlt_hovered_checkbox
+        previous_index = self._winlt_hovered_item_index
         self._winlt_hovered_checkbox = checkbox
+        self._winlt_hovered_item_index = (
+            QPersistentModelIndex(
+                self.indexFromItem(checkbox._tree_item, 0)
+            )
+            if checkbox is not None
+            else QPersistentModelIndex()
+        )
         if previous is not None:
             previous.set_row_hovered(False)
         if checkbox is not None:
             checkbox.set_row_hovered(True)
+        self._update_hovered_row(previous_index)
+        self._update_hovered_row(self._winlt_hovered_item_index)
 
     def _sync_winlt_hover_from_position(self, position):
         if self.objectName() != 'winLTContextTree':
@@ -715,6 +739,16 @@ class _ExpandableGroupHoverMixin:
         return super().viewportEvent(event)
 
     def drawBranches(self, painter, rect, index):
+        winlt_hovered = self._winlt_hovered_item_index
+        if (
+            self.objectName() == 'winLTContextTree'
+            and winlt_hovered.isValid()
+            and winlt_hovered == index
+        ):
+            # Continue the option's single-layer dark-pink highlight through
+            # the branch gutter. Native connectors are drawn on top below.
+            painter.fillRect(rect, self._winlt_hover_background)
+
         hovered = self._hovered_grey_item_index
         if (
             hovered.isValid()
@@ -4329,9 +4363,10 @@ def build_winLT(widget: QWidget):
     # Context-menu option rows use embedded checkboxes. Expand their hit
     # area to the full widget so clicking anywhere across a row toggles it.
     class FullRowCheckBox(QCheckBox):
-        def __init__(self, tree_widget, text):
+        def __init__(self, tree_widget, tree_item, text):
             super().__init__(text)
             self._tree_widget = tree_widget
+            self._tree_item = tree_item
             self._row_hovered = False
 
         def hitButton(self, pos):
@@ -4355,15 +4390,24 @@ def build_winLT(widget: QWidget):
             super().leaveEvent(event)
 
         def paintEvent(self, event):
-            super().paintEvent(event)
-            if not self._row_hovered:
-                return
-
-            # Paint the accent outline without changing row or checkbox geometry.
+            # The tree's item-hover background is disabled for WINLT so this
+            # widget can paint the final row color itself in one pass.
             painter = QPainter(self)
-            painter.setPen(qtwidgets.accent_brush.color())
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+            painter.fillRect(
+                self.rect(),
+                self._tree_widget._winlt_hover_background
+                if self._row_hovered
+                else QColor(0, 0, 0, 127),
+            )
+            painter.end()
+
+            super().paintEvent(event)
+            if self._row_hovered:
+                # Keep the existing one-pixel accent outline as a paint overlay.
+                painter = QPainter(self)
+                painter.setPen(qtwidgets.accent_brush.color())
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
     # contexts
     # treewidget
@@ -4391,6 +4435,7 @@ def build_winLT(widget: QWidget):
             command_item.setText(0, '')
             checkbox = FullRowCheckBox(
                 treewidget,
+                command_item,
                 f'🔧 {winLT.Context.commands[command_id]["desc"]}'
             )
             checkbox.setObjectName('winLTContextCheckBox')

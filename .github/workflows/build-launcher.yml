@@ -55,9 +55,18 @@ jobs:
           if ([BitConverter]::ToUInt16($bytes, $optional) -ne 0x20B) { throw "Launcher is not PE32+." }
           if ([BitConverter]::ToUInt16($bytes, $optional + 68) -ne 2) { throw "Launcher is not a Windows GUI executable." }
           if ([BitConverter]::ToUInt32($bytes, $optional + 112 + 16) -eq 0) { throw "Executable resource directory is missing." }
-          $versionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $path))
-          if ($versionInfo.FileDescription -ne "LtMAO") { throw "Executable FileDescription is not LtMAO." }
-          if ($versionInfo.ProductName -ne "LtMAO") { throw "Executable ProductName is not LtMAO." }
+          $resolvedPath = (Resolve-Path $path).Path
+          $versionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($resolvedPath)
+          Write-Host "Version resource: FileDescription='$($versionInfo.FileDescription)', ProductName='$($versionInfo.ProductName)', FileVersion='$($versionInfo.FileVersion)'"
+          if ($versionInfo.FileDescription -ne "LtMAO") {
+            throw "Executable FileDescription is '$($versionInfo.FileDescription)', expected 'LtMAO'. Check the embedded VERSIONINFO resource."
+          }
+          if ($versionInfo.ProductName -ne "LtMAO") {
+            throw "Executable ProductName is '$($versionInfo.ProductName)', expected 'LtMAO'. Check the embedded VERSIONINFO resource."
+          }
+          if ([string]::IsNullOrWhiteSpace($versionInfo.FileVersion)) {
+            throw "Executable VERSIONINFO resource is missing FileVersion."
+          }
           if (-not (Test-Path "main/cpy/python313.dll" -PathType Leaf)) { throw "Bundled Python 3.13 runtime DLL is missing." }
           Write-Host "Validated x64 LtMAO GUI executable, app metadata, icon resources, and bundled Python runtime ($($bytes.Length) bytes)."
 

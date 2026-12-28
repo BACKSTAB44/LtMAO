@@ -74,7 +74,14 @@ class UpdateBridge(QObject):
             start_update(repair=False)
             return
 
-        choice = ask_update_dialog(self._parent(), current, new)
+        # The update notification must never be hidden behind a minimized or
+        # tray-hidden main window. Restore and foreground LtMAO first, then
+        # show the parented update dialog.
+        parent = self._parent()
+        if parent is not None:
+            parent.restore_from_tray()
+
+        choice = ask_update_dialog(parent, current, new)
         if choice == 'update':
             start_update(repair=False)
 

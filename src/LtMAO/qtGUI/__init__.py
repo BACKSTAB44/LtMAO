@@ -38,7 +38,7 @@ from . import helper, log, window_frame
 # The control module imports every tool page's widget classes. Load it only
 # after QApplication exists and main-window construction has started.
 from .. import setting
-import os.path
+import os
 import threading
 
 qtwidgets = helper.Keeper()
@@ -914,9 +914,11 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
         user32.GetWindowThreadProcessId.argtypes = (
             wintypes.HWND, ctypes.POINTER(wintypes.DWORD)
         )
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
         user32.GetWindowTextW.argtypes = (
-            wintypes.HWND, ctypes.POINTER(ctypes.c_wchar), ctypes.c_int
+            wintypes.HWND, wintypes.LPWSTR, ctypes.c_int
         )
+        user32.GetWindowTextW.restype = ctypes.c_int
         user32.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
         user32.EnumWindows.restype = wintypes.BOOL
         owner = []
@@ -954,6 +956,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
         )
         user32.AppendMenuW.restype = wintypes.BOOL
         user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+        user32.SetForegroundWindow.restype = wintypes.BOOL
         user32.TrackPopupMenuEx.argtypes = (
             ctypes.c_void_p,
             wintypes.UINT,
@@ -969,6 +972,7 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
             wintypes.WPARAM,
             wintypes.LPARAM,
         )
+        user32.PostMessageW.restype = wintypes.BOOL
         user32.DestroyMenu.argtypes = (ctypes.c_void_p,)
         user32.DestroyMenu.restype = wintypes.BOOL
 

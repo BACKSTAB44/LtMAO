@@ -674,15 +674,14 @@ def build_helper_script(root, directory, pid, version):
         'if exist "%STAGE%\\delete.txt" for /f "usebackq delims=" %%F in ("%STAGE%\\delete.txt") do if exist "%ROOT%\\%%F" del /F /Q "%ROOT%\\%%F" >nul 2>&1',
         'if not exist "%ROOT%\\pref" mkdir "%ROOT%\\pref"',
         'copy /Y "%STAGE%\\manifest.json" "%ROOT%\\pref\\update_manifest.json" >nul',
+        # Publish the notice only for a real version-changing update.
+        # The version file is still copied last, as the update's commit marker.
+        'if exist "%STAGE%\\version.new" copy /Y "%STAGE%\\update_notice.json" "%ROOT%\\pref\\update_notice.json.tmp" >nul',
+        'if exist "%STAGE%\\version.new" if errorlevel 1 goto fail',
+        'if exist "%STAGE%\\version.new" move /Y "%ROOT%\\pref\\update_notice.json.tmp" "%ROOT%\\pref\\update_notice.json" >nul',
+        'if exist "%STAGE%\\version.new" if errorlevel 1 goto fail',
         'if exist "%STAGE%\\version.new" copy /Y "%STAGE%\\version.new" "%ROOT%\\version" >nul',
-        'if errorlevel 1 goto fail',
-        # Publish the verified release summary only after the version is installed.
-        # The temporary file prevents the GUI from reading a partial JSON marker.
-        'if exist "%STAGE%\\update_notice.json" copy /Y "%STAGE%\\update_notice.json" "%ROOT%\\pref\\update_notice.json.tmp" >nul',
-        'if exist "%STAGE%\\update_notice.json" if errorlevel 1 echo WARNING: Could not write the update notice.',
-        'if exist "%ROOT%\\pref\\update_notice.json.tmp" move /Y "%ROOT%\\pref\\update_notice.json.tmp" "%ROOT%\\pref\\update_notice.json" >nul',
-        'if exist "%ROOT%\\pref\\update_notice.json.tmp" echo WARNING: Could not finalize the update notice.',
-        'if exist "%ROOT%\\pref\\update_notice.json.tmp" del /F /Q "%ROOT%\\pref\\update_notice.json.tmp" >nul 2>&1',
+        'if exist "%STAGE%\\version.new" if errorlevel 1 goto fail',
         'rmdir /S /Q "%STAGE%" >nul 2>&1',
         'cd /d "%ROOT%"',
         'if exist "%ROOT%\\LtMAO.exe" (start "" "%ROOT%\\LtMAO.exe") else (start "" "%ROOT%\\cpy\\pythonw.exe" "%ROOT%\\src\\gui.py")',

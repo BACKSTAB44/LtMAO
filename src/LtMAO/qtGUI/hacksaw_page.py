@@ -269,6 +269,7 @@ class HacksawPage(QObject):
         self.widget = widget
         self.document = None
         self.loading = False
+        self.asking = False     # the "Save changes?" question is open
         self.rows = []          # (kind, object) by row number
         self.search_text = {}   # row number -> lower case text to search in
         self.palette = hacksaw.even_palette(DEFAULT_PALETTE)
@@ -282,6 +283,7 @@ class HacksawPage(QObject):
         self.restore_state()
         self.update_palette()
         self.update_buttons()
+        helper.close_checks.append(self.ask_save)
 
     # ---------------------------------------------------------------- layout
 
@@ -697,6 +699,37 @@ class HacksawPage(QObject):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
+    def ask_save(self):
+        """Offer to save unsaved changes. False means: stay on this BIN."""
+        document = self.document
+        if self.loading or not document or not document.dirty:
+            return True
+        if self.asking:
+            return False
+        window = self.widget.window()
+        if (not window.isVisible() or window.isMinimized()) and \
+                hasattr(window, 'restore_from_tray'):
+            window.restore_from_tray()
+        buttons = QMessageBox.StandardButton
+        self.asking = True
+        try:
+            answer = QMessageBox.question(
+                window, 'Hacksaw',
+                f'Save changes to {os.path.basename(document.path)}?',
+                buttons.Save | buttons.Discard | buttons.Cancel, buttons.Save)
+            if answer == buttons.Discard:
+                return True
+            if answer != buttons.Save:
+                return False
+            if self.save():
+                return True
+            if document.dirty:
+                QMessageBox.warning(window, 'Hacksaw', 'The changes were not saved.\n'
+                                    + self.status.text())
+            return False
+        finally:
+            self.asking = False
+
     def drop(self, paths):
         bins = [path for path in paths if path.lower().endswith('.bin') and os.path.isfile(path)]
         if bins:
@@ -714,8 +747,7 @@ class HacksawPage(QObject):
     def open(self, path):
         if self.loading:
             return
-        if self.document and self.document.dirty and \
-                not self.confirm('Discard the unsaved changes?'):
+        if not self.ask_save():
             return
 
         def load():
@@ -1087,20 +1119,22 @@ class HacksawPage(QObject):
         self.message(f'Copied {copied} colour properties from {matched} matching emitters.')
 
     def save(self):
+        """True when the changes were written to the BIN."""
         document = self.document
         if not document or self.loading or not document.dirty:
-            return
+            return False
         if document.changed_on_disk() and not self.confirm(
                 'This BIN was changed by something else since it was opened.\nOverwrite it?'):
-            return
+            return False
         try:
             document.save(backup=self.backup_box.isChecked())
         except Exception as error:
             self.report('Could not save', error)
-            return
+            return False
         self.store_state()
         self.update_buttons()
         self.message(f'Saved {os.path.basename(document.path)}.')
+        return True
 
 
 def helper_clipboard(text):

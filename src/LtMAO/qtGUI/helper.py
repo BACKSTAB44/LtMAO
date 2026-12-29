@@ -1,3 +1,6 @@
+from contextlib import contextmanager
+
+
 class Keeper:
     def __init__(self):
         pass
@@ -70,3 +73,25 @@ def link_dnd_cmd(widget, dnd_cmd):
     widget.dragEnterEvent = dragEvent
     widget.dragMoveEvent = dragEvent
     widget.dropEvent = dropEvent
+
+
+# Pages with unsaved work add a function here. It asks the user what to do and
+# returns False to keep LtMAO open.
+close_checks = []
+_closing = False
+
+
+@contextmanager
+def closing():
+    """`with closing() as ok:` around everything that closes LtMAO.
+
+    Asks once: a quit inside the block does not ask again from the window.
+    """
+    global _closing
+    before = _closing
+    ok = before or all(check() for check in close_checks)
+    _closing = ok
+    try:
+        yield ok
+    finally:
+        _closing = before

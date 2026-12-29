@@ -879,8 +879,11 @@ def build_title_bar(widget: QWidget, layout: QBoxLayout):
     tray_icon.setIcon(QIcon(qtwidgets.theme_paths['appicon']))
 
     def exit_tray_cmd():
-        tray_icon.hide()
-        qtwidgets.app.quit()
+        # Ask here: quitting does not send a hidden window a close event.
+        with helper.closing() as ok:
+            if ok:
+                tray_icon.hide()
+                qtwidgets.app.quit()
 
     def show_native_tray_menu():
         """Show a real Windows popup menu owned by Qt's tray callback window."""

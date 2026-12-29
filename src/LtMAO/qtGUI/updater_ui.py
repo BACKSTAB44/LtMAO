@@ -342,8 +342,11 @@ def start_update(repair, preparation=None):
 
 def install_and_quit():
     """Hand the staged update to the helper and close LtMAO."""
-    if apply_pending():
-        qtwidgets.app.quit()
+    with helper.closing() as ok:
+        if not ok:
+            _log('Restart cancelled. Use "Restart LtMAO" in Settings to install the update.')
+        elif apply_pending():
+            qtwidgets.app.quit()
 
 
 def apply_pending():

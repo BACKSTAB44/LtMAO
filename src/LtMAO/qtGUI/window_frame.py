@@ -25,6 +25,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QMainWindow, QSystemTrayIcon
 
 from .. import setting
+from . import helper
 
 IS_WINDOWS = os.name == 'nt'
 
@@ -536,9 +537,13 @@ class StandardWindow(QMainWindow):
             self._save_timer.start()
 
     def closeEvent(self, event):
-        self.save_state()
-        setting.save_if_needed()
-        super().closeEvent(event)
+        with helper.closing() as ok:
+            if not ok:
+                event.ignore()
+                return
+            self.save_state()
+            setting.save_if_needed()
+            super().closeEvent(event)
 
     def changeEvent(self, event):
         super().changeEvent(event)

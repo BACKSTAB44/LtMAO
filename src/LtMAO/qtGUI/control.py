@@ -4654,6 +4654,12 @@ def build_setting(widget: QWidget):
     button = QToolButton()
     button.setText('♻️ Restart LtMAO')
     def restart_cmd():
+        # Ask before anything is started, not when the new LtMAO is running.
+        with helper.closing() as ok:
+            if ok:
+                restart()
+
+    def restart():
         import subprocess
         from . import updater_ui
         if updater_ui.update_pending():

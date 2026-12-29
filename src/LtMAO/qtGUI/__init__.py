@@ -73,21 +73,6 @@ def cleanup_bnk_tool():
         rmtree('./pref/bnk_tool', ignore_errors=True)
 
 
-class ChangelogBridge(QObject):
-    text_ready = Signal(str)
-
-    def __init__(self):
-        super().__init__()
-        self.text_ready.connect(self.apply_text, Qt.ConnectionType.QueuedConnection)
-
-    @Slot(str)
-    def apply_text(self, text):
-        # This slot runs on the GUI thread, even when emitted by the sync worker.
-        qtwidgets.changelog_text = text
-        changelog = getattr(qtwidgets, 'changelog', None)
-        if changelog is not None:
-            changelog.setPlainText(text)
-
 class VersionBridge(QObject):
     title_ready = Signal(str)
 
@@ -601,310 +586,43 @@ def read_local_version():
         return ''
 
 
-CHANGELOG_CACHE_MAX_AGE = 15 * 60  # refresh at most once every 15 minutes
-CHANGELOG_UPDATE_MARKER = './pref/update_completed.txt'
+def show_update_notice(version, description='', on_closed=None):
+    """Show the release summary after the main window has been displayed."""
+    def show():
+        import html
 
-_CHANGELOG_CACHE_LOCK = threading.Lock()
-_CHANGELOG_CACHE_STATE = {'loaded': False, 'text': None}
-
-
-def _cached_changelog_version(text):
-    """Return the release version represented by the first cached entry."""
-    if not text:
-        return ''
-
-    lines = text.splitlines()
-    first_index = next(
-        (index for index, line in enumerate(lines) if line.strip()),
-        None,
-    )
-    if first_index is None:
-        return ''
-
-    first_line = lines[first_index].strip()
-    if '] by ' in first_line:
-        # Compatibility with the old format: the commit message followed
-        # the author line on the next non-empty line.
-        for line in lines[first_index + 1:]:
-            if line.strip():
-                return line.strip()
-        return ''
-
-    if first_line.startswith('[') and '] ' in first_line:
-        return first_line.split('] ', 1)[1].strip()
-    return ''
-
-
-def _changelog_cache_needs_refresh(text, local_version):
-    """Detect an old-format, multi-entry, missing, or outdated cache."""
-    if not text:
-        return True
-
-    first_line = next(
-        (line.strip() for line in text.splitlines() if line.strip()),
-        '',
-    )
-    entry_count = sum(
-        line.startswith('[') for line in text.splitlines()
-    )
-    return (
-        '] by ' in first_line
-        or entry_count != 1
-        or _cached_changelog_version(text) != local_version
-    )
-
-
-def _clear_completed_update_marker():
-    """Remove the update notice only when it belongs to this installation."""
-    try:
-        with open(CHANGELOG_UPDATE_MARKER, 'r', encoding='utf-8') as source:
-            marker_version = source.read().strip()
-        if marker_version and marker_version == read_local_version():
-            os.remove(CHANGELOG_UPDATE_MARKER)
-    except OSError:
-        pass
-
-
-def _load_changelog_cache():
-    """Load only the local changelog cache; never make a network request."""
-    with _CHANGELOG_CACHE_LOCK:
-        if not _CHANGELOG_CACHE_STATE['loaded']:
-            local_file = './pref/changelog.txt'
-            try:
-                with open(local_file, 'r', encoding='utf-8') as source:
-                    cached_text = source.read()
-            except OSError:
-                cached_text = None
-
-            _CHANGELOG_CACHE_STATE['text'] = cached_text
-            _CHANGELOG_CACHE_STATE['loaded'] = True
-            qtwidgets.changelog_bridge.text_ready.emit(
-                cached_text
-                if cached_text is not None
-                else 'Loading changelog from GitHub...'
-            )
-            print('qtGUI: Finish: Sync changelog.')
-
-        return _CHANGELOG_CACHE_STATE['text']
-
-
-def _refresh_changelog(force=False):
-    """Refresh the remote changelog without holding up the cached display.
-
-    Force bypasses the ETag so an installation update cannot keep displaying
-    the previous release merely because its local cache is still young.
-    """
-    from .. import http_client
-    import time
-
-    cached_text = None
-    local_file = './pref/changelog.txt'
-    etag_file = './pref/changelog_etag.txt'
-
-    try:
-        try:
-            with open(local_file, 'r', encoding='utf-8') as source:
-                cached_text = source.read()
-        except OSError:
-            cached_text = None
-
-        local_version = read_local_version()
-        needs_refresh = _changelog_cache_needs_refresh(
-            cached_text,
-            local_version,
+        box = QMessageBox(getattr(qtwidgets, 'main_window', None))
+        box.setWindowTitle('LtMAO update')
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(
+            '<span style="font-size:14pt; font-weight:600;">'
+            + html.escape(f'Updated to {version}')
+            + '</span>'
         )
 
-        # GitHub's path filter returns only commits that changed the root
-        # version file, rather than every commit on the branch.
-        url = 'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&path=version&per_page=1'
-        headers = {}
-        if cached_text is not None and not force and not needs_refresh:
-            try:
-                with open(etag_file, 'r', encoding='utf-8') as source:
-                    etag = source.read().strip()
-                if etag:
-                    headers['If-None-Match'] = etag
-            except OSError:
-                pass
-
-        # After an update (or when the cache version differs from the
-        # installed version), verify the version file at the returned commit.
-        # GitHub's path-filtered commit listing can briefly lag just after a
-        # push; never accept that older result or consume the update marker.
-        verify_release = bool(local_version and (force or needs_refresh))
-        attempts = 4 if verify_release else 1
-        commits = None
-        response = None
-
-        for attempt in range(attempts):
-            request_url = url
-            request_headers = headers
-            if verify_release:
-                # Avoid an intermediary serving the previous path-query result.
-                request_url += f'&cache_bust={time.time_ns()}'
-                request_headers = {}
-
-            response = http_client.get(
-                request_url,
-                headers=request_headers,
-                timeout=(3, 10),
+        description = description.strip() if isinstance(description, str) else ''
+        if description:
+            formatted = html.escape(description)
+            formatted = formatted.replace('\r\n', '\n').replace('\r', '\n')
+            formatted = formatted.replace('\n', '<br>')
+            box.setInformativeText(
+                '<div style="font-size:9pt; margin-bottom:4px;">Changelog:</div>'
+                f'<div style="font-size:10pt;">{formatted}</div>'
             )
-            if response.status_code == 304:
-                if not verify_release and cached_text is not None:
-                    return True
-                if attempt + 1 < attempts:
-                    time.sleep(attempt + 1)
-                    continue
-                raise RuntimeError(
-                    'GitHub did not return a fresh version history during changelog refresh.'
-                )
 
-            response.raise_for_status()
-            commits = response.json()
-            if not verify_release:
-                break
-            if not commits:
-                raise RuntimeError(
-                    'GitHub returned no commit that changed the version file.'
-                )
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.setDefaultButton(QMessageBox.StandardButton.Ok)
+        box.setMinimumWidth(300)
+        box.setMaximumWidth(440)
+        box.exec()
 
-            commit_sha = commits[0].get('sha', '')
-            if not commit_sha:
-                raise RuntimeError(
-                    'GitHub returned a version-changing commit without a SHA.'
-                )
-
-            version_response = http_client.get(
-                f'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/{commit_sha}/version',
-                timeout=(3, 10),
-            )
-            version_response.raise_for_status()
-            returned_version = version_response.text.strip()
-            if returned_version == local_version:
-                break
-
-            if attempt + 1 < attempts:
-                print(
-                    'get_changelog: GitHub version history has not caught up '
-                    f'with installed version {local_version}; retrying.'
-                )
-                time.sleep(attempt + 1)
-            else:
-                raise RuntimeError(
-                    'GitHub version history is still behind the installed '
-                    f'version {local_version}; keeping the previous changelog.'
-                )
-
-        entries = []
-        for item in commits:
-            commit = item['commit']
-            date = commit['author']['date'][:10]
-            message = commit['message'].strip()
-            subject, separator, body = message.partition('\n')
-
-            # Keep the release commit title and body, but omit author and time.
-            entry = f'[{date}] {subject.strip()}'
-            if separator and body.strip():
-                entry += f'\n\n{body.strip()}'
-            entries.append(entry)
-        full_changelog_text = '\n\n'.join(entries)
-
-        # Replace the cache atomically so an interrupted refresh cannot
-        # leave a partially written changelog.
-        os.makedirs('./pref', exist_ok=True)
-        temporary = local_file + '.tmp'
-        with open(temporary, 'w', encoding='utf-8') as output:
-            output.write(full_changelog_text)
-        os.replace(temporary, local_file)
-
-        # Save the ETag only after the corresponding changelog is safely stored.
-        etag = response.headers.get('ETag')
-        try:
-            if etag:
-                temporary = etag_file + '.tmp'
-                with open(temporary, 'w', encoding='utf-8') as output:
-                    output.write(etag)
-                os.replace(temporary, etag_file)
-            elif os.path.exists(etag_file):
-                os.remove(etag_file)
-        except OSError:
-            pass
-
-        # Keep the in-memory cache in step with the file. Otherwise a page
-        # opened later in this same session could restore the previous release.
-        with _CHANGELOG_CACHE_LOCK:
-            _CHANGELOG_CACHE_STATE['text'] = full_changelog_text
-            _CHANGELOG_CACHE_STATE['loaded'] = True
-
-        # Update the visible page only after the complete new text is ready.
-        qtwidgets.changelog_bridge.text_ready.emit(full_changelog_text)
-        _clear_completed_update_marker()
-        return True
-
-    except Exception as error:
-        print(f'get_changelog: Error: {error}; keeping the cached changelog.')
-        if cached_text is None:
-            qtwidgets.changelog_bridge.text_ready.emit(
-                'get_changelog: Error: Download changelog failed, no local changelog to read.'
-            )
-        return False
+        if on_closed is not None:
+            on_closed()
 
 
-def _refresh_changelog_after_update():
-    """Refresh once after installing a version, regardless of cache age."""
-    local_version = read_local_version()
-    try:
-        with open(CHANGELOG_UPDATE_MARKER, 'r', encoding='utf-8') as source:
-            marker_version = source.read().strip()
-    except OSError:
-        marker_version = ''
+    QTimer.singleShot(0, show)
 
-    if marker_version and marker_version != local_version:
-        # Ignore a marker left behind by a different installation version.
-        try:
-            os.remove(CHANGELOG_UPDATE_MARKER)
-        except OSError:
-            pass
-        marker_version = ''
-
-    cached_text = _CHANGELOG_CACHE_STATE['text']
-    cache_outdated = (
-        cached_text is not None
-        and _changelog_cache_needs_refresh(cached_text, local_version)
-    )
-    if marker_version == local_version or cache_outdated:
-        # A failed request leaves the marker (or version mismatch) intact.
-        # Retry once in this same background worker so a short GitHub indexing
-        # delay does not require the user to restart LtMAO manually.
-        if not _refresh_changelog(force=True):
-            import time
-            time.sleep(5)
-            _refresh_changelog(force=True)
-
-
-def sync_changelog():
-    """Refresh the remote changelog only when the Changelog page is opened."""
-    import time
-
-    cached_text = _load_changelog_cache()
-    local_version = read_local_version()
-    needs_refresh = _changelog_cache_needs_refresh(
-        cached_text,
-        local_version,
-    )
-
-    local_file = './pref/changelog.txt'
-    if not needs_refresh:
-        try:
-            cache_age = max(0.0, time.time() - os.path.getmtime(local_file))
-        except OSError:
-            cache_age = CHANGELOG_CACHE_MAX_AGE + 1
-
-        if cache_age < CHANGELOG_CACHE_MAX_AGE:
-            return
-
-    # The potentially slow HTTP request never holds up the cached display.
-    helper.SafeThread.start('sync_changelog_refresh', _refresh_changelog)
 
 # events
 def prepare_theme():
@@ -942,48 +660,20 @@ def build_initial_page():
         traceback.print_exc()
 
 def write_startup_lines(replay_early_output):
-    """Put the lines already known at launch into the log panel before the
-    window is painted, so they are there as soon as it appears."""
+    """Replay early log output before the first window frame is painted."""
     if replay_early_output is not None:
         replay_early_output()
-    try:
-        # Only reads the small local cache; no network.
-        _load_changelog_cache()
-    except Exception as error:
-        print(f'qtGUI: Error: Read changelog cache: {error}')
     qtwidgets.log.flush()    # instead of waiting for the flush timer
+
 
 def after_window_shown():
     # The remaining pages are imported and built later, one per idle tick.
     control.start_background_prepare()
 
-    # An update marker takes precedence over the ordinary 15-minute cache.
-    # Also detect a version/cache mismatch if an older updater failed to write
-    # the marker. The actual request and file writes stay on a worker thread.
-    cached_text = _CHANGELOG_CACHE_STATE['text']
-    marker_pending = os.path.isfile(CHANGELOG_UPDATE_MARKER)
-    cache_outdated = (
-        cached_text is not None
-        and _changelog_cache_needs_refresh(
-            cached_text,
-            getattr(qtwidgets, 'local_version', '') or read_local_version(),
-        )
-    )
-    if marker_pending or cache_outdated:
-        refresh_worker = helper.SafeThread.cached.get('sync_changelog_refresh')
-        if refresh_worker is None or not refresh_worker.is_alive():
-            helper.SafeThread.start(
-                'sync_changelog_refresh',
-                _refresh_changelog_after_update,
-            )
-
-    # on_shown has already launched hash syncing. The updater module is only
-    # imported now, so it does not slow down building the window; its check
-    # starts as soon as the import is done.
+    # Import the updater only after the window is visible; its startup check
+    # starts independently and never holds up construction of the main window.
     qtwidgets.updater_import_bridge.preload()
     qtwidgets.updater_import_bridge.mark_window_visible()
-
-
 
 
 # builds
@@ -1005,8 +695,6 @@ def build_app(on_shown=None):
         QCoreApplication.addLibraryPath(pyside_plugins)
 
     app.aboutToQuit.connect(cleanup_bnk_tool)
-    qtwidgets.changelog_text = ''
-    qtwidgets.changelog_bridge = ChangelogBridge()
     qtwidgets.version_bridge = VersionBridge()
     qtwidgets.updater_import_bridge = UpdaterImportBridge()
     setup_application_style(app)
@@ -1455,20 +1143,6 @@ def build_status_bar(widget: QWidget, layout: QBoxLayout):
         event.accept()
     statusbar.mousePressEvent = mousePressEvent
     layout.addWidget(statusbar, stretch=94)
-
-    changelog_button = QToolButton()
-    changelog_button.setObjectName('statusBarActionButton')
-    changelog_button.setText('📑 Changelog')
-    changelog_button.setCheckable(True)
-    content_widget = QWidget()
-    content_widget.setVisible(False)
-    qtwidgets.content_layout.addWidget(content_widget, stretch=99)
-    c = control.Control('', 101, lambda widget: control.build_changelog(widget))
-    c.widget = changelog_button
-    c.content = content_widget
-    control.all.append(c)
-    changelog_button.clicked.connect(lambda event, page_id=101: control.on_page_id_changed(event, page_id))
-    layout.addWidget(changelog_button, stretch=3)
 
     setting_button = QToolButton()
     setting_button.setObjectName('statusBarActionButton')

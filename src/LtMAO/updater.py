@@ -72,9 +72,10 @@ class UpdateError(Exception):
 
 
 class Release:
-    def __init__(self, sha, version):
+    def __init__(self, sha, version, description=''):
         self.sha = sha
         self.version = version
+        self.description = description.strip() if isinstance(description, str) else ''
         # {path: {blob_sha, ...}} for files shipped by the few releases before
         # this one. Lets the updater remove files that were dropped even when
         # the install has no record of having received them.
@@ -307,6 +308,17 @@ def _earlier_release_files(objects, release_sha, limit=EARLIER_RELEASES):
     return found
 
 
+def _commit_description(content):
+    """Return the release commit's body, excluding its one-line subject."""
+    _headers, separator, message = content.partition(b'\n\n')
+    if not separator:
+        return ''
+    _subject, newline, description = message.partition(b'\n')
+    if not newline:
+        return ''
+    return description.decode('utf-8', 'replace').strip()
+
+
 def find_release(session=None):
     """Return (Release, {path: blob_sha}) for the newest release on the branch.
 
@@ -336,7 +348,11 @@ def find_release(session=None):
     # The version file we will install must be the one that was advertised.
     if bytes_blob_sha1(response.content) != tree.get(VERSION_FILE):
         raise UpdateError('The release version file failed verification.')
-    release = Release(sha, version)
+    commit_object = objects.get(sha)
+    if commit_object is None or commit_object[0] != b'commit':
+        raise UpdateError('The release commit is missing from the fetched history.')
+    description = _commit_description(commit_object[1])
+    release = Release(sha, version, description)
     release.earlier_files = _earlier_release_files(objects, sha)
     return release, tree
 
@@ -553,6 +569,12 @@ def stage_update(root, plan, session=None, progress=None):
         json.dump(plan.manifest, f)
     with open(os.path.join(directory, 'delete.txt'), 'w', encoding='utf-8', newline='') as f:
         f.write(''.join(p.replace('/', '\\') + '\r\n' for p in plan.deletes))
+    with open(os.path.join(directory, 'update_notice.json'), 'w', encoding='utf-8') as f:
+        json.dump(
+            {'version': release.version, 'description': release.description},
+            f,
+            ensure_ascii=False,
+        )
     files = {}
     for path, _blob in plan.downloads:
         files[path] = os.path.getsize(_staged_path(directory, path))
@@ -560,6 +582,7 @@ def stage_update(root, plan, session=None, progress=None):
         json.dump({
             'sha': release.sha,
             'version': release.version,
+            'description': release.description,
             'files': files,
         }, f)
     return directory
@@ -583,7 +606,27 @@ def find_ready_update(root):
                 and os.path.getsize(_staged_path(directory, path)) == size
                 for path, size in files.items()
             ):
-                return Release(sha, info.get('version', '')), directory
+                release = Release(
+                    sha,
+                    info.get('version', ''),
+                    info.get('description', ''),
+                )
+                # Older staged updates predate the notice file. Recreate it
+                # from their verified release metadata before applying them.
+                with open(
+                    os.path.join(directory, 'update_notice.json'),
+                    'w',
+                    encoding='utf-8',
+                ) as notice:
+                    json.dump(
+                        {
+                            'version': release.version,
+                            'description': release.description,
+                        },
+                        notice,
+                        ensure_ascii=False,
+                    )
+                return release, directory
         except (OSError, ValueError, TypeError, AttributeError):
             continue
     return None
@@ -633,13 +676,13 @@ def build_helper_script(root, directory, pid, version):
         'copy /Y "%STAGE%\\manifest.json" "%ROOT%\\pref\\update_manifest.json" >nul',
         'if exist "%STAGE%\\version.new" copy /Y "%STAGE%\\version.new" "%ROOT%\\version" >nul',
         'if errorlevel 1 goto fail',
-        # Save a one-time notice for the relaunched GUI. Write it through a
-        # temporary file so the GUI never reads a partially copied version.
-        'if exist "%STAGE%\\version.new" copy /Y "%STAGE%\\version.new" "%ROOT%\\pref\\update_completed.txt.tmp" >nul',
-        'if exist "%STAGE%\\version.new" if errorlevel 1 echo WARNING: Could not write the changelog update marker.',
-        'if exist "%ROOT%\\pref\\update_completed.txt.tmp" move /Y "%ROOT%\\pref\\update_completed.txt.tmp" "%ROOT%\\pref\\update_completed.txt" >nul',
-        'if exist "%ROOT%\\pref\\update_completed.txt.tmp" echo WARNING: Could not finalize the changelog update marker.',
-        'if exist "%ROOT%\\pref\\update_completed.txt.tmp" del /F /Q "%ROOT%\\pref\\update_completed.txt.tmp" >nul 2>&1',
+        # Publish the verified release summary only after the version is installed.
+        # The temporary file prevents the GUI from reading a partial JSON marker.
+        'if exist "%STAGE%\\update_notice.json" copy /Y "%STAGE%\\update_notice.json" "%ROOT%\\pref\\update_notice.json.tmp" >nul',
+        'if exist "%STAGE%\\update_notice.json" if errorlevel 1 echo WARNING: Could not write the update notice.',
+        'if exist "%ROOT%\\pref\\update_notice.json.tmp" move /Y "%ROOT%\\pref\\update_notice.json.tmp" "%ROOT%\\pref\\update_notice.json" >nul',
+        'if exist "%ROOT%\\pref\\update_notice.json.tmp" echo WARNING: Could not finalize the update notice.',
+        'if exist "%ROOT%\\pref\\update_notice.json.tmp" del /F /Q "%ROOT%\\pref\\update_notice.json.tmp" >nul 2>&1',
         'rmdir /S /Q "%STAGE%" >nul 2>&1',
         'cd /d "%ROOT%"',
         'if exist "%ROOT%\\LtMAO.exe" (start "" "%ROOT%\\LtMAO.exe") else (start "" "%ROOT%\\cpy\\pythonw.exe" "%ROOT%\\src\\gui.py")',

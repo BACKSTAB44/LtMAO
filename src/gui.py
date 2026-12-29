@@ -106,25 +106,41 @@ class EarlyLog:
 
 
 def report_completed_update():
-    # The update helper writes this marker only after installing version.
-    # Consume it after the GUI log is connected so the confirmation appears
-    # once in the normal console/log panel, without delaying window creation.
-    completion_file = os.path.join(ROOT_DIR, 'pref', 'update_completed.txt')
-    try:
-        with open(completion_file, 'r', encoding='utf-8') as marker:
-            updated_version = marker.read().strip()
-    except OSError:
-        updated_version = ''
+    """Return a verified update notice; keep it until its popup is dismissed."""
+    notice_file = os.path.join(ROOT_DIR, 'pref', 'update_notice.json')
+    if not os.path.isfile(notice_file):
+        return None
 
-    if updated_version:
-        try:
-            os.remove(completion_file)
-        except OSError:
-            pass
-        print(
-            f'updater: Update completed successfully. '
-            f'Updated to version {updated_version}.'
-        )
+    import json
+
+    try:
+        with open(notice_file, 'r', encoding='utf-8') as marker:
+            data = json.load(marker)
+    except (OSError, ValueError, TypeError):
+        data = None
+
+    version = data.get('version') if isinstance(data, dict) else ''
+    description = data.get('description', '') if isinstance(data, dict) else ''
+    if not isinstance(version, str) or not version:
+        version = ''
+    if not isinstance(description, str):
+        description = ''
+
+    try:
+        with open(os.path.join(ROOT_DIR, 'version'), 'r', encoding='utf-8') as source:
+            installed_version = source.read().strip()
+    except OSError:
+        installed_version = ''
+
+    if version and version == installed_version:
+        return version, description, notice_file
+
+    # A stale or malformed marker must not produce a false update notification.
+    try:
+        os.remove(notice_file)
+    except OSError:
+        pass
+    return None
 
 
 def start_hash_sync():
@@ -220,7 +236,21 @@ if __name__ == '__main__':
             # Its first line is normally printed by now. A few ms of patience
             # otherwise, so it appears together with the window.
             first_report.wait(0.05)
-            report_completed_update()
+            notice = report_completed_update()
+            if notice:
+                version, description, notice_file = notice
+
+                def clear_notice():
+                    try:
+                        os.remove(notice_file)
+                    except OSError:
+                        pass
+
+                qtGUI.show_update_notice(
+                    version,
+                    description,
+                    on_closed=clear_notice,
+                )
             early_log.replay(sys.stdout)
 
         qtGUI.show(on_shown=on_shown)

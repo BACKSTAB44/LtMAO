@@ -56,6 +56,12 @@ def _begin_release_preparation(head):
     def work():
         try:
             preparation.result = updater.find_release(head=head)
+            try:
+                # Compare the local files now as well; the hashes are cached,
+                # so "Update now" does not have to read them again.
+                updater.local_blob_hashes(ROOT_DIR, sorted(preparation.result[1]))
+            except Exception:
+                pass  # the update itself compares them again
         except Exception as error:
             preparation.error = error
         finally:

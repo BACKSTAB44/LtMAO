@@ -213,13 +213,23 @@ def _export_ignore_rule_matches(path, is_directory, scope, pattern):
     if not candidate_parts:
         return False
 
+    # Most rules are plain names or paths. Compare those directly: wildcard
+    # matching every file against every rule made "Update now" slow to start.
+    literal = not ('*' in pattern or '?' in pattern or '[' in pattern)
+
     # A pattern without a slash is unanchored and matches a component at any
     # depth. A leading slash anchors even a slash-free pattern to this scope.
     if '/' not in pattern and not anchored:
+        if literal:
+            return pattern in candidate_parts
         return any(
             fnmatch.fnmatchcase(part, pattern)
             for part in candidate_parts
         )
+
+    if literal:
+        joined = '/'.join(candidate_parts)
+        return joined == pattern or joined.startswith(pattern + '/')
 
     # Check each path prefix so a matching directory also excludes everything
     # beneath it, without letting '*' consume path separators.
@@ -415,14 +425,24 @@ def _read_gitattributes(objects, session, commit_sha, path, blob_sha, cache):
     return content
 
 
-def read_release_tree(objects, commit_sha, session=None, attribute_cache=None):
-    """Return {path: blob_sha} for every installable, exportable file."""
+def read_release_tree(objects, commit_sha, session=None, attribute_cache=None,
+                      walked=None):
+    """Return {path: blob_sha} for every installable, exportable file.
+
+    `walked` is a set shared between calls: folders already listed by an earlier
+    call (same content, place and rules) are left out of the result.
+    """
     session = session or _session()
     attribute_cache = attribute_cache if attribute_cache is not None else {}
     tree_sha, _ = gitfetch.parse_commit(objects[commit_sha][1])
     files = {}
 
     def walk(sha, prefix, inherited_rules):
+        if walked is not None:
+            key = (sha, prefix, tuple(inherited_rules))
+            if key in walked:
+                return
+            walked.add(key)
         entry = objects.get(sha)
         if entry is None or entry[0] != b'tree':
             raise UpdateError('The release file list is incomplete.')
@@ -472,6 +492,7 @@ def _earlier_release_files(objects, release_sha, limit=EARLIER_RELEASES, session
     found = {}
     attribute_cache = attribute_cache if attribute_cache is not None else {}
     current = release_sha
+    walked = set()   # most folders are identical from one release to the next
     try:
         for _ in range(limit):
             parents = gitfetch.parse_commit(objects[current][1])[1]
@@ -480,7 +501,11 @@ def _earlier_release_files(objects, release_sha, limit=EARLIER_RELEASES, session
             current = _release_in_history(objects, parents[0])
             if not current:
                 break
-            for path, blob in read_release_tree(objects, current, session=session, attribute_cache=attribute_cache).items():
+            files = read_release_tree(
+                objects, current, session=session,
+                attribute_cache=attribute_cache, walked=walked,
+            )
+            for path, blob in files.items():
                 found.setdefault(path, set()).add(blob)
     except (KeyError, UpdateError, gitfetch.GitProtocolError):
         pass
@@ -508,6 +533,17 @@ def find_release(session=None, head=None):
     remote = gitfetch.GitRemote(session, f'{WEB_URL}/{REPO}.git', USER_AGENT)
     try:
         head = head or remote.ref_sha(f'refs/heads/{BRANCH}')
+
+        # Ask for the two small files while the history downloads. Both are
+        # checked against the release's own blob hashes before being trusted.
+        # (`version` cannot differ between the release commit and the head.)
+        pool = ThreadPoolExecutor(max_workers=2)
+        version_request, attributes_request = [
+            pool.submit(session.get, f'{RAW_URL}/{REPO}/{head}/{name}', timeout=(5, 15))
+            for name in (VERSION_FILE, '.gitattributes')
+        ]
+        pool.shutdown(wait=False)
+
         sha = objects = None
         for depth in HISTORY_DEPTHS:
             objects = remote.fetch_history(head, depth)
@@ -518,12 +554,18 @@ def find_release(session=None, head=None):
         raise UpdateError(f'Could not read the LtMAO release history: {error}')
     if not sha:
         raise UpdateError('Could not find the latest LtMAO release.')
-    response = session.get(f'{RAW_URL}/{REPO}/{sha}/{VERSION_FILE}', timeout=(5, 15))
+    response = version_request.result()
     response.raise_for_status()
     version = response.text.strip()
     if not version:
         raise UpdateError('The latest release has an empty version file.')
     attribute_cache = {}
+    try:
+        attributes = attributes_request.result()
+        attributes.raise_for_status()
+        attribute_cache[bytes_blob_sha1(attributes.content)] = attributes.content
+    except Exception:
+        pass  # read_release_tree downloads it if it is needed
     tree = read_release_tree(objects, sha, session=session, attribute_cache=attribute_cache)
     # The version file we will install must be the one that was advertised.
     if bytes_blob_sha1(response.content) != tree.get(VERSION_FILE):

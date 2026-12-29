@@ -135,7 +135,7 @@ def ask_update_dialog(parent, current, new):
     box.setIcon(QMessageBox.Icon.Information)
     box.setText(f'🆕 New version available: {new}')
     box.setInformativeText(
-        f'Your settings/hashes will be kept.\n\n'
+        f'Your settings will be kept.\n\n'
         'Do you want to update?'
     )
 

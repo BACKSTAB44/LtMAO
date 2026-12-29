@@ -658,7 +658,7 @@ def _next_changelog_page(response):
 
 def _format_release_notes(item):
     commit = item['commit']
-    message_lines = commit['message'].replace('\\r', '').split('\\n')
+    message_lines = commit['message'].replace('\r', '').split('\n')
     subject = message_lines[0].strip()
     commit_date = (
         commit.get('author', {}).get('date')
@@ -672,7 +672,7 @@ def _format_release_notes(item):
     if descriptions:
         lines.append('')
         lines.extend(f'- *{line}*' for line in descriptions)
-    return '\\n'.join(lines)
+    return '\n'.join(lines)
 
 
 def _refresh_changelog():
@@ -741,7 +741,7 @@ def _refresh_changelog():
 
             for item in commits:
                 commit = item.get('commit') or {}
-                subject = (commit.get('message') or '').split('\\n', 1)[0].strip()
+                subject = (commit.get('message') or '').split('\n', 1)[0].strip()
                 if subject == local_version:
                     release = item
                     break

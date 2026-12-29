@@ -659,7 +659,6 @@ def _next_changelog_page(response):
 def _format_release_notes(item):
     commit = item['commit']
     message_lines = commit['message'].replace('\r', '').split('\n')
-    subject = message_lines[0].strip()
     commit_date = (
         commit.get('author', {}).get('date')
         or commit.get('committer', {}).get('date')
@@ -667,12 +666,22 @@ def _format_release_notes(item):
     )
     date = commit_date[:10]
 
-    lines = [f'**[{date}]**', '', subject]
-    descriptions = [line.strip() for line in message_lines[1:] if line.strip()]
-    if descriptions:
-        lines.append('')
-        lines.extend(f'- *{line}*' for line in descriptions)
-    return '\n'.join(lines)
+    # The version commit subject is the version number, not release notes.
+    # Show only its description, as plain text without list markers or emphasis.
+    descriptions = []
+    for line in message_lines[1:]:
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(('- ', '* ', '• ')):
+            line = line[2:].strip()
+        if line:
+            descriptions.append(line)
+
+    lines = [f'**[{date}]**', '']
+    # Markdown's two trailing spaces preserve line breaks without bullets.
+    lines.extend(f'{line}  ' for line in descriptions)
+    return '\n'.join(lines).rstrip()
 
 
 def _refresh_changelog():

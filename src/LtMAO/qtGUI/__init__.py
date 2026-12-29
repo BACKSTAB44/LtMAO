@@ -873,9 +873,13 @@ def _refresh_changelog_after_update():
         and _changelog_cache_needs_refresh(cached_text, local_version)
     )
     if marker_version == local_version or cache_outdated:
-        # A failed request leaves the marker (or version mismatch) intact,
-        # allowing the next launch to retry without affecting normal starts.
-        _refresh_changelog(force=True)
+        # A failed request leaves the marker (or version mismatch) intact.
+        # Retry once in this same background worker so a short GitHub indexing
+        # delay does not require the user to restart LtMAO manually.
+        if not _refresh_changelog(force=True):
+            import time
+            time.sleep(5)
+            _refresh_changelog(force=True)
 
 
 def sync_changelog():

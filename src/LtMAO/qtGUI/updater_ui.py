@@ -40,7 +40,9 @@ def _begin_release_preparation(head):
 
     with _preparation_lock:
         existing = _preparations.get(head)
-        if existing is not None:
+        if existing is not None and (
+            not existing.ready.is_set() or existing.error is None
+        ):
             return existing
 
         preparation = _ReleasePreparation(head)

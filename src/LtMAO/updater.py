@@ -638,6 +638,7 @@ def build_helper_script(root, directory, pid, version):
         'if exist "%STAGE%\\version.new" copy /Y "%STAGE%\\version.new" "%ROOT%\\pref\\update_completed.txt.tmp" >nul',
         'if exist "%STAGE%\\version.new" if errorlevel 1 echo WARNING: Could not write the changelog update marker.',
         'if exist "%ROOT%\\pref\\update_completed.txt.tmp" move /Y "%ROOT%\\pref\\update_completed.txt.tmp" "%ROOT%\\pref\\update_completed.txt" >nul',
+        'if exist "%ROOT%\\pref\\update_completed.txt.tmp" echo WARNING: Could not finalize the changelog update marker.',
         'if exist "%ROOT%\\pref\\update_completed.txt.tmp" del /F /Q "%ROOT%\\pref\\update_completed.txt.tmp" >nul 2>&1',
         'rmdir /S /Q "%STAGE%" >nul 2>&1',
         'cd /d "%ROOT%"',

@@ -601,9 +601,11 @@ def show_update_notice(version, description='', on_closed=None):
             + '</span>'
         )
 
-        description = description.strip() if isinstance(description, str) else ''
-        if description:
-            formatted = html.escape(description)
+        display_description = (
+            description.strip() if isinstance(description, str) else ''
+        )
+        if display_description:
+            formatted = html.escape(display_description)
             formatted = formatted.replace('\r\n', '\n').replace('\r', '\n')
             formatted = formatted.replace('\n', '<br>')
             box.setInformativeText(

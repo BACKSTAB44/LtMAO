@@ -239,7 +239,7 @@ class HashUpdateBridge(QObject):
 
 # main
 def show(on_shown=None):
-    """Build and run the GUI, invoking on_shown after the main window appears."""
+    """Build and run the GUI, calling on_shown once the log panel is connected."""
     build_app(on_shown)
 
 # utils
@@ -741,7 +741,7 @@ def before_main_window():
 
 def after_main_window():
     # The log page is created eagerly so logging works from the first frame.
-    log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
+    qtwidgets.log = log.link_main_window(qtwidgets.logbox, qtwidgets.statusbar)
 
 def build_initial_page():
     """Build the saved tool page before the window is first painted, so the
@@ -759,13 +759,21 @@ def build_initial_page():
         print('qtGUI: Error: Could not build the first page:')
         traceback.print_exc()
 
+def write_startup_lines(replay_early_output):
+    """Put the lines already known at launch into the log panel before the
+    window is painted, so they are there as soon as it appears."""
+    if replay_early_output is not None:
+        replay_early_output()
+    try:
+        # Only reads the small local cache; no network.
+        _load_changelog_cache()
+    except Exception as error:
+        print(f'qtGUI: Error: Read changelog cache: {error}')
+    qtwidgets.log.flush()    # instead of waiting for the flush timer
+
 def after_window_shown():
     # The remaining pages are imported and built later, one per idle tick.
     control.start_background_prepare()
-
-    # Load the small local changelog cache in parallel. This does not make a
-    # network request; the remote refresh still waits until the page is opened.
-    helper.SafeThread.start('load_changelog_cache', _load_changelog_cache)
 
     # on_shown has already launched hash syncing. The updater module is only
     # imported now, so it does not slow down building the window; its check
@@ -815,11 +823,10 @@ def build_app(on_shown=None):
             build_main_window(window)
             after_main_window()
             build_initial_page()
+            write_startup_lines(on_shown)
 
             window.show_restored()
             window.activateWindow()
-            if on_shown is not None:
-                on_shown()
             after_window_shown()
         except Exception as error:
             import traceback

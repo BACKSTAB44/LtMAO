@@ -79,4 +79,5 @@ def link_main_window(logbox, statusbar):
     writer = Writer()
     sys.stdout = writer
     sys.stderr = writer
+    return log
 

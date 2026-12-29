@@ -14,6 +14,9 @@ HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
 CDTB_SYNC_INTERVAL_SECONDS = 6 * 60 * 60
 _HASH_INIT_LOCK = threading.Lock()
 
+# The GUI waits a moment for this, so the line is there when the window opens.
+on_first_report = None
+
 def _startup_log(message):
     """Write a hash-sync message when the application's log is available."""
     stream = getattr(sys, 'stdout', None)
@@ -24,6 +27,8 @@ def _startup_log(message):
         stream.flush()
     except Exception:
         pass
+    if on_first_report is not None:
+        on_first_report()
 
 
 class _SyncLog:

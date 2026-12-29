@@ -128,13 +128,17 @@ def report_completed_update():
 
 
 def start_hash_sync():
-    """Start CDTB hash downloads in the background."""
+    """Start CDTB hash downloads in the background. Returns an event that is
+    set once the sync has printed its first line."""
     import threading
     import traceback
+
+    first_report = threading.Event()
 
     def sync_hashes():
         try:
             from LtMAO import hash_helper
+            hash_helper.on_first_report = first_report.set
             hash_helper.init()
             hash_helper.CDTBHashes.sync_all()
         except Exception:
@@ -145,6 +149,8 @@ def start_hash_sync():
                     output.write(traceback.format_exc())
             except OSError:
                 pass
+        finally:
+            first_report.set()
 
     worker = threading.Thread(
         target=sync_hashes,
@@ -152,6 +158,7 @@ def start_hash_sync():
         daemon=True,
     )
     worker.start()
+    return first_report
 
 
 def report_startup_error(error):
@@ -201,7 +208,7 @@ if __name__ == '__main__':
         # waiting for it. Its messages are shown once the log panel exists.
         early_log = EarlyLog()
         sys.stdout = early_log
-        start_hash_sync()
+        first_report = start_hash_sync()
 
         # Import the first page's modules while Qt and the window are built.
         from LtMAO import launch_prewarm
@@ -210,6 +217,9 @@ if __name__ == '__main__':
         from LtMAO import qtGUI
 
         def on_shown():
+            # Its first line is normally printed by now. A few ms of patience
+            # otherwise, so it appears together with the window.
+            first_report.wait(0.05)
             report_completed_update()
             early_log.replay(sys.stdout)
 

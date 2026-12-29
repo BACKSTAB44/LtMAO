@@ -313,13 +313,11 @@ def _save_update_check_cache(root, sha, version):
             pass
 
 
-def remote_branch_version(session=None, root=None):
-    """Return the current branch version without downloading its history/tree.
+def remote_branch_state(session=None, root=None):
+    """Return (branch_sha, version) using the lightweight startup check.
 
-    The branch SHA is always checked live. If it has not changed since the last
-    successful check, the cached version is already authoritative for that
-    immutable commit. Otherwise, read only the version file at the new SHA.
-    The full history/tree lookup remains in find_release() for actual updates.
+    The SHA is useful to resolve the exact release commit later without
+    issuing another branch lookup after the user accepts an update.
     """
     session = session or _session()
     root = os.path.abspath(root or os.getcwd())
@@ -332,7 +330,7 @@ def remote_branch_version(session=None, root=None):
     cache = _load_update_check_cache(root)
     cached_version = cache.get('version')
     if cache.get('sha') == head and isinstance(cached_version, str) and cached_version:
-        return cached_version
+        return head, cached_version
 
     response = session.get(
         f'{RAW_URL}/{REPO}/{head}/{VERSION_FILE}',
@@ -344,8 +342,12 @@ def remote_branch_version(session=None, root=None):
         raise UpdateError('The latest LtMAO version file is empty.')
 
     _save_update_check_cache(root, head, version)
-    return version
+    return head, version
 
+
+def remote_branch_version(session=None, root=None):
+    """Return only the current branch version (compatibility helper)."""
+    return remote_branch_state(session, root)[1]
 
 def _tree_lookup(objects, tree_sha, name):
     entry = objects.get(tree_sha)
@@ -496,7 +498,7 @@ def _commit_description(content):
     return description.decode('utf-8', 'replace').strip()
 
 
-def find_release(session=None):
+def find_release(session=None, head=None):
     """Return (Release, {path: blob_sha}) for the newest release on the branch.
 
     The release is the last commit that changed `version`; later commits are
@@ -505,7 +507,7 @@ def find_release(session=None):
     session = session or _session()
     remote = gitfetch.GitRemote(session, f'{WEB_URL}/{REPO}.git', USER_AGENT)
     try:
-        head = remote.ref_sha(f'refs/heads/{BRANCH}')
+        head = head or remote.ref_sha(f'refs/heads/{BRANCH}')
         sha = objects = None
         for depth in HISTORY_DEPTHS:
             objects = remote.fetch_history(head, depth)
@@ -901,7 +903,7 @@ def launch_apply_helper(root, directory, version):
 
 # ---------------------------------------------------------------- high level
 
-def prepare_update(root, repair=False, session=None, progress=None):
+def prepare_update(root, repair=False, session=None, progress=None, prepared=None):
     """Find the newest release and stage whatever is needed to install it.
 
     Returns (release, stage_directory), or (release, None) when this
@@ -912,7 +914,7 @@ def prepare_update(root, repair=False, session=None, progress=None):
         raise UpdateError(
             'This LtMAO is a git checkout; update it with "git pull" instead.'
         )
-    release, tree = find_release(session)
+    release, tree = prepared if prepared is not None else find_release(session)
     local_version = read_version(root)
     if local_version == release.version and not repair:
         return release, None

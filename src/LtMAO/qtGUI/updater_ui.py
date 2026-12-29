@@ -4,6 +4,7 @@ All network and disk work happens on worker threads; Qt widgets are only
 touched on the GUI thread through queued signals.
 """
 import os
+import threading
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 from PySide6.QtWidgets import QMessageBox, QPushButton
@@ -20,6 +21,57 @@ KEY_AUTO = 'updater.auto_update'         # default: off
 qtwidgets = None          # set by qtGUI before use
 _bridge = None
 _state = {'pending': None}
+_preparation_lock = threading.Lock()
+_preparations = {}
+
+
+class _ReleasePreparation:
+    def __init__(self, head):
+        self.head = head
+        self.ready = threading.Event()
+        self.result = None
+        self.error = None
+
+
+def _begin_release_preparation(head):
+    """Resolve release metadata in the background while the popup is visible."""
+    if not head:
+        return None
+
+    with _preparation_lock:
+        existing = _preparations.get(head)
+        if existing is not None:
+            return existing
+
+        preparation = _ReleasePreparation(head)
+        _preparations[head] = preparation
+
+        # Keep only the active head and any in-flight older preparation.
+        for old_head, old in list(_preparations.items()):
+            if old_head != head and old.ready.is_set():
+                del _preparations[old_head]
+
+    def work():
+        try:
+            _log('Preparing release information in the background...')
+            preparation.result = updater.find_release(head=head)
+        except Exception as error:
+            preparation.error = error
+        finally:
+            preparation.ready.set()
+
+    try:
+        worker = threading.Thread(
+            target=work,
+            name='ltmao-release-preparation',
+            daemon=True,
+        )
+        worker.start()
+    except Exception as error:
+        preparation.error = error
+        preparation.ready.set()
+
+    return preparation
 
 
 def check_enabled():
@@ -48,7 +100,7 @@ def update_pending():
 # ------------------------------------------------------------------ bridge
 
 class UpdateBridge(QObject):
-    available = Signal(str, str)     # current version, new version
+    available = Signal(str, str, str)  # current version, new version, branch SHA
     restart_now = Signal()           # staged update is ready: install and restart
     message = Signal(str, str)       # title, text
     up_to_date = Signal(str)         # version; manual check only
@@ -66,12 +118,17 @@ class UpdateBridge(QObject):
     def _parent(self):
         return getattr(qtwidgets, 'main_window', None)
 
-    @Slot(str, str)
-    def on_available(self, current, new):
+    @Slot(str, str, str)
+    def on_available(self, current, new, head):
+        # Resolve the release commit and filtered file list while the popup is
+        # visible. If the user clicks immediately, the staging worker waits for
+        # this preparation rather than repeating the network lookup.
+        preparation = _begin_release_preparation(head)
+
         # Automatic mode takes the exact same action as the popup's Update now
         # button, without displaying the dialog.
         if auto_enabled():
-            start_update(repair=False)
+            start_update(repair=False, preparation=preparation)
             return
 
         # The update notification must never be hidden behind a minimized or
@@ -83,7 +140,7 @@ class UpdateBridge(QObject):
 
         choice = ask_update_dialog(parent, current, new)
         if choice == 'update':
-            start_update(repair=False)
+            start_update(repair=False, preparation=preparation)
 
     @Slot()
     def on_restart_now(self):
@@ -167,10 +224,24 @@ def _log(text):
     print(f'updater: {text}')
 
 
-def _stage(repair):
-    """Worker body: download and verify an update. Returns the release or None."""
+def _stage(repair, preparation=None):
+    """Download and verify an update, reusing pre-resolved release metadata."""
+    prepared = None
+    if not repair and preparation is not None:
+        if not preparation.ready.is_set():
+            _log('Waiting for release information to finish preparing...')
+        preparation.ready.wait()
+        if preparation.error is not None:
+            raise preparation.error
+        if preparation.result is None:
+            raise updater.UpdateError('Could not prepare the release information.')
+        prepared = preparation.result
+
     release, directory = updater.prepare_update(
-        ROOT_DIR, repair=repair, progress=_log
+        ROOT_DIR,
+        repair=repair,
+        progress=_log,
+        prepared=prepared,
     )
     if directory is None:
         return release, False
@@ -190,7 +261,7 @@ def startup_check():
     try:
         # Resolve the live branch SHA, then read version from that immutable
         # commit so a stale raw branch-cache can never trigger a false popup.
-        remote = updater.remote_branch_version()
+        head, remote = updater.remote_branch_state()
     except Exception as error:
         _log(f'Could not check for updates: {error}')
         return
@@ -203,7 +274,7 @@ def startup_check():
     qtwidgets.version_bridge.title_ready.emit(
         f' LtMAO-nxt V{local} - New version available: {remote}'
     )
-    _bridge.available.emit(local, remote)
+    _bridge.available.emit(local, remote, head)
 
 
 def _resume_pending_if_any():
@@ -235,15 +306,15 @@ def manual_check():
         if remote == local:
             _bridge.ask_repair.emit()
         else:
-            _bridge.available.emit(local, remote)
+            _bridge.available.emit(local, remote, head)
 
     helper.SafeThread.start('update_check', work)
 
 
-def start_update(repair):
+def start_update(repair, preparation=None):
     def work():
         try:
-            release, staged = _stage(repair)
+            release, staged = _stage(repair, preparation)
         except Exception as error:
             _log(f'Update failed: {error}')
             _bridge.message.emit(

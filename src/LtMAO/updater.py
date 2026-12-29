@@ -633,9 +633,12 @@ def build_helper_script(root, directory, pid, version):
         'copy /Y "%STAGE%\\manifest.json" "%ROOT%\\pref\\update_manifest.json" >nul',
         'if exist "%STAGE%\\version.new" copy /Y "%STAGE%\\version.new" "%ROOT%\\version" >nul',
         'if errorlevel 1 goto fail',
-        # Save a one-time notice for the relaunched GUI. Repair-only runs do
-        # not contain version.new and therefore do not create this notice.
-        'if exist "%STAGE%\\version.new" copy /Y "%STAGE%\\version.new" "%ROOT%\\pref\\update_completed.txt" >nul 2>&1',
+        # Save a one-time notice for the relaunched GUI. Write it through a
+        # temporary file so the GUI never reads a partially copied version.
+        'if exist "%STAGE%\\version.new" copy /Y "%STAGE%\\version.new" "%ROOT%\\pref\\update_completed.txt.tmp" >nul',
+        'if exist "%STAGE%\\version.new" if errorlevel 1 echo WARNING: Could not write the changelog update marker.',
+        'if exist "%ROOT%\\pref\\update_completed.txt.tmp" move /Y "%ROOT%\\pref\\update_completed.txt.tmp" "%ROOT%\\pref\\update_completed.txt" >nul',
+        'if exist "%ROOT%\\pref\\update_completed.txt.tmp" del /F /Q "%ROOT%\\pref\\update_completed.txt.tmp" >nul 2>&1',
         'rmdir /S /Q "%STAGE%" >nul 2>&1',
         'cd /d "%ROOT%"',
         'if exist "%ROOT%\\LtMAO.exe" (start "" "%ROOT%\\LtMAO.exe") else (start "" "%ROOT%\\cpy\\pythonw.exe" "%ROOT%\\src\\gui.py")',

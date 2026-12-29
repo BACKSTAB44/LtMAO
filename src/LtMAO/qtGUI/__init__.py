@@ -602,9 +602,67 @@ def read_local_version():
 
 
 CHANGELOG_CACHE_MAX_AGE = 15 * 60  # refresh at most once every 15 minutes
+CHANGELOG_UPDATE_MARKER = './pref/update_completed.txt'
 
 _CHANGELOG_CACHE_LOCK = threading.Lock()
 _CHANGELOG_CACHE_STATE = {'loaded': False, 'text': None}
+
+
+def _cached_changelog_version(text):
+    """Return the release version represented by the first cached entry."""
+    if not text:
+        return ''
+
+    lines = text.splitlines()
+    first_index = next(
+        (index for index, line in enumerate(lines) if line.strip()),
+        None,
+    )
+    if first_index is None:
+        return ''
+
+    first_line = lines[first_index].strip()
+    if '] by ' in first_line:
+        # Compatibility with the old format: the commit message followed
+        # the author line on the next non-empty line.
+        for line in lines[first_index + 1:]:
+            if line.strip():
+                return line.strip()
+        return ''
+
+    if first_line.startswith('[') and '] ' in first_line:
+        return first_line.split('] ', 1)[1].strip()
+    return ''
+
+
+def _changelog_cache_needs_refresh(text, local_version):
+    """Detect an old-format, multi-entry, missing, or outdated cache."""
+    if not text:
+        return True
+
+    first_line = next(
+        (line.strip() for line in text.splitlines() if line.strip()),
+        '',
+    )
+    entry_count = sum(
+        line.startswith('[') for line in text.splitlines()
+    )
+    return (
+        '] by ' in first_line
+        or entry_count != 1
+        or _cached_changelog_version(text) != local_version
+    )
+
+
+def _clear_completed_update_marker():
+    """Remove the update notice only when it belongs to this installation."""
+    try:
+        with open(CHANGELOG_UPDATE_MARKER, 'r', encoding='utf-8') as source:
+            marker_version = source.read().strip()
+        if marker_version and marker_version == read_local_version():
+            os.remove(CHANGELOG_UPDATE_MARKER)
+    except OSError:
+        pass
 
 
 def _load_changelog_cache():
@@ -630,8 +688,12 @@ def _load_changelog_cache():
         return _CHANGELOG_CACHE_STATE['text']
 
 
-def _refresh_changelog():
-    """Refresh the remote changelog without holding up the cached display."""
+def _refresh_changelog(force=False):
+    """Refresh the remote changelog without holding up the cached display.
+
+    Force bypasses the ETag so an installation update cannot keep displaying
+    the previous release merely because its local cache is still young.
+    """
     from .. import http_client
 
     cached_text = None
@@ -645,21 +707,17 @@ def _refresh_changelog():
         except OSError:
             cached_text = None
 
-        # Refresh an existing cache once when it still uses the old
-        # timestamp/author format. All normal cache and ETag behavior remains.
-        first_line = cached_text.partition('\n')[0] if cached_text else ''
-        cached_entries = sum(
-            line.startswith('[') for line in cached_text.splitlines()
-        ) if cached_text else 0
-        # The previous format stored the whole version-file history. Treat
-        # any multi-entry cache as stale so it is replaced by the latest one.
-        needs_reformat = '] by ' in first_line or cached_entries != 1
+        local_version = read_local_version()
+        needs_refresh = _changelog_cache_needs_refresh(
+            cached_text,
+            local_version,
+        )
 
         # GitHub's path filter returns only commits that changed the root
         # version file, rather than every commit on the branch.
         url = 'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&path=version&per_page=1'
         headers = {}
-        if cached_text is not None and not needs_reformat:
+        if cached_text is not None and not force and not needs_refresh:
             try:
                 with open(etag_file, 'r', encoding='utf-8') as source:
                     etag = source.read().strip()
@@ -670,7 +728,8 @@ def _refresh_changelog():
 
         response = http_client.get(url, headers=headers, timeout=(3, 10))
         if response.status_code == 304 and cached_text is not None:
-            return
+            _clear_completed_update_marker()
+            return True
         if response.status_code == 304:
             # The ETag outlived its local data. Retry once without a condition.
             response = http_client.get(url, timeout=(3, 10))
@@ -712,8 +771,16 @@ def _refresh_changelog():
         except OSError:
             pass
 
+        # Keep the in-memory cache in step with the file. Otherwise a page
+        # opened later in this same session could restore the previous release.
+        with _CHANGELOG_CACHE_LOCK:
+            _CHANGELOG_CACHE_STATE['text'] = full_changelog_text
+            _CHANGELOG_CACHE_STATE['loaded'] = True
+
         # Update the visible page only after the complete new text is ready.
         qtwidgets.changelog_bridge.text_ready.emit(full_changelog_text)
+        _clear_completed_update_marker()
+        return True
 
     except Exception as error:
         print(f'get_changelog: Error: {error}; keeping the cached changelog.')
@@ -721,6 +788,35 @@ def _refresh_changelog():
             qtwidgets.changelog_bridge.text_ready.emit(
                 'get_changelog: Error: Download changelog failed, no local changelog to read.'
             )
+        return False
+
+
+def _refresh_changelog_after_update():
+    """Refresh once after installing a version, regardless of cache age."""
+    local_version = read_local_version()
+    try:
+        with open(CHANGELOG_UPDATE_MARKER, 'r', encoding='utf-8') as source:
+            marker_version = source.read().strip()
+    except OSError:
+        marker_version = ''
+
+    if marker_version and marker_version != local_version:
+        # Ignore a marker left behind by a different installation version.
+        try:
+            os.remove(CHANGELOG_UPDATE_MARKER)
+        except OSError:
+            pass
+        marker_version = ''
+
+    cached_text = _CHANGELOG_CACHE_STATE['text']
+    cache_outdated = (
+        cached_text is not None
+        and _changelog_cache_needs_refresh(cached_text, local_version)
+    )
+    if marker_version == local_version or cache_outdated:
+        # A failed request leaves the marker (or version mismatch) intact,
+        # allowing the next launch to retry without affecting normal starts.
+        _refresh_changelog(force=True)
 
 
 def sync_changelog():
@@ -728,17 +824,14 @@ def sync_changelog():
     import time
 
     cached_text = _load_changelog_cache()
-
-    # A legacy cache must be refreshed once so the new presentation is visible
-    # immediately; after that, the existing 15-minute cache policy is unchanged.
-    first_line = cached_text.partition('\n')[0] if cached_text else ''
-    cached_entries = sum(
-        line.startswith('[') for line in cached_text.splitlines()
-    ) if cached_text else 0
-    needs_reformat = '] by ' in first_line or cached_entries != 1
+    local_version = read_local_version()
+    needs_refresh = _changelog_cache_needs_refresh(
+        cached_text,
+        local_version,
+    )
 
     local_file = './pref/changelog.txt'
-    if not needs_reformat:
+    if not needs_refresh:
         try:
             cache_age = max(0.0, time.time() - os.path.getmtime(local_file))
         except OSError:
@@ -800,6 +893,26 @@ def write_startup_lines(replay_early_output):
 def after_window_shown():
     # The remaining pages are imported and built later, one per idle tick.
     control.start_background_prepare()
+
+    # An update marker takes precedence over the ordinary 15-minute cache.
+    # Also detect a version/cache mismatch if an older updater failed to write
+    # the marker. The actual request and file writes stay on a worker thread.
+    cached_text = _CHANGELOG_CACHE_STATE['text']
+    marker_pending = os.path.isfile(CHANGELOG_UPDATE_MARKER)
+    cache_outdated = (
+        cached_text is not None
+        and _changelog_cache_needs_refresh(
+            cached_text,
+            getattr(qtwidgets, 'local_version', '') or read_local_version(),
+        )
+    )
+    if marker_pending or cache_outdated:
+        refresh_worker = helper.SafeThread.cached.get('sync_changelog_refresh')
+        if refresh_worker is None or not refresh_worker.is_alive():
+            helper.SafeThread.start(
+                'sync_changelog_refresh',
+                _refresh_changelog_after_update,
+            )
 
     # on_shown has already launched hash syncing. The updater module is only
     # imported now, so it does not slow down building the window; its check

@@ -86,7 +86,7 @@ class ChangelogBridge(QObject):
         qtwidgets.changelog_text = text
         changelog = getattr(qtwidgets, 'changelog', None)
         if changelog is not None:
-            changelog.setPlainText(text)
+            changelog.setMarkdown(text)
 
 class VersionBridge(QObject):
     title_ready = Signal(str)
@@ -602,126 +602,256 @@ def read_local_version():
 
 
 CHANGELOG_CACHE_MAX_AGE = 15 * 60  # refresh at most once every 15 minutes
+CHANGELOG_CACHE_VERSION_FILE = './pref/changelog_version.txt'
+CHANGELOG_ETAG_FILE = './pref/changelog_version_etag.txt'
 
 _CHANGELOG_CACHE_LOCK = threading.Lock()
 _CHANGELOG_CACHE_STATE = {'loaded': False, 'text': None}
 
 
+def _read_changelog_cache_version():
+    try:
+        with open(CHANGELOG_CACHE_VERSION_FILE, 'r', encoding='utf-8') as source:
+            return source.read().strip()
+    except OSError:
+        return ''
+
+
 def _load_changelog_cache():
-    """Load only the local changelog cache; never make a network request."""
+    """Load cached notes only when they belong to the installed version."""
     with _CHANGELOG_CACHE_LOCK:
         if not _CHANGELOG_CACHE_STATE['loaded']:
-            local_file = './pref/changelog.txt'
-            try:
-                with open(local_file, 'r', encoding='utf-8') as source:
-                    cached_text = source.read()
-            except OSError:
-                cached_text = None
+            local_version = read_local_version()
+            cached_text = None
+            if local_version and _read_changelog_cache_version() == local_version:
+                try:
+                    with open('./pref/changelog.txt', 'r', encoding='utf-8') as source:
+                        cached_text = source.read()
+                except OSError:
+                    pass
+
+            display_text = cached_text
+            if display_text is None:
+                display_text = (
+                    f'Loading release notes for {local_version}...'
+                    if local_version else 'Could not read the installed LtMAO version.'
+                )
 
             _CHANGELOG_CACHE_STATE['text'] = cached_text
             _CHANGELOG_CACHE_STATE['loaded'] = True
-            qtwidgets.changelog_bridge.text_ready.emit(
-                cached_text
-                if cached_text is not None
-                else 'Loading changelog from GitHub...'
-            )
+            qtwidgets.changelog_text = display_text
+            qtwidgets.changelog_bridge.text_ready.emit(display_text)
             print('qtGUI: Finish: Sync changelog.')
 
         return _CHANGELOG_CACHE_STATE['text']
 
 
+def _next_changelog_page(response):
+    """Return GitHub's next-page URL, if one was supplied."""
+    links = response.headers.get('Link', '')
+    for link in links.split(','):
+        if 'rel="next"' not in link:
+            continue
+        value = link.split(';', 1)[0].strip()
+        if value.startswith('<') and value.endswith('>'):
+            return value[1:-1]
+    return None
+
+
+def _format_release_notes(item):
+    commit = item['commit']
+    message_lines = commit['message'].replace('\r', '').split('\n')
+    subject = message_lines[0].strip()
+    date = (
+        commit.get('author', {}).get('date')
+        or commit.get('committer', {}).get('date')
+        or ''
+    )[:10]
+
+    lines = [f'**[{date}]**', '', subject]
+    descriptions = [line.strip() for line in message_lines[1:] if line.strip()]
+    if descriptions:
+        lines.append('')
+        lines.extend(f'- *{line}*' for line in descriptions)
+    return '\n'.join(lines) + '\n'
+
+
+def _find_installed_release(commits, version, http_client):
+    """Find the version-changing commit corresponding to this installation.
+
+    New release commits use the version as their subject, so the normal path
+    is a single API response and no extra requests. Older commits with generic
+    subjects are verified against their immutable version file.
+    """
+    fallback = []
+    for item in commits:
+        commit = item.get('commit') or {}
+        message = commit.get('message') or ''
+        subject = message.split('\n', 1)[0].strip()
+        if subject == version:
+            return item
+        fallback.append(item)
+
+    for item in fallback:
+        sha = item.get('sha')
+        if not sha:
+            continue
+        response = http_client.get(
+            f'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/{sha}/version',
+            timeout=(3, 10),
+        )
+        response.raise_for_status()
+        if response.text.strip() == version:
+            return item
+    return None
+
+
 def _refresh_changelog():
-    """Refresh the remote changelog without holding up the cached display."""
+    """Fetch only the version-changing commit for the installed release."""
     from .. import http_client
 
-    cached_text = None
+    local_version = read_local_version()
+    if not local_version:
+        qtwidgets.changelog_bridge.text_ready.emit(
+            'Could not read the installed LtMAO version.'
+        )
+        return
+
     local_file = './pref/changelog.txt'
-    etag_file = './pref/changelog_etag.txt'
+    cached_version = _read_changelog_cache_version()
+    try:
+        with open(local_file, 'r', encoding='utf-8') as source:
+            cached_text = source.read()
+    except OSError:
+        cached_text = None
+
+    cache_is_current = (
+        cached_text is not None and cached_version == local_version
+    )
+    if not cache_is_current:
+        cached_text = None
+
+    url = (
+        'https://api.github.com/repos/BACKSTAB44/LtMAO/commits'
+        '?sha=nxt&path=version&per_page=100'
+    )
+    headers = {}
+    if cache_is_current:
+        try:
+            with open(CHANGELOG_ETAG_FILE, 'r', encoding='utf-8') as source:
+                etag = source.read().strip()
+            if etag:
+                headers['If-None-Match'] = etag
+        except OSError:
+            pass
 
     try:
-        try:
-            with open(local_file, 'r', encoding='utf-8') as source:
-                cached_text = source.read()
-        except OSError:
-            cached_text = None
+        first_response = None
+        candidates = []
+        for page in range(20):
+            response = http_client.get(
+                url, headers=headers if page == 0 else {}, timeout=(3, 10)
+            )
+            if response.status_code == 304 and cache_is_current:
+                return
+            if response.status_code == 304:
+                response = http_client.get(url, timeout=(3, 10))
 
-        url = 'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&per_page=100'
-        headers = {}
-        if cached_text is not None:
-            try:
-                with open(etag_file, 'r', encoding='utf-8') as source:
-                    etag = source.read().strip()
-                if etag:
-                    headers['If-None-Match'] = etag
-            except OSError:
-                pass
+            response.raise_for_status()
+            if first_response is None:
+                first_response = response
+            page_commits = response.json()
+            if not isinstance(page_commits, list):
+                raise RuntimeError('GitHub returned an invalid version history.')
 
-        response = http_client.get(url, headers=headers, timeout=(3, 10))
-        if response.status_code == 304 and cached_text is not None:
-            return
-        if response.status_code == 304:
-            # The ETag outlived its local data. Retry once without a condition.
-            response = http_client.get(url, timeout=(3, 10))
+            release = _find_installed_release(
+                page_commits, local_version, http_client
+            )
+            if release is not None:
+                break
 
-        response.raise_for_status()
-        commits = response.json()
-        entries = []
-        for item in commits:
-            commit = item['commit']
-            author = commit['author']['name']
-            date = commit['author']['date']
-            message = commit['message']
-            entries.append(f'[{date}] by {author}:\\n{message}\\n\\n')
-        full_changelog_text = ''.join(entries)
+            candidates.extend(page_commits)
+            next_url = _next_changelog_page(response)
+            if not next_url:
+                release = _find_installed_release(
+                    candidates, local_version, http_client
+                )
+                break
+            url = next_url
+        else:
+            release = _find_installed_release(
+                candidates, local_version, http_client
+            )
 
-        # Replace the cache atomically so an interrupted refresh cannot
-        # leave a partially written changelog.
+        if release is None:
+            raise RuntimeError(
+                f'No version-changing commit was found for {local_version}.'
+            )
+
+        full_changelog_text = _format_release_notes(release)
         os.makedirs('./pref', exist_ok=True)
+
         temporary = local_file + '.tmp'
         with open(temporary, 'w', encoding='utf-8') as output:
             output.write(full_changelog_text)
         os.replace(temporary, local_file)
 
-        # Save the ETag only after the corresponding changelog is safely stored.
-        etag = response.headers.get('ETag')
+        # Store the version marker after the matching text is safely written.
+        temporary = CHANGELOG_CACHE_VERSION_FILE + '.tmp'
+        with open(temporary, 'w', encoding='utf-8') as output:
+            output.write(local_version)
+        os.replace(temporary, CHANGELOG_CACHE_VERSION_FILE)
+
+        etag = first_response.headers.get('ETag') if first_response else None
         try:
             if etag:
-                temporary = etag_file + '.tmp'
+                temporary = CHANGELOG_ETAG_FILE + '.tmp'
                 with open(temporary, 'w', encoding='utf-8') as output:
                     output.write(etag)
-                os.replace(temporary, etag_file)
-            elif os.path.exists(etag_file):
-                os.remove(etag_file)
+                os.replace(temporary, CHANGELOG_ETAG_FILE)
+            elif os.path.exists(CHANGELOG_ETAG_FILE):
+                os.remove(CHANGELOG_ETAG_FILE)
         except OSError:
             pass
 
-        # Update the visible page only after the complete new text is ready.
+        qtwidgets.changelog_text = full_changelog_text
         qtwidgets.changelog_bridge.text_ready.emit(full_changelog_text)
 
     except Exception as error:
         print(f'get_changelog: Error: {error}; keeping the cached changelog.')
-        if cached_text is None:
-            qtwidgets.changelog_bridge.text_ready.emit(
-                'get_changelog: Error: Download changelog failed, no local changelog to read.'
-            )
+        message = (
+            cached_text if cache_is_current else
+            f'Could not load release notes for {local_version}: {error}'
+        )
+        qtwidgets.changelog_text = message
+        qtwidgets.changelog_bridge.text_ready.emit(message)
 
 
 def sync_changelog():
-    """Refresh the remote changelog only when the Changelog page is opened."""
+    """Refresh release notes only when the Changelog page is opened."""
     import time
 
     _load_changelog_cache()
 
-    local_file = './pref/changelog.txt'
-    try:
-        cache_age = max(0.0, time.time() - os.path.getmtime(local_file))
-    except OSError:
-        cache_age = CHANGELOG_CACHE_MAX_AGE + 1
-
-    if cache_age < CHANGELOG_CACHE_MAX_AGE:
+    local_version = read_local_version()
+    if not local_version:
         return
 
-    # The potentially slow HTTP request never holds up the cached display.
+    cache_is_current = (
+        os.path.isfile('./pref/changelog.txt')
+        and _read_changelog_cache_version() == local_version
+    )
+    if cache_is_current:
+        try:
+            cache_age = max(
+                0.0, time.time() - os.path.getmtime('./pref/changelog.txt')
+            )
+        except OSError:
+            cache_age = CHANGELOG_CACHE_MAX_AGE + 1
+        if cache_age < CHANGELOG_CACHE_MAX_AGE:
+            return
+
+    # Network and history lookup stay off the GUI thread.
     helper.SafeThread.start('sync_changelog_refresh', _refresh_changelog)
 
 # events

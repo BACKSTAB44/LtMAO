@@ -4660,8 +4660,8 @@ def build_setting(widget: QWidget):
                 restart()
 
     def restart():
-        import subprocess
         from . import updater_ui
+        from .. import relaunch
         if updater_ui.update_pending():
             # A downloaded update is waiting: its installer restarts LtMAO.
             updater_ui.install_and_quit()
@@ -4683,11 +4683,8 @@ def build_setting(widget: QWidget):
                 if os.path.isfile(launcher_file)
                 else [pythonw_file, gui_file]
             )
-            subprocess.Popen(
-                command,
-                cwd=root_dir,
-                close_fds=True,
-            )
+            # Not started directly: only one LtMAO can be open at a time.
+            relaunch.after_exit(root_dir, command)
         except OSError as error:
             print(f'Restart LtMAO: Error: Could not launch: {error}')
             QMessageBox.warning(
@@ -4698,7 +4695,7 @@ def build_setting(widget: QWidget):
             )
             return
 
-        # Popen returned successfully, so the new process has been created.
+        # The new LtMAO starts as soon as this one has exited.
         qtwidgets.app.quit()
         
     button.clicked.connect(restart_cmd)

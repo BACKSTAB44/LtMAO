@@ -381,13 +381,15 @@ def _release_in_history(objects, head):
         current = parents[0]
 
 
-def _read_gitattributes(objects, session, commit_sha, path, blob_sha):
+def _read_gitattributes(objects, session, commit_sha, path, blob_sha, cache):
     """Read and verify one .gitattributes blob from the release commit.
 
     History is fetched with Git's blob:none filter, so file contents are
     normally absent from `objects`. Fetch only these small attribute files
     from the immutable commit URL instead of downloading all repository blobs.
     """
+    if blob_sha in cache:
+        return cache[blob_sha]
     blob = objects.get(blob_sha)
     if blob is not None:
         if blob[0] != b'blob':
@@ -407,11 +409,14 @@ def _read_gitattributes(objects, session, commit_sha, path, blob_sha):
             )
     if bytes_blob_sha1(content) != blob_sha:
         raise UpdateError(f'.gitattributes failed verification: {path}')
+    cache[blob_sha] = content
     return content
 
 
-def read_release_tree(objects, commit_sha, session=None):
+def read_release_tree(objects, commit_sha, session=None, attribute_cache=None):
     """Return {path: blob_sha} for every installable, exportable file."""
+    session = session or _session()
+    attribute_cache = attribute_cache if attribute_cache is not None else {}
     tree_sha, _ = gitfetch.parse_commit(objects[commit_sha][1])
     files = {}
 
@@ -434,6 +439,7 @@ def read_release_tree(objects, commit_sha, session=None):
                     commit_sha,
                     attribute_path,
                     child,
+                    attribute_cache,
                 )
                 rules.extend(_parse_export_ignore_rules(content, prefix))
 
@@ -458,10 +464,11 @@ def read_release_tree(objects, commit_sha, session=None):
     return files
 
 
-def _earlier_release_files(objects, release_sha, limit=EARLIER_RELEASES, session=None):
+def _earlier_release_files(objects, release_sha, limit=EARLIER_RELEASES, session=None, attribute_cache=None):
     """{path: {blob_sha}} over the `limit` releases before `release_sha`.
     Stops quietly when the fetched history runs out."""
     found = {}
+    attribute_cache = attribute_cache if attribute_cache is not None else {}
     current = release_sha
     try:
         for _ in range(limit):
@@ -471,7 +478,7 @@ def _earlier_release_files(objects, release_sha, limit=EARLIER_RELEASES, session
             current = _release_in_history(objects, parents[0])
             if not current:
                 break
-            for path, blob in read_release_tree(objects, current, session=session).items():
+            for path, blob in read_release_tree(objects, current, session=session, attribute_cache=attribute_cache).items():
                 found.setdefault(path, set()).add(blob)
     except (KeyError, UpdateError, gitfetch.GitProtocolError):
         pass
@@ -514,7 +521,8 @@ def find_release(session=None):
     version = response.text.strip()
     if not version:
         raise UpdateError('The latest release has an empty version file.')
-    tree = read_release_tree(objects, sha, session=session)
+    attribute_cache = {}
+    tree = read_release_tree(objects, sha, session=session, attribute_cache=attribute_cache)
     # The version file we will install must be the one that was advertised.
     if bytes_blob_sha1(response.content) != tree.get(VERSION_FILE):
         raise UpdateError('The release version file failed verification.')
@@ -523,7 +531,12 @@ def find_release(session=None):
         raise UpdateError('The release commit is missing from the fetched history.')
     description = _commit_description(commit_object[1])
     release = Release(sha, version, description)
-    release.earlier_files = _earlier_release_files(objects, sha, session=session)
+    release.earlier_files = _earlier_release_files(
+        objects,
+        sha,
+        session=session,
+        attribute_cache=attribute_cache,
+    )
     return release, tree
 
 

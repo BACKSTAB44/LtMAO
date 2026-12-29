@@ -381,7 +381,36 @@ def _release_in_history(objects, head):
         current = parents[0]
 
 
-def read_release_tree(objects, commit_sha):
+def _read_gitattributes(objects, session, commit_sha, path, blob_sha):
+    """Read and verify one .gitattributes blob from the release commit.
+
+    History is fetched with Git's blob:none filter, so file contents are
+    normally absent from `objects`. Fetch only these small attribute files
+    from the immutable commit URL instead of downloading all repository blobs.
+    """
+    blob = objects.get(blob_sha)
+    if blob is not None:
+        if blob[0] != b'blob':
+            raise UpdateError(f'Could not read .gitattributes at {path}.')
+        content = blob[1]
+    else:
+        try:
+            response = session.get(
+                f'{RAW_URL}/{REPO}/{commit_sha}/{quote(path)}',
+                timeout=(5, 15),
+            )
+            response.raise_for_status()
+            content = response.content
+        except Exception as error:
+            raise UpdateError(
+                f'Could not read .gitattributes at {path}: {error}'
+            )
+    if bytes_blob_sha1(content) != blob_sha:
+        raise UpdateError(f'.gitattributes failed verification: {path}')
+    return content
+
+
+def read_release_tree(objects, commit_sha, session=None):
     """Return {path: blob_sha} for every installable, exportable file."""
     tree_sha, _ = gitfetch.parse_commit(objects[commit_sha][1])
     files = {}
@@ -398,12 +427,15 @@ def read_release_tree(objects, commit_sha):
         # the contents of this tree.
         for mode, name, child in entries:
             if name == '.gitattributes' and mode in ('100644', '100755'):
-                blob = objects.get(child)
-                if blob is None or blob[0] != b'blob':
-                    raise UpdateError(
-                        f'Could not read .gitattributes in {prefix or "repository root"}.'
-                    )
-                rules.extend(_parse_export_ignore_rules(blob[1], prefix))
+                attribute_path = prefix + name
+                content = _read_gitattributes(
+                    objects,
+                    session,
+                    commit_sha,
+                    attribute_path,
+                    child,
+                )
+                rules.extend(_parse_export_ignore_rules(content, prefix))
 
         for mode, name, child in entries:
             path = prefix + name
@@ -426,7 +458,7 @@ def read_release_tree(objects, commit_sha):
     return files
 
 
-def _earlier_release_files(objects, release_sha, limit=EARLIER_RELEASES):
+def _earlier_release_files(objects, release_sha, limit=EARLIER_RELEASES, session=None):
     """{path: {blob_sha}} over the `limit` releases before `release_sha`.
     Stops quietly when the fetched history runs out."""
     found = {}
@@ -439,7 +471,7 @@ def _earlier_release_files(objects, release_sha, limit=EARLIER_RELEASES):
             current = _release_in_history(objects, parents[0])
             if not current:
                 break
-            for path, blob in read_release_tree(objects, current).items():
+            for path, blob in read_release_tree(objects, current, session=session).items():
                 found.setdefault(path, set()).add(blob)
     except (KeyError, UpdateError, gitfetch.GitProtocolError):
         pass
@@ -482,7 +514,7 @@ def find_release(session=None):
     version = response.text.strip()
     if not version:
         raise UpdateError('The latest release has an empty version file.')
-    tree = read_release_tree(objects, sha)
+    tree = read_release_tree(objects, sha, session=session)
     # The version file we will install must be the one that was advertised.
     if bytes_blob_sha1(response.content) != tree.get(VERSION_FILE):
         raise UpdateError('The release version file failed verification.')
@@ -491,7 +523,7 @@ def find_release(session=None):
         raise UpdateError('The release commit is missing from the fetched history.')
     description = _commit_description(commit_object[1])
     release = Release(sha, version, description)
-    release.earlier_files = _earlier_release_files(objects, sha)
+    release.earlier_files = _earlier_release_files(objects, sha, session=session)
     return release, tree
 
 

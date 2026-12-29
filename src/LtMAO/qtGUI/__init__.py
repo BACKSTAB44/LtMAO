@@ -645,9 +645,16 @@ def _refresh_changelog():
         except OSError:
             cached_text = None
 
-        url = 'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&per_page=100'
+        # Refresh an existing cache once when it still uses the old
+        # timestamp/author format. All normal cache and ETag behavior remains.
+        first_line = cached_text.partition('\n')[0] if cached_text else ''
+        needs_reformat = '] by ' in first_line
+
+        # GitHub's path filter returns only commits that changed the root
+        # version file, rather than every commit on the branch.
+        url = 'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&path=version&per_page=100'
         headers = {}
-        if cached_text is not None:
+        if cached_text is not None and not needs_reformat:
             try:
                 with open(etag_file, 'r', encoding='utf-8') as source:
                     etag = source.read().strip()
@@ -668,11 +675,16 @@ def _refresh_changelog():
         entries = []
         for item in commits:
             commit = item['commit']
-            author = commit['author']['name']
-            date = commit['author']['date']
-            message = commit['message']
-            entries.append(f'[{date}] by {author}:\\n{message}\\n\\n')
-        full_changelog_text = ''.join(entries)
+            date = commit['author']['date'][:10]
+            message = commit['message'].strip()
+            subject, separator, body = message.partition('\n')
+
+            # Keep the release commit title and body, but omit author and time.
+            entry = f'[{date}] {subject.strip()}'
+            if separator and body.strip():
+                entry += f'\n\n{body.strip()}'
+            entries.append(entry)
+        full_changelog_text = '\n\n'.join(entries)
 
         # Replace the cache atomically so an interrupted refresh cannot
         # leave a partially written changelog.
@@ -710,16 +722,22 @@ def sync_changelog():
     """Refresh the remote changelog only when the Changelog page is opened."""
     import time
 
-    _load_changelog_cache()
+    cached_text = _load_changelog_cache()
+
+    # A legacy cache must be refreshed once so the new presentation is visible
+    # immediately; after that, the existing 15-minute cache policy is unchanged.
+    first_line = cached_text.partition('\n')[0] if cached_text else ''
+    needs_reformat = '] by ' in first_line
 
     local_file = './pref/changelog.txt'
-    try:
-        cache_age = max(0.0, time.time() - os.path.getmtime(local_file))
-    except OSError:
-        cache_age = CHANGELOG_CACHE_MAX_AGE + 1
+    if not needs_reformat:
+        try:
+            cache_age = max(0.0, time.time() - os.path.getmtime(local_file))
+        except OSError:
+            cache_age = CHANGELOG_CACHE_MAX_AGE + 1
 
-    if cache_age < CHANGELOG_CACHE_MAX_AGE:
-        return
+        if cache_age < CHANGELOG_CACHE_MAX_AGE:
+            return
 
     # The potentially slow HTTP request never holds up the cached display.
     helper.SafeThread.start('sync_changelog_refresh', _refresh_changelog)

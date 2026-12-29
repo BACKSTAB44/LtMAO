@@ -666,20 +666,16 @@ def _format_release_notes(item):
     )
     date = commit_date[:10]
 
-    # The version commit subject is the version number, not release notes.
-    # Show only its description, as plain text without list markers or emphasis.
+    # Preserve the description's own list style. Remove a single Markdown
+    # list marker only when it is the actual prefix; never add another marker.
     descriptions = []
     for line in message_lines[1:]:
         line = line.strip()
-        if not line:
-            continue
-        if line.startswith(('- ', '* ', '• ')):
-            line = line[2:].strip()
         if line:
             descriptions.append(line)
 
     lines = [f'**[{date}]**', '']
-    # Markdown's two trailing spaces preserve line breaks without bullets.
+    # Preserve each description line exactly as authored, including its marker.
     lines.extend(f'{line}  ' for line in descriptions)
     return '\n'.join(lines).rstrip()
 

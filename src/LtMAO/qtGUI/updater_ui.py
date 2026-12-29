@@ -55,7 +55,6 @@ def _begin_release_preparation(head):
 
     def work():
         try:
-            _log('Preparing release information in the background...')
             preparation.result = updater.find_release(head=head)
         except Exception as error:
             preparation.error = error

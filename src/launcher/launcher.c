@@ -70,6 +70,17 @@ static void show_win32_error(
 }
 
 
+static void show_already_running_warning(void) {
+    MessageBoxW(
+        NULL,
+        L"Another LtMAO window is already running.\\n\\n"
+        L"Only one instance can be open at a time. Close the existing "
+        L"window before launching LtMAO again.",
+        L"LtMAO already running",
+        MB_OK | MB_ICONWARNING | MB_SETFOREGROUND
+    );
+}
+
 
 static BOOL acquire_mutex(HANDLE mutex, DWORD timeout_ms) {
     DWORD result = WaitForSingleObject(mutex, timeout_ms);
@@ -1097,6 +1108,46 @@ int WINAPI wWinMain(
     }
 
     /*
+     * Explorer context-menu activations returned above. Keep those independent
+     * so Windows can launch one short-lived helper per selected file; only the
+     * normal GUI is restricted to one instance per Windows logon session.
+     */
+    SetLastError(ERROR_SUCCESS);
+    HANDLE gui_instance_mutex = CreateMutexW(
+        NULL,
+        TRUE,
+        L"Local\\BACKSTAB44.LtMAO.GUI"
+    );
+    DWORD mutex_status = GetLastError();
+
+    if (!gui_instance_mutex) {
+        DWORD error = mutex_status;
+        if (error == ERROR_ACCESS_DENIED) {
+            /* The named mutex exists but its access descriptor denies opening. */
+            show_already_running_warning();
+        } else {
+            show_win32_error(
+                L"Could not check whether LtMAO is already running",
+                L"Local\\BACKSTAB44.LtMAO.GUI",
+                error
+            );
+        }
+        FreeLibrary(python_dll);
+        RemoveDllDirectory(pyside_cookie);
+        RemoveDllDirectory(python_cookie);
+        return 1;
+    }
+
+    if (mutex_status == ERROR_ALREADY_EXISTS) {
+        show_already_running_warning();
+        CloseHandle(gui_instance_mutex);
+        FreeLibrary(python_dll);
+        RemoveDllDirectory(pyside_cookie);
+        RemoveDllDirectory(python_cookie);
+        return 0;
+    }
+
+    /*
      * Run the GUI inside this LtMAO.exe process. argv[0] deliberately points
      * to the bundled pythonw.exe so sys.executable and the existing portable
      * runtime detection remain unchanged. The real Windows image/process,
@@ -1110,6 +1161,8 @@ int WINAPI wWinMain(
     };
     int result = py_main(2, python_argv);
 
+    ReleaseMutex(gui_instance_mutex);
+    CloseHandle(gui_instance_mutex);
     FreeLibrary(python_dll);
     RemoveDllDirectory(pyside_cookie);
     RemoveDllDirectory(python_cookie);

@@ -648,11 +648,16 @@ def _refresh_changelog():
         # Refresh an existing cache once when it still uses the old
         # timestamp/author format. All normal cache and ETag behavior remains.
         first_line = cached_text.partition('\n')[0] if cached_text else ''
-        needs_reformat = '] by ' in first_line
+        cached_entries = sum(
+            line.startswith('[') for line in cached_text.splitlines()
+        ) if cached_text else 0
+        # The previous format stored the whole version-file history. Treat
+        # any multi-entry cache as stale so it is replaced by the latest one.
+        needs_reformat = '] by ' in first_line or cached_entries != 1
 
         # GitHub's path filter returns only commits that changed the root
         # version file, rather than every commit on the branch.
-        url = 'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&path=version&per_page=100'
+        url = 'https://api.github.com/repos/BACKSTAB44/LtMAO/commits?sha=nxt&path=version&per_page=1'
         headers = {}
         if cached_text is not None and not needs_reformat:
             try:
@@ -727,7 +732,10 @@ def sync_changelog():
     # A legacy cache must be refreshed once so the new presentation is visible
     # immediately; after that, the existing 15-minute cache policy is unchanged.
     first_line = cached_text.partition('\n')[0] if cached_text else ''
-    needs_reformat = '] by ' in first_line
+    cached_entries = sum(
+        line.startswith('[') for line in cached_text.splitlines()
+    ) if cached_text else 0
+    needs_reformat = '] by ' in first_line or cached_entries != 1
 
     local_file = './pref/changelog.txt'
     if not needs_reformat:

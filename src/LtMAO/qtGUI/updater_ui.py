@@ -298,7 +298,7 @@ def manual_check():
             return
         local = updater.read_version(ROOT_DIR)
         try:
-            remote = updater.remote_branch_version()
+            head, remote = updater.remote_branch_state()
         except Exception as error:
             _log(f'Could not check for updates: {error}')
             _bridge.message.emit('LtMAO update', f'Could not check for updates:\n{error}')

@@ -160,8 +160,8 @@ def to_human(size):
 
 
 def _session():
-    import requests
-    session = requests.Session()
+    from . import http_client
+    session = http_client.Session()
     session.headers.update({'User-Agent': USER_AGENT})
     return session
 

@@ -67,7 +67,7 @@ def _wire_counter(response, log):
 
 
 class _Session:
-    """requests session for gitfetch: shorter connect timeout, and while
+    """HTTP session for gitfetch: shorter connect timeout, and while
     `counting`, a progress count and a size limit on the response."""
 
     def __init__(self, session, log):

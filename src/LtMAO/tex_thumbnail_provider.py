@@ -5,7 +5,6 @@ import os
 import platform
 import subprocess
 import sys
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -207,6 +206,8 @@ def enable():
     temporary_path = install_dir / (
         f".{DLL_NAME}.{uuid.uuid4().hex}.download"
     )
+
+    import urllib.request
 
     request = urllib.request.Request(
         DOWNLOAD_URL,

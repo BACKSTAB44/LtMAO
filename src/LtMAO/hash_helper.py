@@ -1,5 +1,5 @@
-# requests costs ~0.5 s to import on Windows. It is imported lazily inside the
-# sync worker so importing hash_helper never delays the GUI.
+# The HTTP client is imported inside the sync worker, so importing hash_helper
+# never loads the network and TLS libraries.
 import os, os.path, json, hashlib, threading, sys
 from time import time
 from itertools import compress
@@ -321,8 +321,8 @@ class CDTBHashes:
         def get_session():
             # One per thread, so connections are reused safely.
             if not hasattr(thread_local, 'session'):
-                import requests
-                thread_local.session = requests.Session()
+                from . import http_client
+                thread_local.session = http_client.Session()
             return thread_local.session
 
         def submit(function):
@@ -369,7 +369,7 @@ class CDTBHashes:
                     except Exception as e:
                         log.fallback(e)
 
-                import requests
+                from . import http_client
                 remote_file = CDTBHashes.remote_file(filename)
                 etag_local = CDTBHashes.ETAG.get(filename)
                 if etag_local and etag_local.startswith(('git:', 'github:')):
@@ -383,7 +383,7 @@ class CDTBHashes:
                 if etag_local and local_exists:
                     headers['If-None-Match'] = etag_local
 
-                with requests.get(
+                with http_client.get(
                     remote_file,
                     headers=headers,
                     stream=True,
@@ -510,7 +510,7 @@ class CDTBHashes:
                 if isinstance(loaded_etags, dict):
                     # Only accept validators for the six known tables and only
                     # as non-empty strings; malformed values must not become
-                    # invalid HTTP header values in requests.
+                    # invalid HTTP header values.
                     etag_data = {
                         filename: etag
                         for filename, etag in loaded_etags.items()

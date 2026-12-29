@@ -20,7 +20,6 @@ import os
 import re
 import tempfile
 import time
-import urllib.request
 from typing import Any
 
 
@@ -124,6 +123,8 @@ def _read_json_file(path: str) -> dict[str, Any] | None:
 
 
 def _download_meta_db() -> dict[str, Any]:
+    import urllib.request
+
     request = urllib.request.Request(
         META_DB_URL,
         headers={

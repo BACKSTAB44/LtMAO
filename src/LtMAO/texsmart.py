@@ -1,5 +1,4 @@
 import os.path
-from PIL import Image
 from . import lepath, tools, Ritoddstex
 
 def dds2png(src):
@@ -21,6 +20,8 @@ def tex2dds(src):
     Ritoddstex.tex2dds(src)
 
 def make2x4x(src):
+    from PIL import Image
+
     with Image.open(src) as img:
         basename = os.path.basename(src)
         dirname = os.path.dirname(src)

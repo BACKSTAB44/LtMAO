@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -54,6 +53,8 @@ def _ensure_executable():
 
     install_dir.mkdir(parents=True, exist_ok=True)
     temporary_path = install_dir / f".{EXECUTABLE_NAME}.{uuid.uuid4().hex}.download"
+    import urllib.request
+
     request = urllib.request.Request(
         DOWNLOAD_URL,
         headers={"User-Agent": "LtMAO-ScoToScb"},

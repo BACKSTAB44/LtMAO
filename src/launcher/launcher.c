@@ -1,11 +1,22 @@
 #define _WIN32_WINNT 0x0A00
+#define COBJMACROS
 
 #include <windows.h>
 #include <shobjidl.h>
+#include <shlobj.h>
+#include <exdisp.h>
+#include <servprov.h>
+#include <shlguid.h>
 #include <wchar.h>
 #include <shellapi.h>
 #include <stdlib.h>
 #include <limits.h>
+
+#ifdef _MSC_VER
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "oleaut32.lib")
+#pragma comment(lib, "uuid.lib")
+#endif
 
 #define PATH_CAP 32768
 
@@ -86,25 +97,173 @@ static ULONGLONG file_last_write_ticks(const wchar_t *path) {
 }
 
 
-static void wait_for_queue_quiet(const wchar_t *queue_path) {
+/*
+ * The number of items selected in one Explorer view, or 0 when the file that
+ * was clicked is not among them (another window or tab).
+ */
+static int count_in_view(IDispatch *dispatch, const wchar_t *source) {
+    IServiceProvider *provider = NULL;
+    IShellBrowser *browser = NULL;
+    IShellView *view = NULL;
+    IFolderView2 *folder = NULL;
+    IShellItemArray *selection = NULL;
+    int count = 0;
+    BOOL found = FALSE;
+
+    if (
+        SUCCEEDED(IDispatch_QueryInterface(
+            dispatch, &IID_IServiceProvider, (void **)&provider)) &&
+        SUCCEEDED(IServiceProvider_QueryService(
+            provider, &SID_STopLevelBrowser, &IID_IShellBrowser,
+            (void **)&browser)) &&
+        SUCCEEDED(IShellBrowser_QueryActiveShellView(browser, &view)) &&
+        SUCCEEDED(IShellView_QueryInterface(
+            view, &IID_IFolderView2, (void **)&folder)) &&
+        SUCCEEDED(IFolderView2_ItemCount(folder, SVGIO_SELECTION, &count)) &&
+        count > 0 &&
+        SUCCEEDED(IFolderView2_GetSelection(folder, FALSE, &selection))
+    ) {
+        /* Each path is a call into Explorer, so do not search for ever. */
+        for (int index = 0; !found && index < count && index < 256; ++index) {
+            IShellItem *item = NULL;
+            wchar_t *path = NULL;
+            if (FAILED(IShellItemArray_GetItemAt(selection, index, &item))) {
+                break;
+            }
+            if (SUCCEEDED(IShellItem_GetDisplayName(
+                    item, SIGDN_FILESYSPATH, &path))) {
+                found = _wcsicmp(path, source) == 0;
+                CoTaskMemFree(path);
+            }
+            IShellItem_Release(item);
+        }
+    }
+
+    if (selection) IShellItemArray_Release(selection);
+    if (folder) IFolderView2_Release(folder);
+    if (view) IShellView_Release(view);
+    if (browser) IShellBrowser_Release(browser);
+    if (provider) IServiceProvider_Release(provider);
+    return found ? count : 0;
+}
+
+/*
+ * How many files the command was run on, asked from the Explorer window (or
+ * desktop) it came from. 0 means unknown, for example in another file manager.
+ */
+static int explorer_selection_count(HWND owner, const wchar_t *source) {
+    IShellWindows *windows = NULL;
+    int count = 0;
+
+    if (!owner || FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) {
+        return 0;
+    }
+    if (SUCCEEDED(CoCreateInstance(
+            &CLSID_ShellWindows, NULL, CLSCTX_ALL,
+            &IID_IShellWindows, (void **)&windows))) {
+        wchar_t class_name[32] = L"";
+        GetClassNameW(owner, class_name, 32);
+
+        if (wcscmp(class_name, L"Progman") == 0 ||
+            wcscmp(class_name, L"WorkerW") == 0) {
+            VARIANT empty;
+            VariantInit(&empty);
+            long handle = 0;
+            IDispatch *dispatch = NULL;
+            if (IShellWindows_FindWindowSW(
+                    windows, &empty, &empty, SWC_DESKTOP, &handle,
+                    SWFO_NEEDDISPATCH, &dispatch) == S_OK && dispatch) {
+                count = count_in_view(dispatch, source);
+                IDispatch_Release(dispatch);
+            }
+        } else {
+            long total = 0;
+            IShellWindows_get_Count(windows, &total);
+            /* Tabs share one window handle, so keep looking after a miss. */
+            for (long index = 0; !count && index < total; ++index) {
+                VARIANT position;
+                VariantInit(&position);
+                position.vt = VT_I4;
+                position.lVal = index;
+                IDispatch *dispatch = NULL;
+                if (IShellWindows_Item(windows, position, &dispatch) != S_OK ||
+                    !dispatch) {
+                    continue;
+                }
+                IWebBrowserApp *app = NULL;
+                if (SUCCEEDED(IDispatch_QueryInterface(
+                        dispatch, &IID_IWebBrowserApp, (void **)&app))) {
+                    SHANDLE_PTR handle = 0;
+                    if (SUCCEEDED(IWebBrowserApp_get_HWND(app, &handle)) &&
+                        (HWND)handle == owner) {
+                        count = count_in_view(dispatch, source);
+                    }
+                    IWebBrowserApp_Release(app);
+                }
+                IDispatch_Release(dispatch);
+            }
+        }
+        IShellWindows_Release(windows);
+    }
+    CoUninitialize();
+    return count;
+}
+
+static int queued_file_count(const wchar_t *queue_path) {
+    HANDLE queue = CreateFileW(
+        queue_path,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_TEMPORARY,
+        NULL
+    );
+    if (queue == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+
+    int lines = 0;
+    char buffer[4096];
+    DWORD read = 0;
+    while (ReadFile(queue, buffer, sizeof(buffer), &read, NULL) && read > 0) {
+        for (DWORD index = 0; index < read; ++index) {
+            if (buffer[index] == '\n') {
+                ++lines;
+            }
+        }
+    }
+    CloseHandle(queue);
+    return lines;
+}
+
+static void wait_for_queue_quiet(const wchar_t *queue_path, int expected) {
     /*
      * This is only a debounce, not a lock or stale-session detector.
      * A separate leader mutex owns the queue for the entire batch lifecycle,
      * so no second process can replace/finalize it while this leader waits.
+     *
+     * Explorer starts one launcher per selected file. When the number of files
+     * is known, stop as soon as all have arrived (at once for a single file);
+     * otherwise stop when no new one has arrived for a moment.
      */
+    ULONGLONG quiet_ms = expected > 1 ? 500 : 150;
     ULONGLONG started = GetTickCount64();
     ULONGLONG last_change = started;
     ULONGLONG last_write = file_last_write_ticks(queue_path);
 
     while (GetTickCount64() - started < 10000) {
-        Sleep(50);
+        if (expected > 0 && queued_file_count(queue_path) >= expected) {
+            break;
+        }
+        Sleep(10);
         ULONGLONG now = GetTickCount64();
         ULONGLONG current_write = file_last_write_ticks(queue_path);
         if (current_write && current_write != last_write) {
             last_write = current_write;
             last_change = now;
         }
-        if (now - last_change >= 500) {
+        if (now - last_change >= quiet_ms) {
             break;
         }
     }
@@ -528,6 +687,8 @@ static int run_context_menu(
         return 0;
     }
 
+    int expected = explorer_selection_count(owner_window, source);
+
     int overall_result = 0;
     for (;;) {
         /*
@@ -597,7 +758,8 @@ static int run_context_menu(
         }
         ReleaseMutex(queue_mutex);
 
-        wait_for_queue_quiet(queue_path);
+        wait_for_queue_quiet(queue_path, expected);
+        expected = 0;    /* later arrivals are not part of that selection */
 
         if (!acquire_mutex(queue_mutex, 5000)) {
             DWORD error = GetLastError();

@@ -1,7 +1,6 @@
 from . import lepath, tools, pyRitoFile, hash_helper
 
 import os, os.path, time, io, json, gzip
-from natsort import os_sorted
 from shutil import rmtree
 import pyaudio, wave, audioop
 
@@ -318,6 +317,8 @@ class BankHelper:
 
     @staticmethod
     def sort_bank_tree(bank_tree):
+        from natsort import os_sorted
+
         for event_id in bank_tree.events:
             bank_event = bank_tree.events[event_id]
             for container_id in bank_event.containers:

@@ -1,3 +1,5 @@
+import builtins
+
 from PySide6.QtCore import (
     Qt,
     QSize,
@@ -34,6 +36,12 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
+# PySide6 wraps __import__ to support `from __feature__ import ...`, which LtMAO
+# does not use. The wrapper reads, and keeps in memory, the whole source file of
+# every module imported after it: ~9 MB and extra disk reads while launching.
+if getattr(builtins.__import__, '__name__', '') == '__feature_import__':
+    builtins.__import__ = builtins.__orig_import__
+
 from . import helper, log, window_frame
 
 # The control module imports every tool page's widget classes. Load it only
@@ -47,13 +55,10 @@ qtwidgets = helper.Keeper()
 
 def cleanup_bnk_tool():
     """Stop BNK audio playback and remove its temporary cache on exit."""
-    # Save the window first: the auto_play change below must stay unsaved.
+    # Also covers quitting without a close event (from the tray).
     window = getattr(qtwidgets, 'main_window', None)
     if window is not None:
         window.save_state()
-
-    # Stop the autoplay worker without changing the saved user preference.
-    setting.set('bnk_tool.auto_play', False)
 
     inspector = getattr(qtwidgets, 'inspector', None)
     qtwidgets.inspector = None
@@ -627,7 +632,7 @@ def _load_changelog_cache():
 
 def _refresh_changelog():
     """Refresh the remote changelog without holding up the cached display."""
-    import requests
+    from .. import http_client
 
     cached_text = None
     local_file = './pref/changelog.txt'
@@ -651,12 +656,12 @@ def _refresh_changelog():
             except OSError:
                 pass
 
-        response = requests.get(url, headers=headers, timeout=(3, 10))
+        response = http_client.get(url, headers=headers, timeout=(3, 10))
         if response.status_code == 304 and cached_text is not None:
             return
         if response.status_code == 304:
             # The ETag outlived its local data. Retry once without a condition.
-            response = requests.get(url, timeout=(3, 10))
+            response = http_client.get(url, timeout=(3, 10))
 
         response.raise_for_status()
         commits = response.json()
@@ -762,9 +767,10 @@ def after_window_shown():
     # network request; the remote refresh still waits until the page is opened.
     helper.SafeThread.start('load_changelog_cache', _load_changelog_cache)
 
-    # on_shown has already launched hash syncing. The updater module is
-    # imported in parallel with window construction and starts as soon as it
-    # is ready after the window has been shown.
+    # on_shown has already launched hash syncing. The updater module is only
+    # imported now, so it does not slow down building the window; its check
+    # starts as soon as the import is done.
+    qtwidgets.updater_import_bridge.preload()
     qtwidgets.updater_import_bridge.mark_window_visible()
 
 
@@ -793,7 +799,6 @@ def build_app(on_shown=None):
     qtwidgets.changelog_bridge = ChangelogBridge()
     qtwidgets.version_bridge = VersionBridge()
     qtwidgets.updater_import_bridge = UpdaterImportBridge()
-    qtwidgets.updater_import_bridge.preload()
     setup_application_style(app)
     prepare_theme()
 

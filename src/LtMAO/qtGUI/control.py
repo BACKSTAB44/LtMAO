@@ -4179,38 +4179,26 @@ def build_bnk_tool(widget: QWidget):
     button.clicked.connect(stop_playing)
     layout3.addWidget(button)
 
-    # explain:
-    # when we select wem, dont play sound
-    # enter selecting state with 1 sec delay, refresh 1 sec every new select
-    # if after 1 sec delay of selecting, nothing new selected, play the sound
-    # this is very complicated so we need a whole background thread for autoplay
+    # Autoplay: play the selected wem once the selection has stayed put for a
+    # moment. A new selection restarts the wait.
+    autoplay_timer = QTimer(widget)
+    autoplay_timer.setSingleShot(True)
+    autoplay_timer.setInterval(250)
     def reset_autoplay_values():
+        autoplay_timer.stop()
         qtwidgets.selected_wem_id = None
-        qtwidgets.is_selecting = False
-        qtwidgets.select_cd = 0.0
-    # autoplay thread  
-    def autoplay_thread():
-        fixed_delta_time = 0.0166
-        while setting.get('bnk_tool.auto_play', True):
-            if qtwidgets.inspector != None:
-                if qtwidgets.is_selecting:
-                    if qtwidgets.select_cd >= 0.0:
-                        qtwidgets.select_cd -= fixed_delta_time
-                    if qtwidgets.select_cd < 0.0:
-                        if qtwidgets.selected_wem_id != None:
-                            helper.SafeThread.start(
-                                f'{qtwidgets.selected_wem_id}{qtwidgets.select_cd}{time.time}',
-                                lambda: qtwidgets.inspector.play(qtwidgets.selected_wem_id, setting.get('bnk_tool.stop_previous', True))
-                            )
-                        qtwidgets.select_cd = 0.0
-                        qtwidgets.is_selecting = False
-            # Poll at 60 Hz only while a selection countdown is running; idle
-            # waiting at a relaxed rate keeps the GUI thread's GIL share free.
-            time.sleep(
-                fixed_delta_time
-                if qtwidgets.is_selecting
-                else 0.05
-            )
+    def autoplay_selected():
+        wem_id = qtwidgets.selected_wem_id
+        if wem_id is None or qtwidgets.inspector is None:
+            return
+        if not setting.get('bnk_tool.auto_play', True):
+            return
+        stop_previous = setting.get('bnk_tool.stop_previous', True)
+        helper.SafeThread.start(
+            f'bnk_tool.autoplay_{wem_id}_{time.time()}',
+            lambda: qtwidgets.inspector.play(wem_id, stop_previous)
+        )
+    autoplay_timer.timeout.connect(autoplay_selected)
     # autoplay checkbox
     auto_playcheckbox = QCheckBox()
     auto_playcheckbox.setChecked(setting.get('bnk_tool.auto_play', True))
@@ -4219,8 +4207,8 @@ def build_bnk_tool(widget: QWidget):
     def autoplay_checkbox_cmd():
         setting.set('bnk_tool.auto_play', auto_playcheckbox.isChecked())
         setting.save()
-        if setting.get('bnk_tool.auto_play', True):
-            helper.SafeThread.start('bnk_tool.auto_play', autoplay_thread)
+        if not auto_playcheckbox.isChecked():
+            autoplay_timer.stop()
     auto_playcheckbox.clicked.connect(autoplay_checkbox_cmd)
     layout3.addWidget(auto_playcheckbox)
     # autoplay select cmd
@@ -4231,14 +4219,10 @@ def build_bnk_tool(widget: QWidget):
             text = current.data()
             if text != None and text.startswith('🎵'): 
                 wem_id = text[2:]
-                qtwidgets.is_selecting = True
-                qtwidgets.select_cd = 0.25
                 qtwidgets.selected_wem_id = wem_id
+                autoplay_timer.start()
     treeview.selectionModel().currentChanged.connect(autoplay_select_cmd)
-    # start the autoplay event
-    reset_autoplay_values()
-    if setting.get('bnk_tool.auto_play', True):
-        helper.SafeThread.start('bnk_tool.auto_play', autoplay_thread)
+    qtwidgets.selected_wem_id = None
 
     # play one by one
     stopprev_checkbox = QCheckBox()

@@ -695,6 +695,7 @@ def _refresh_changelog(force=False):
     the previous release merely because its local cache is still young.
     """
     from .. import http_client
+    import time
 
     cached_text = None
     local_file = './pref/changelog.txt'
@@ -726,16 +727,74 @@ def _refresh_changelog(force=False):
             except OSError:
                 pass
 
-        response = http_client.get(url, headers=headers, timeout=(3, 10))
-        if response.status_code == 304 and cached_text is not None:
-            _clear_completed_update_marker()
-            return True
-        if response.status_code == 304:
-            # The ETag outlived its local data. Retry once without a condition.
-            response = http_client.get(url, timeout=(3, 10))
+        # After an update (or when the cache version differs from the
+        # installed version), verify the version file at the returned commit.
+        # GitHub's path-filtered commit listing can briefly lag just after a
+        # push; never accept that older result or consume the update marker.
+        verify_release = bool(local_version and (force or needs_refresh))
+        attempts = 4 if verify_release else 1
+        commits = None
+        response = None
 
-        response.raise_for_status()
-        commits = response.json()
+        for attempt in range(attempts):
+            request_url = url
+            request_headers = headers
+            if verify_release:
+                # Avoid an intermediary serving the previous path-query result.
+                request_url += f'&cache_bust={time.time_ns()}'
+                request_headers = {}
+
+            response = http_client.get(
+                request_url,
+                headers=request_headers,
+                timeout=(3, 10),
+            )
+            if response.status_code == 304:
+                if not verify_release and cached_text is not None:
+                    return True
+                if attempt + 1 < attempts:
+                    time.sleep(attempt + 1)
+                    continue
+                raise RuntimeError(
+                    'GitHub did not return a fresh version history during changelog refresh.'
+                )
+
+            response.raise_for_status()
+            commits = response.json()
+            if not verify_release:
+                break
+            if not commits:
+                raise RuntimeError(
+                    'GitHub returned no commit that changed the version file.'
+                )
+
+            commit_sha = commits[0].get('sha', '')
+            if not commit_sha:
+                raise RuntimeError(
+                    'GitHub returned a version-changing commit without a SHA.'
+                )
+
+            version_response = http_client.get(
+                f'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/{commit_sha}/version',
+                timeout=(3, 10),
+            )
+            version_response.raise_for_status()
+            returned_version = version_response.text.strip()
+            if returned_version == local_version:
+                break
+
+            if attempt + 1 < attempts:
+                print(
+                    'get_changelog: GitHub version history has not caught up '
+                    f'with installed version {local_version}; retrying.'
+                )
+                time.sleep(attempt + 1)
+            else:
+                raise RuntimeError(
+                    'GitHub version history is still behind the installed '
+                    f'version {local_version}; keeping the previous changelog.'
+                )
+
         entries = []
         for item in commits:
             commit = item['commit']

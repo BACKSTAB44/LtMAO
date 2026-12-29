@@ -603,7 +603,7 @@ def read_local_version():
 
 CHANGELOG_CACHE_MAX_AGE = 15 * 60  # refresh at most once every 15 minutes
 CHANGELOG_CACHE_VERSION_FILE = './pref/changelog_version.txt'
-CHANGELOG_ETAG_FILE = './pref/changelog_version_etag.txt'
+CHANGELOG_CACHE_ETAG_FILE = './pref/changelog_version_etag.txt'
 
 _CHANGELOG_CACHE_LOCK = threading.Lock()
 _CHANGELOG_CACHE_STATE = {'loaded': False, 'text': None}
@@ -618,7 +618,7 @@ def _read_changelog_cache_version():
 
 
 def _load_changelog_cache():
-    """Load cached notes only when they belong to the installed version."""
+    """Load notes only when the cache belongs to the installed version."""
     with _CHANGELOG_CACHE_LOCK:
         if not _CHANGELOG_CACHE_STATE['loaded']:
             local_version = read_local_version()
@@ -648,62 +648,31 @@ def _load_changelog_cache():
 
 def _next_changelog_page(response):
     """Return GitHub's next-page URL, if one was supplied."""
-    links = response.headers.get('Link', '')
-    for link in links.split(','):
-        if 'rel="next"' not in link:
-            continue
-        value = link.split(';', 1)[0].strip()
-        if value.startswith('<') and value.endswith('>'):
-            return value[1:-1]
+    for link in response.headers.get('Link', '').split(','):
+        if 'rel="next"' in link:
+            value = link.split(';', 1)[0].strip()
+            if value.startswith('<') and value.endswith('>'):
+                return value[1:-1]
     return None
 
 
 def _format_release_notes(item):
     commit = item['commit']
-    message_lines = commit['message'].replace('\r', '').split('\n')
+    message_lines = commit['message'].replace('\\r', '').split('\\n')
     subject = message_lines[0].strip()
-    date = (
+    commit_date = (
         commit.get('author', {}).get('date')
         or commit.get('committer', {}).get('date')
         or ''
-    )[:10]
+    )
+    date = commit_date[:10]
 
     lines = [f'**[{date}]**', '', subject]
     descriptions = [line.strip() for line in message_lines[1:] if line.strip()]
     if descriptions:
         lines.append('')
         lines.extend(f'- *{line}*' for line in descriptions)
-    return '\n'.join(lines) + '\n'
-
-
-def _find_installed_release(commits, version, http_client):
-    """Find the version-changing commit corresponding to this installation.
-
-    New release commits use the version as their subject, so the normal path
-    is a single API response and no extra requests. Older commits with generic
-    subjects are verified against their immutable version file.
-    """
-    fallback = []
-    for item in commits:
-        commit = item.get('commit') or {}
-        message = commit.get('message') or ''
-        subject = message.split('\n', 1)[0].strip()
-        if subject == version:
-            return item
-        fallback.append(item)
-
-    for item in fallback:
-        sha = item.get('sha')
-        if not sha:
-            continue
-        response = http_client.get(
-            f'https://raw.githubusercontent.com/BACKSTAB44/LtMAO/{sha}/version',
-            timeout=(3, 10),
-        )
-        response.raise_for_status()
-        if response.text.strip() == version:
-            return item
-    return None
+    return '\\n'.join(lines)
 
 
 def _refresh_changelog():
@@ -718,18 +687,17 @@ def _refresh_changelog():
         return
 
     local_file = './pref/changelog.txt'
-    cached_version = _read_changelog_cache_version()
-    try:
-        with open(local_file, 'r', encoding='utf-8') as source:
-            cached_text = source.read()
-    except OSError:
-        cached_text = None
-
     cache_is_current = (
-        cached_text is not None and cached_version == local_version
+        os.path.isfile(local_file)
+        and _read_changelog_cache_version() == local_version
     )
-    if not cache_is_current:
-        cached_text = None
+    cached_text = None
+    if cache_is_current:
+        try:
+            with open(local_file, 'r', encoding='utf-8') as source:
+                cached_text = source.read()
+        except OSError:
+            cache_is_current = False
 
     url = (
         'https://api.github.com/repos/BACKSTAB44/LtMAO/commits'
@@ -738,7 +706,7 @@ def _refresh_changelog():
     headers = {}
     if cache_is_current:
         try:
-            with open(CHANGELOG_ETAG_FILE, 'r', encoding='utf-8') as source:
+            with open(CHANGELOG_CACHE_ETAG_FILE, 'r', encoding='utf-8') as source:
                 etag = source.read().strip()
             if etag:
                 headers['If-None-Match'] = etag
@@ -747,41 +715,44 @@ def _refresh_changelog():
 
     try:
         first_response = None
-        candidates = []
+        release = None
+
+        # New release commits use the version as their subject. Since the API
+        # filters to commits that changed "version", this is normally one
+        # request and one linear scan with no extra file downloads.
         for page in range(20):
             response = http_client.get(
-                url, headers=headers if page == 0 else {}, timeout=(3, 10)
+                url,
+                headers=headers if page == 0 else {},
+                timeout=(3, 10),
             )
-            if response.status_code == 304 and cache_is_current:
-                return
             if response.status_code == 304:
+                if cache_is_current:
+                    return
                 response = http_client.get(url, timeout=(3, 10))
 
             response.raise_for_status()
             if first_response is None:
                 first_response = response
-            page_commits = response.json()
-            if not isinstance(page_commits, list):
+
+            commits = response.json()
+            if not isinstance(commits, list):
                 raise RuntimeError('GitHub returned an invalid version history.')
 
-            release = _find_installed_release(
-                page_commits, local_version, http_client
-            )
+            for item in commits:
+                commit = item.get('commit') or {}
+                subject = (commit.get('message') or '').split('\\n', 1)[0].strip()
+                if subject == local_version:
+                    release = item
+                    break
+
             if release is not None:
                 break
 
-            candidates.extend(page_commits)
             next_url = _next_changelog_page(response)
             if not next_url:
-                release = _find_installed_release(
-                    candidates, local_version, http_client
-                )
                 break
             url = next_url
-        else:
-            release = _find_installed_release(
-                candidates, local_version, http_client
-            )
 
         if release is None:
             raise RuntimeError(
@@ -796,7 +767,7 @@ def _refresh_changelog():
             output.write(full_changelog_text)
         os.replace(temporary, local_file)
 
-        # Store the version marker after the matching text is safely written.
+        # The marker is written last; a partial refresh can never validate stale notes.
         temporary = CHANGELOG_CACHE_VERSION_FILE + '.tmp'
         with open(temporary, 'w', encoding='utf-8') as output:
             output.write(local_version)
@@ -805,16 +776,15 @@ def _refresh_changelog():
         etag = first_response.headers.get('ETag') if first_response else None
         try:
             if etag:
-                temporary = CHANGELOG_ETAG_FILE + '.tmp'
+                temporary = CHANGELOG_CACHE_ETAG_FILE + '.tmp'
                 with open(temporary, 'w', encoding='utf-8') as output:
                     output.write(etag)
-                os.replace(temporary, CHANGELOG_ETAG_FILE)
-            elif os.path.exists(CHANGELOG_ETAG_FILE):
-                os.remove(CHANGELOG_ETAG_FILE)
+                os.replace(temporary, CHANGELOG_CACHE_ETAG_FILE)
+            elif os.path.exists(CHANGELOG_CACHE_ETAG_FILE):
+                os.remove(CHANGELOG_CACHE_ETAG_FILE)
         except OSError:
             pass
 
-        qtwidgets.changelog_text = full_changelog_text
         qtwidgets.changelog_bridge.text_ready.emit(full_changelog_text)
 
     except Exception as error:
@@ -823,7 +793,6 @@ def _refresh_changelog():
             cached_text if cache_is_current else
             f'Could not load release notes for {local_version}: {error}'
         )
-        qtwidgets.changelog_text = message
         qtwidgets.changelog_bridge.text_ready.emit(message)
 
 
@@ -851,7 +820,7 @@ def sync_changelog():
         if cache_age < CHANGELOG_CACHE_MAX_AGE:
             return
 
-    # Network and history lookup stay off the GUI thread.
+    # No network, parsing, or disk writes happen on the GUI thread.
     helper.SafeThread.start('sync_changelog_refresh', _refresh_changelog)
 
 # events

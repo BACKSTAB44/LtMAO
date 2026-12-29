@@ -28,10 +28,12 @@ only deleted if a previous update installed them and the new release dropped
 them.
 """
 
+import fnmatch
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -126,6 +128,120 @@ def is_valid_repo_path(path):
 
 def is_ignored(path):
     return path.startswith(IGNORED_PREFIXES)
+
+
+def _parse_export_ignore_rules(content, scope):
+    """Read export-ignore attributes from one .gitattributes file."""
+    rules = []
+    for raw_line in content.decode('utf-8', 'surrogateescape').splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        try:
+            fields = shlex.split(line, comments=False, posix=True)
+        except ValueError as error:
+            raise UpdateError(
+                f'Could not parse .gitattributes in {scope or "repository root"}: {error}'
+            )
+        if len(fields) < 2:
+            continue
+
+        pattern = fields[0]
+        has_state = False
+        state = False
+        for attribute in fields[1:]:
+            if attribute == 'export-ignore' or attribute.startswith('export-ignore='):
+                state = True
+                has_state = True
+            elif attribute == '-export-ignore' or attribute == '!export-ignore':
+                state = False
+                has_state = True
+        if has_state:
+            rules.append((scope, pattern, state))
+    return rules
+
+
+def _match_gitattributes_path(pattern, path):
+    """Match slash-separated .gitattributes patterns without crossing '/'."""
+    pattern_parts = pattern.split('/')
+    path_parts = path.split('/')
+
+    def match_parts(pattern_index, path_index):
+        if pattern_index == len(pattern_parts):
+            return path_index == len(path_parts)
+        part = pattern_parts[pattern_index]
+        if part == '**':
+            return (
+                match_parts(pattern_index + 1, path_index)
+                or (
+                    path_index < len(path_parts)
+                    and match_parts(pattern_index, path_index + 1)
+                )
+            )
+        return (
+            path_index < len(path_parts)
+            and fnmatch.fnmatchcase(path_parts[path_index], part)
+            and match_parts(pattern_index + 1, path_index + 1)
+        )
+
+    return match_parts(0, 0)
+
+
+def _export_ignore_rule_matches(path, is_directory, scope, pattern):
+    """Apply Git's .gitattributes path anchoring and directory inheritance."""
+    anchored = pattern.startswith('/')
+    if anchored:
+        pattern = pattern[1:]
+    directory_only = pattern.endswith('/')
+    if directory_only:
+        pattern = pattern.rstrip('/')
+    if not pattern:
+        return False
+
+    if scope:
+        scope = scope.rstrip('/')
+        if not path.startswith(scope + '/'):
+            return False
+        relative = path[len(scope) + 1:]
+    else:
+        relative = path.strip('/')
+
+    parts = relative.split('/') if relative else []
+    candidate_parts = (
+        parts if is_directory or not directory_only else parts[:-1]
+    )
+    if not candidate_parts:
+        return False
+
+    # A pattern without a slash is unanchored and matches a component at any
+    # depth. A leading slash anchors even a slash-free pattern to this scope.
+    if '/' not in pattern and not anchored:
+        return any(
+            fnmatch.fnmatchcase(part, pattern)
+            for part in candidate_parts
+        )
+
+    # Check each path prefix so a matching directory also excludes everything
+    # beneath it, without letting '*' consume path separators.
+    for end in range(1, len(candidate_parts) + 1):
+        candidate = '/'.join(candidate_parts[:end])
+        if _match_gitattributes_path(pattern, candidate):
+            return True
+    return False
+
+
+def is_export_ignored(path, rules, is_directory=False):
+    """Return whether export-ignore is set for a repository-relative path."""
+    ignored = False
+    for scope, pattern, state in rules:
+        if _export_ignore_rule_matches(
+            path.rstrip('/'),
+            is_directory,
+            scope,
+            pattern,
+        ):
+            ignored = state
+    return ignored
 
 
 def is_batch_safe(path):
@@ -266,25 +382,47 @@ def _release_in_history(objects, head):
 
 
 def read_release_tree(objects, commit_sha):
-    """Return {path: blob_sha} for every installable file of a commit."""
+    """Return {path: blob_sha} for every installable, exportable file."""
     tree_sha, _ = gitfetch.parse_commit(objects[commit_sha][1])
     files = {}
 
-    def walk(sha, prefix):
+    def walk(sha, prefix, inherited_rules):
         entry = objects.get(sha)
         if entry is None or entry[0] != b'tree':
             raise UpdateError('The release file list is incomplete.')
-        for mode, name, child in gitfetch.parse_tree(entry[1]):
+
+        entries = gitfetch.parse_tree(entry[1])
+        rules = list(inherited_rules)
+        # Load this directory's attributes before evaluating any of its files.
+        # The attribute file itself can be export-ignored, but still governs
+        # the contents of this tree.
+        for mode, name, child in entries:
+            if name == '.gitattributes' and mode in ('100644', '100755'):
+                blob = objects.get(child)
+                if blob is None or blob[0] != b'blob':
+                    raise UpdateError(
+                        f'Could not read .gitattributes in {prefix or "repository root"}.'
+                    )
+                rules.extend(_parse_export_ignore_rules(blob[1], prefix))
+
+        for mode, name, child in entries:
             path = prefix + name
             if mode == '40000':
-                if not is_ignored(path + '/'):
-                    walk(child, path + '/')
+                if (
+                    not is_ignored(path + '/')
+                    and not is_export_ignored(path, rules, is_directory=True)
+                ):
+                    walk(child, path + '/', rules)
             elif mode in ('100644', '100755'):
-                if not is_ignored(path) and is_valid_repo_path(path):
+                if (
+                    not is_ignored(path)
+                    and not is_export_ignored(path, rules)
+                    and is_valid_repo_path(path)
+                ):
                     files[path] = child
             # symlinks (120000) and submodules (160000) are not installed
 
-    walk(tree_sha, '')
+    walk(tree_sha, '', [])
     return files
 
 

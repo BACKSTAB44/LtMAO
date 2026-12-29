@@ -73,13 +73,21 @@ static void show_win32_error(
 static void show_already_running_warning(void) {
     MessageBoxW(
         NULL,
-        L"Another LtMAO window is already running.\\n\\n"
+        L"Another LtMAO window is already running.\n\n"
         L"Only one instance can be open at a time. Close the existing "
         L"window before launching LtMAO again.",
         L"LtMAO already running",
         MB_OK | MB_ICONWARNING | MB_SETFOREGROUND
     );
 }
+
+static void release_gui_instance_mutex(HANDLE mutex) {
+    if (mutex) {
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+    }
+}
+
 
 
 static BOOL acquire_mutex(HANDLE mutex, DWORD timeout_ms) {
@@ -1026,6 +1034,38 @@ int WINAPI wWinMain(
     LocalFree(arguments);
 
     /*
+     * Context-menu activations returned above and remain independent for
+     * multi-file Explorer operations. Only the normal GUI gets this lock.
+     * Local\\ scopes it to the current Windows logon session.
+     */
+    SetLastError(ERROR_SUCCESS);
+    HANDLE gui_instance_mutex = CreateMutexW(
+        NULL,
+        TRUE,
+        L"Local\\BACKSTAB44.LtMAO.GUI"
+    );
+    DWORD mutex_status = GetLastError();
+
+    if (!gui_instance_mutex) {
+        if (mutex_status == ERROR_ACCESS_DENIED) {
+            show_already_running_warning();
+        } else {
+            show_win32_error(
+                L"Could not check whether LtMAO is already running",
+                L"Local\\BACKSTAB44.LtMAO.GUI",
+                mutex_status
+            );
+        }
+        return 1;
+    }
+
+    if (mutex_status == ERROR_ALREADY_EXISTS) {
+        show_already_running_warning();
+        CloseHandle(gui_instance_mutex);
+        return 0;
+    }
+
+    /*
      * Give Windows a stable application identity before Qt creates any
      * windows. The executable's VERSIONINFO and icon resources supply the
      * friendly Task Manager name and application icon.
@@ -1042,6 +1082,7 @@ int WINAPI wWinMain(
             python_dir,
             GetLastError()
         );
+        release_gui_instance_mutex(gui_instance_mutex);
         return 1;
     }
 
@@ -1052,6 +1093,7 @@ int WINAPI wWinMain(
             python_dir,
             GetLastError()
         );
+        release_gui_instance_mutex(gui_instance_mutex);
         return 1;
     }
 
@@ -1069,6 +1111,7 @@ int WINAPI wWinMain(
             pyside_dir,
             error
         );
+        release_gui_instance_mutex(gui_instance_mutex);
         return 1;
     }
 
@@ -1087,6 +1130,7 @@ int WINAPI wWinMain(
             python_dll_path,
             error
         );
+        release_gui_instance_mutex(gui_instance_mutex);
         return 1;
     }
 
@@ -1104,47 +1148,8 @@ int WINAPI wWinMain(
             python_dll_path,
             error
         );
+        release_gui_instance_mutex(gui_instance_mutex);
         return 1;
-    }
-
-    /*
-     * Explorer context-menu activations returned above. Keep those independent
-     * so Windows can launch one short-lived helper per selected file; only the
-     * normal GUI is restricted to one instance per Windows logon session.
-     */
-    SetLastError(ERROR_SUCCESS);
-    HANDLE gui_instance_mutex = CreateMutexW(
-        NULL,
-        TRUE,
-        L"Local\\BACKSTAB44.LtMAO.GUI"
-    );
-    DWORD mutex_status = GetLastError();
-
-    if (!gui_instance_mutex) {
-        DWORD error = mutex_status;
-        if (error == ERROR_ACCESS_DENIED) {
-            /* The named mutex exists but its access descriptor denies opening. */
-            show_already_running_warning();
-        } else {
-            show_win32_error(
-                L"Could not check whether LtMAO is already running",
-                L"Local\\BACKSTAB44.LtMAO.GUI",
-                error
-            );
-        }
-        FreeLibrary(python_dll);
-        RemoveDllDirectory(pyside_cookie);
-        RemoveDllDirectory(python_cookie);
-        return 1;
-    }
-
-    if (mutex_status == ERROR_ALREADY_EXISTS) {
-        show_already_running_warning();
-        CloseHandle(gui_instance_mutex);
-        FreeLibrary(python_dll);
-        RemoveDllDirectory(pyside_cookie);
-        RemoveDllDirectory(python_cookie);
-        return 0;
     }
 
     /*
@@ -1161,8 +1166,7 @@ int WINAPI wWinMain(
     };
     int result = py_main(2, python_argv);
 
-    ReleaseMutex(gui_instance_mutex);
-    CloseHandle(gui_instance_mutex);
+    release_gui_instance_mutex(gui_instance_mutex);
     FreeLibrary(python_dll);
     RemoveDllDirectory(pyside_cookie);
     RemoveDllDirectory(python_cookie);

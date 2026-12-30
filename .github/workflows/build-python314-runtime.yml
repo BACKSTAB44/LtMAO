@@ -197,18 +197,9 @@ jobs:
             Where-Object { $_.Extension -in @('.py', '.c', '.h') } |
             Select-String -Pattern 'python313|cp313|pywintypes313|pythoncom313'
 
-          # The migration launcher has one intentional python313.dll fallback
-          # so this branch can still run before its clean 3.14 runtime is
-          # published. No other 3.13 runtime references are permitted.
-          $unexpected = $matches | Where-Object {
-            -not (
-              $_.Path -eq (Join-Path $PWD 'src/launcher/launcher.c') -and
-              $_.Line -match 'L"cpy\\\\python313\.dll"'
-            )
-          }
-          if ($unexpected) {
-            $unexpected | ForEach-Object { Write-Host $_.ToString() }
-            throw 'Unexpected Python 3.13-specific references remain in application source.'
+          if ($matches) {
+            $matches | ForEach-Object { Write-Host $_.ToString() }
+            throw 'Python 3.13 runtime references remain in the Python 3.14 migration source.'
           }
 
       - name: Publish rebuilt cpy runtime to migration branch

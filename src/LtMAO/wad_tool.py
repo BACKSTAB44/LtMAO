@@ -233,52 +233,43 @@ def unpack(wad_file, raw_dir, hashtables, filter=None):
 
 def pack(raw_dir, wad_file):
     print(f'wad_tool: Start:  Pack WAD: {raw_dir}')
-    # create wad first with only infos
-    chunk_datas = []
-    chunk_hashes = []
+    chunk_buffers = []
     for root, dirs, files in os.walk(raw_dir):
         for file in files:
-            # skip hashed bins json
+            # Extraction sidecars are metadata, not WAD assets.
             if file in (
                 'hashed_files.json',
                 'satellite_redirects.json',
                 'satellite_redirect_errors.json',
             ):
                 continue
-            file_path = lepath.join(root, file)
-            chunk_datas.append(file_path)
 
+            file_path = lepath.join(root, file)
             basename = os.path.basename(file)
             relative_path = lepath.rel(file_path, raw_dir)
-            if pyRitoFile.wad.WADHasher.is_hash(basename.split('.')[0]) and relative_path == basename:
-                file_path = basename.split('.')[0]
-                chunk_hashes.append(file_path)
+            if (
+                pyRitoFile.wad.WADHasher.is_hash(basename.split('.')[0])
+                and relative_path == basename
+            ):
+                chunk_hash = basename.split('.')[0]
             else:
-                chunk_hashes.append(lepath.rel(file_path, raw_dir))
-    wad = pyRitoFile.wad.WAD()
-    wad.chunks = [pyRitoFile.wad.WADChunk.default() for _ in range(len(chunk_hashes))]
-    wad.write(wad_file)
-    # Fingerprint -> (chunk id, chunk) of the first chunk seen with it. This
-    # replaces a per-chunk linear scan (and list copy) of all previous chunks,
-    # which made packing quadratic in the number of files.
-    previous_chunks_index = {}
-    total = len(wad.chunks)
+                chunk_hash = relative_path
+
+            chunk_buffers.append((chunk_hash, file_path))
+
+    total = len(chunk_buffers)
     last_report = time.monotonic()
-    with pyRitoFile.stream.BytesStream.updater(wad_file) as bs:
-        for chunk_id, chunk in enumerate(wad.chunks):
-            with open(chunk_datas[chunk_id], 'rb') as f:
-                chunk_data = f.read()
-            chunk.write_data(
-                bs, chunk_id, chunk_hashes[chunk_id], chunk_data,
-                previous_chunks_index=previous_chunks_index
-            )
-            previous_chunks_index.setdefault(
-                (chunk.checksum, chunk.compressed_size, chunk.decompressed_size),
-                (chunk_id, chunk)
-            )
-            chunk.free_data()
-            now = time.monotonic()
-            if chunk_id + 1 == total or now - last_report >= 2:
-                print(f'wad_tool: Pack progress: {chunk_id + 1}/{total} chunks')
-                last_report = now
+
+    def report_progress(completed, total_chunks):
+        nonlocal last_report
+        now = time.monotonic()
+        if completed == total_chunks or now - last_report >= 2:
+            print(f'wad_tool: Pack progress: {completed}/{total_chunks} chunks')
+            last_report = now
+
+    pyRitoFile.wad.write_full(
+        chunk_buffers,
+        wad_file,
+        progress_callback=report_progress,
+    )
     print(f'wad_tool: Finish: Pack WAD: {wad_file} ({total} chunks)')

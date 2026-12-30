@@ -85,7 +85,7 @@ jobs:
               [Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 /
               [Diagnostics.Stopwatch]::Frequency
             )
-            & $Python (Join-Path $Root "scripts/verify_gui_pages.py") --root $Root --output $output --startup-only
+            & $Python (Join-Path $candidateRoot "scripts/verify_gui_pages.py") --root $Root --output $output --startup-only
             if ($LASTEXITCODE -ne 0) { throw "Startup sample failed for $Tag." }
             $report = Get-Content (Join-Path $output "gui-pages.json") -Raw | ConvertFrom-Json
             if ($null -eq $report.window_visible_ms) { throw "No first-window measurement was produced for $Tag." }

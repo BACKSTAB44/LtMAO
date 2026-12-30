@@ -1024,8 +1024,7 @@ int WINAPI wWinMain(
             (python_dll_attributes & FILE_ATTRIBUTE_DIRECTORY)
         ) {
             show_error(
-                L"No supported bundled Python runtime was found "
-                L"(python314.dll or python313.dll).",
+                L"No supported bundled Python runtime was found.",
                 python_dir
             );
             return 1;

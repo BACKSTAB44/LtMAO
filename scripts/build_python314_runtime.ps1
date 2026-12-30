@@ -93,9 +93,13 @@ Copy-Item $paDll $Cpy -Force
 Write-Host "Building PyAudio 0.2.14 for CPython 3.14..."
 $oldInclude = $env:INCLUDE
 $oldLib = $env:LIB
+$oldVcpkgPath = $env:VCPKG_PATH
 try {
     $env:INCLUDE = if ($oldInclude) { "$oldInclude;$($paInstall)\include" } else { "$($paInstall)\include" }
     $env:LIB = if ($oldLib) { "$oldLib;$($paInstall)\lib" } else { "$($paInstall)\lib" }
+    # PyAudio 0.2.14's Windows setup.py only links against portaudio.lib
+    # when VCPKG_PATH is supplied; point it at the matching PortAudio build.
+    $env:VCPKG_PATH = $paInstall
     $paWheels = Join-Path $Temp "pyaudio-wheels"
     New-Item -ItemType Directory -Force -Path $paWheels | Out-Null
     Run $buildPython @("-m", "pip", "wheel", "--disable-pip-version-check", "--no-deps", "--no-build-isolation", "--no-binary=:all:", "--wheel-dir", $paWheels, "PyAudio==0.2.14")
@@ -105,6 +109,7 @@ try {
 } finally {
     $env:INCLUDE = $oldInclude
     $env:LIB = $oldLib
+    $env:VCPKG_PATH = $oldVcpkgPath
 }
 
 Write-Host "Extracting Autodesk FBX SDK and Python binding sources..."

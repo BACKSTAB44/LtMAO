@@ -67,11 +67,11 @@ jobs:
           python-version: '3.11.9'
           architecture: x64
 
-      - name: Validate Blender 5.0 FBX extension under CPython 3.11
+      - name: Validate Blender 5.0 Lemon3D import under CPython 3.11
         shell: pwsh
         run: |
-          $env:PYTHONPATH = (Resolve-Path "cpy/Lib/site-packages").Path
-          python -c "import fbx, os; manager = fbx.FbxManager(); assert manager is not None; print('OK Blender 5.0 CPython 3.11 FBX binding', flush=True); manager.Destroy(); os._exit(0)"
+          $env:PYTHONPATH = (Resolve-Path "cpy/Lib/site-packages").Path + ";" + (Resolve-Path "src").Path
+          python -c "import fbx, LtMAO.lemon3d.lemon_fbx, os; manager = fbx.FbxManager(); assert manager is not None; print('OK Blender 5.0 CPython 3.11 Lemon3D FBX import', flush=True); manager.Destroy(); os._exit(0)"
           if ($LASTEXITCODE -ne 0) { throw "The Blender 5.0 CPython 3.11 FBX binding failed to import or initialize." }
 
       - name: Set up Blender 5.1+ Python 3.13 compatibility test
@@ -80,11 +80,11 @@ jobs:
           python-version: '3.13.9'
           architecture: x64
 
-      - name: Validate Blender 5.1+ FBX extension under CPython 3.13
+      - name: Validate Blender 5.1+ Lemon3D import under CPython 3.13
         shell: pwsh
         run: |
           $env:PYTHONPATH = (Resolve-Path "cpy/Lib/site-packages").Path
-          python -c "import fbx, os; manager = fbx.FbxManager(); assert manager is not None; print('OK Blender 5.1+ CPython 3.13 FBX binding', flush=True); manager.Destroy(); os._exit(0)"
+          python -c "import fbx, LtMAO.lemon3d.lemon_fbx, os; manager = fbx.FbxManager(); assert manager is not None; print('OK Blender 5.1+ CPython 3.13 Lemon3D FBX import', flush=True); manager.Destroy(); os._exit(0)"
           if ($LASTEXITCODE -ne 0) { throw "The Blender 5.1+ CPython 3.13 FBX binding failed to import or initialize." }
 
       - name: Compare every GUI page against the existing Python 3.13 build

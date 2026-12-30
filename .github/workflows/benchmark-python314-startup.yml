@@ -9,6 +9,7 @@ on:
       - '.github/workflows/benchmark-python314-startup.yml'
       - 'scripts/compare_startup_samples.py'
       - 'scripts/diagnose_python314_font.py'
+      - 'scripts/profile_gui_startup.py'
 
 permissions:
   contents: read
@@ -127,6 +128,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Baseline import-time profile failed." }
           & $candidatePython -X importtime (Join-Path $candidateRoot "scripts/verify_gui_pages.py") --root $candidateRoot --output $candidateImportOutput --startup-only 2> "artifacts/importtime-python314.txt"
           if ($LASTEXITCODE -ne 0) { throw "Python 3.14 import-time profile failed." }
+
+          # Time each application startup stage separately without changing
+          # the production code path or adding profiling overhead to samples.
+          $baselineStageOutput = Join-Path $PWD "artifacts/stage-profile-baseline.json"
+          $candidateStageOutput = Join-Path $PWD "artifacts/stage-profile-python314.json"
+          & $baselinePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $baselineRoot --output $baselineStageOutput
+          if ($LASTEXITCODE -ne 0) { throw "Baseline GUI startup stage profile failed." }
+          & $candidatePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $candidateRoot --output $candidateStageOutput
+          if ($LASTEXITCODE -ne 0) { throw "Python 3.14 GUI startup stage profile failed." }
 
           # Font diagnostics run outside the timed startup samples.
           & $baselinePython "candidate/scripts/diagnose_python314_font.py" $baselineRoot "artifacts/font-baseline.json"

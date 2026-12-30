@@ -4,8 +4,43 @@ import os, os.path, json, hashlib, threading, sys
 from time import time
 from itertools import compress
 from operator import itemgetter
-from concurrent.futures import Future, ThreadPoolExecutor, wait, FIRST_COMPLETED
 from . import hash_github, lepath, pyRitoFile, setting
+
+
+class _SyncFuture:
+    """Small event-backed result holder for the parallel hash-snapshot downloads.
+
+    This path needs only set_result/set_exception/result/exception. Importing
+    concurrent.futures here pulls in a much larger standard-library tree on
+    Python 3.14 (including zipfile's optional Zstandard support) before the
+    first GUI window is shown.
+    """
+    __slots__ = ('_done', '_result', '_exception')
+
+    def __init__(self):
+        self._done = threading.Event()
+        self._result = None
+        self._exception = None
+
+    def set_result(self, result):
+        self._result = result
+        self._done.set()
+
+    def set_exception(self, exception):
+        self._exception = exception
+        self._done.set()
+
+    def result(self, timeout=None):
+        if not self._done.wait(timeout):
+            raise TimeoutError('Hash download did not finish in time.')
+        if self._exception is not None:
+            raise self._exception
+        return self._result
+
+    def exception(self, timeout=None):
+        if not self._done.wait(timeout):
+            raise TimeoutError('Hash download did not finish in time.')
+        return self._exception
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HASH_ROOT = os.path.join(ROOT_DIR, 'pref', 'hashes')
@@ -332,7 +367,7 @@ class CDTBHashes:
 
         def submit(function):
             # Daemon threads, so a download never keeps LtMAO open after closing.
-            future = Future()
+            future = _SyncFuture()
 
             def run():
                 with download_slots:

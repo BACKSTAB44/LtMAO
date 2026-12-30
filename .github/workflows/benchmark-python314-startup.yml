@@ -122,8 +122,8 @@ jobs:
           $candidateBootstrapSamples = [System.Collections.Generic.List[double]]::new()
           $baselineAppSamples = [System.Collections.Generic.List[double]]::new()
           $candidateAppSamples = [System.Collections.Generic.List[double]]::new()
-          # Eleven samples each, with alternating pair order to reduce order bias.
-          for ($index = 0; $index -lt 11; $index++) {
+          # Thirty-one samples each, with alternating pair order to reduce order bias.
+          for ($index = 0; $index -lt 31; $index++) {
             if (($index % 2) -eq 0) {
               $baseline = Invoke-StartupSample -Root $baselineRoot -Python $baselinePython -Tag "baseline"
               $candidate = Invoke-StartupSample -Root $candidateRoot -Python $candidatePython -Tag "python314"
@@ -162,7 +162,7 @@ jobs:
           # Measure python.exe startup independently, before any Qt/app imports.
           $baselineRuntimeSamples = [System.Collections.Generic.List[double]]::new()
           $candidateRuntimeSamples = [System.Collections.Generic.List[double]]::new()
-          for ($index = 0; $index -lt 11; $index++) {
+          for ($index = 0; $index -lt 31; $index++) {
             $orders = if (($index % 2) -eq 0) {
               @(@{ Python = $baselinePython; Samples = $baselineRuntimeSamples }, @{ Python = $candidatePython; Samples = $candidateRuntimeSamples })
             } else {

@@ -11,6 +11,7 @@ import time
 PROCESS_START_NS = int(
     os.environ.get("LTMAO_GUI_TEST_START_NS") or time.perf_counter_ns()
 )
+SCRIPT_ENTRY_NS = time.perf_counter_ns()
 
 
 def main() -> int:
@@ -181,8 +182,15 @@ def main() -> int:
         ).start()
 
     def after_window_shown() -> None:
+        first_show_ns = time.perf_counter_ns()
         result["window_visible_ms"] = round(
-            (time.perf_counter_ns() - PROCESS_START_NS) / 1_000_000, 3
+            (first_show_ns - PROCESS_START_NS) / 1_000_000, 3
+        )
+        result["interpreter_bootstrap_ms"] = round(
+            (SCRIPT_ENTRY_NS - PROCESS_START_NS) / 1_000_000, 3
+        )
+        result["application_startup_ms"] = round(
+            (first_show_ns - SCRIPT_ENTRY_NS) / 1_000_000, 3
         )
         # Queue local hash setup for the first event-loop turn after show().
         # It cannot hold up the first visible frame or contend with its build.

@@ -212,15 +212,31 @@ def main() -> int:
     import pyaudio
     if not hasattr(pyaudio, "PyAudio") or not hasattr(pyaudio, "paContinue"):
         fail("PyAudio API is incomplete.")
-    print("OK PyAudio module/API")
+    portaudio_version = pyaudio.get_portaudio_version_text()
+    if not portaudio_version:
+        fail("PortAudio did not return its version string.")
+    print(f"OK PyAudio / PortAudio native API ({portaudio_version})")
 
     import win32api
     if not isinstance(win32api.GetVersion(), int):
         fail("pywin32 GetVersion returned an unexpected value.")
     import pythoncom
-    pythoncom.CoInitialize()
-    pythoncom.CoUninitialize()
-    print("OK pywin32 / COM initialization")
+    from win32com.client import Dispatch
+    with tempfile.TemporaryDirectory(prefix="ltmao_com314_") as temporary:
+        shortcut_path = Path(temporary) / "python314-smoke.lnk"
+        pythoncom.CoInitialize()
+        try:
+            shell = Dispatch("WScript.Shell")
+            shortcut = shell.CreateShortCut(str(shortcut_path))
+            shortcut.Targetpath = sys.executable
+            shortcut.WorkingDirectory = str(root)
+            shortcut.Description = "LtMAO Python 3.14 COM smoke test"
+            shortcut.save()
+        finally:
+            pythoncom.CoUninitialize()
+        if not shortcut_path.is_file() or shortcut_path.stat().st_size == 0:
+            fail("WScript.Shell COM shortcut round-trip failed.")
+    print("OK pywin32 / COM initialization and WScript.Shell shortcut creation")
 
     from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QVBoxLayout, QWidget
     app = QApplication.instance() or QApplication([])

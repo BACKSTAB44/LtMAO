@@ -38,6 +38,13 @@ def main() -> int:
     from LtMAO import setting
     setting.init()
 
+    # The full-page capture pass leaves the disposable baseline settings on
+    # its last page (102). Pin both interpreters to the same first page before
+    # prewarming and before Qt reads the saved page selection; otherwise the
+    # startup samples measure different page builders.
+    startup_page_id = 1
+    setting.set("qtGUI.page_id", startup_page_id)
+
     # The baseline checkout and candidate checkout live in different folders.
     # Force identical temporary hash paths so the hash-helper page compares
     # widgets rather than different absolute checkout paths.
@@ -68,7 +75,7 @@ def main() -> int:
     ).start()
 
     from LtMAO import launch_prewarm
-    launch_prewarm.start(setting.get("qtGUI.page_id", 1))
+    launch_prewarm.start(startup_page_id)
 
     import LtMAO.qtGUI as qtGUI
     from LtMAO.qtGUI import window_frame

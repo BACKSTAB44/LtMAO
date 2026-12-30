@@ -1,13 +1,9 @@
 from __future__ import annotations
 
-import argparse
-import json
 import os
 import sys
 import threading
 import time
-import traceback
-from pathlib import Path
 
 
 # PowerShell sets this from its own Stopwatch immediately before process launch.
@@ -18,19 +14,20 @@ PROCESS_START_NS = int(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument(
-        "--startup-only",
-        action="store_true",
-        help="Measure the first visible window and exit without building all pages.",
-    )
-    args = parser.parse_args()
+    # Parse the fixed test arguments without importing argparse into the timed
+    # startup path.
+    argv = sys.argv[1:]
 
-    root = args.root.resolve()
-    output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
+    def argument_value(name: str) -> str:
+        try:
+            return argv[argv.index(name) + 1]
+        except (ValueError, IndexError):
+            raise SystemExit(f"Missing required argument: {name}")
+
+    startup_only = "--startup-only" in argv
+    root = os.path.abspath(argument_value("--root"))
+    output = os.path.abspath(argument_value("--output"))
+    os.makedirs(output, exist_ok=True)
     os.chdir(root)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("PYTHONUTF8", "1")
@@ -59,8 +56,6 @@ def main() -> int:
     from LtMAO import launch_prewarm
     launch_prewarm.start(setting.get("qtGUI.page_id", 1))
 
-    from PySide6.QtCore import QTimer
-    from PySide6.QtTest import QTest
     import LtMAO.qtGUI as qtGUI
     from LtMAO.qtGUI import window_frame
 
@@ -78,6 +73,9 @@ def main() -> int:
         window.resize(1280, 733)
         app.processEvents()
 
+        from PySide6.QtTest import QTest
+        import json
+
         for item in list(control.all):
             page_id = item.page_id
             page_name = item.name.replace("\n", " ").strip() or str(page_id)
@@ -93,8 +91,8 @@ def main() -> int:
                 if screenshot.isNull():
                     raise RuntimeError("Qt returned a null main-window screenshot.")
                 filename = f"page_{page_id}.png"
-                destination = output / filename
-                if not screenshot.save(str(destination), "PNG"):
+                destination = os.path.join(output, filename)
+                if not screenshot.save(destination, "PNG"):
                     raise RuntimeError("Could not save page screenshot.")
                 record["built"] = True
                 record["screenshot"] = filename
@@ -103,14 +101,16 @@ def main() -> int:
             except Exception as error:
                 record["error"] = f"{type(error).__name__}: {error}"
                 result["failures"].append(record.copy())
+                import traceback
                 traceback.print_exc()
                 print(f"FAIL page {page_id}: {page_name}: {error}")
             result["pages"].append(record)
             app.processEvents()
 
-        report = output / "gui-pages.json"
-        report.write_text(json.dumps(result, indent=2), encoding="utf-8")
-        QTimer.singleShot(0, app.quit)
+        report = os.path.join(output, "gui-pages.json")
+        with open(report, "w", encoding="utf-8") as stream:
+            json.dump(result, stream, indent=2)
+        qtGUI.QTimer.singleShot(0, app.quit)
 
     def after_window_shown() -> None:
         # This callback is reached immediately after the first window is shown.
@@ -119,10 +119,10 @@ def main() -> int:
         )
         # Keep this test deterministic: no updater request, delayed prebuild,
         # or background imports are started by the production startup hook.
-        if args.startup_only:
-            QTimer.singleShot(0, qtGUI.qtwidgets.app.quit)
+        if startup_only:
+            qtGUI.QTimer.singleShot(0, qtGUI.qtwidgets.app.quit)
         else:
-            QTimer.singleShot(150, exercise_pages)
+            qtGUI.QTimer.singleShot(150, exercise_pages)
 
     qtGUI.after_window_shown = after_window_shown
 
@@ -134,12 +134,14 @@ def main() -> int:
 
     qtGUI.show(on_shown=before_first_show)
 
-    if args.startup_only:
+    if startup_only:
         if not isinstance(result.get("window_visible_ms"), (int, float)):
             print("FAIL: GUI window did not reach its first visible state.")
             return 1
-        report = output / "gui-pages.json"
-        report.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        import json
+        report = os.path.join(output, "gui-pages.json")
+        with open(report, "w", encoding="utf-8") as stream:
+            json.dump(result, stream, indent=2)
         print(
             f"PASS: first window visible in {result['window_visible_ms']:.3f} ms "
             f"under CPython {result['python']}."

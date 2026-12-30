@@ -40,6 +40,7 @@ def main() -> int:
 
     startup_page_id = 1
     setting.set("qtGUI.page_id", startup_page_id)
+    disable_prewarm = "--disable-prewarm" in sys.argv
     hash_fixture_root = os.path.abspath(
         os.environ.get("LTMAO_TEST_HASH_ROOT")
         or os.path.join(os.environ.get("TEMP", os.path.dirname(root)), "ltmao-gui-hash-fixture")
@@ -53,7 +54,8 @@ def main() -> int:
 
     started = time.perf_counter_ns()
     from LtMAO import launch_prewarm
-    launch_prewarm.start(startup_page_id)
+    if not disable_prewarm:
+        launch_prewarm.start(startup_page_id)
     mark("launch_prewarm_import_and_start", started)
 
     started = time.perf_counter_ns()
@@ -163,6 +165,7 @@ def main() -> int:
             3,
         ),
         "window_visible": "first_window_visible_total" in profile,
+        "prewarm_enabled": not disable_prewarm,
     }
     with open(output, "w", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2)

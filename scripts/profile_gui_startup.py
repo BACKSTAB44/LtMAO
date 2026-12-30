@@ -13,6 +13,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--disable-prewarm", action="store_true")
     args = parser.parse_args()
 
     process_start = int(
@@ -50,7 +51,30 @@ def main() -> int:
 
     started = time.perf_counter_ns()
     from LtMAO import launch_prewarm
-    launch_prewarm.start(startup_page_id)
+    original_import_all = launch_prewarm._import_all
+
+    def traced_import_all(names):
+        worker_started = time.perf_counter_ns()
+        try:
+            return original_import_all(names)
+        finally:
+            mark("launch_prewarm_worker_import", worker_started)
+
+    launch_prewarm._import_all = traced_import_all
+    original_prewarm_wait = launch_prewarm.wait
+
+    def traced_prewarm_wait(*positional, **keywords):
+        wait_started = time.perf_counter_ns()
+        try:
+            return original_prewarm_wait(*positional, **keywords)
+        finally:
+            mark("launch_prewarm_wait", wait_started)
+
+    launch_prewarm.wait = traced_prewarm_wait
+    if args.disable_prewarm:
+        launch_prewarm.start = lambda page_id: None
+    else:
+        launch_prewarm.start(startup_page_id)
     mark("launch_prewarm_import_and_start", started)
 
     started = time.perf_counter_ns()
@@ -149,6 +173,7 @@ def main() -> int:
             - (script_entry - process_start) / 1_000_000,
             3,
         ),
+        "prewarm_enabled": not args.disable_prewarm,
         "window_visible": "first_window_visible_total" in profile,
     }
     output.write_text(json.dumps(report, indent=2), encoding="utf-8")

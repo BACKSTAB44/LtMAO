@@ -69,9 +69,15 @@ def main() -> int:
 
     runtime_dir = Path(sys.executable).resolve().parent
     forbidden = ("python313", "cp313", "pythoncom313", "pywintypes313")
+    # The only intentionally retained CPython 3.13 binary is the FBX
+    # extension used by Blender 5.1+; the embedded LtMAO runtime must not
+    # load it. All other runtime files must be built for CPython 3.14.
+    allowed_legacy = {"fbx.cp313-win_amd64.pyd"}
     stale = [
         p for p in runtime_dir.rglob("*")
-        if p.is_file() and any(tag in p.name.lower() for tag in forbidden)
+        if p.is_file()
+        and p.name.lower() not in allowed_legacy
+        and any(tag in p.name.lower() for tag in forbidden)
     ]
     if stale:
         fail("Python 3.13 artifacts remain: " + ", ".join(map(str, stale)))

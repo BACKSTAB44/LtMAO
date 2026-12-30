@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageStat
+
+
+MAX_CHANGED_FRACTION = 0.005
+
+
+def load_manifest(folder: Path) -> dict:
+    path = folder / "gui-pages.json"
+    if not path.is_file():
+        raise SystemExit(f"Missing GUI page report: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--report", type=Path, required=True)
+    args = parser.parse_args()
+
+    baseline = args.baseline.resolve()
+    candidate = args.candidate.resolve()
+    left = load_manifest(baseline)
+    right = load_manifest(candidate)
+    if left.get("failures") or right.get("failures"):
+        raise SystemExit("A baseline or candidate GUI page failed to build.")
+
+    left_pages = {str(item["id"]): item for item in left["pages"]}
+    right_pages = {str(item["id"]): item for item in right["pages"]}
+    if set(left_pages) != set(right_pages):
+        raise SystemExit(
+            "GUI page ID coverage differs: "
+            f"baseline={sorted(left_pages)}, candidate={sorted(right_pages)}"
+        )
+
+    rows = []
+    failed = []
+    for page_id in sorted(left_pages, key=int):
+        left_file = left_pages[page_id].get("screenshot")
+        right_file = right_pages[page_id].get("screenshot")
+        if not left_file or not right_file:
+            failed.append(page_id)
+            continue
+
+        with Image.open(baseline / left_file) as source:
+            before = source.convert("RGBA")
+        with Image.open(candidate / right_file) as source:
+            after = source.convert("RGBA")
+
+        if before.size != after.size:
+            rows.append({
+                "page_id": int(page_id),
+                "same_size": False,
+                "baseline_size": list(before.size),
+                "candidate_size": list(after.size),
+                "changed_fraction": 1.0,
+                "mean_absolute_channel_difference": None,
+            })
+            failed.append(page_id)
+            continue
+
+        difference = ImageChops.difference(before, after)
+        changed = difference.convert("L").point(lambda value: 255 if value else 0)
+        changed_pixels = sum(1 for value in changed.getdata() if value)
+        total_pixels = before.width * before.height
+        changed_fraction = changed_pixels / max(1, total_pixels)
+        mean_difference = sum(ImageStat.Stat(difference).mean) / 4.0
+        passed = changed_fraction <= MAX_CHANGED_FRACTION
+        rows.append({
+            "page_id": int(page_id),
+            "same_size": True,
+            "changed_fraction": changed_fraction,
+            "mean_absolute_channel_difference": mean_difference,
+            "pass": passed,
+        })
+        if not passed:
+            failed.append(page_id)
+        print(
+            f"Page {page_id}: changed {changed_fraction:.4%} of pixels "
+            f"(mean channel difference {mean_difference:.4f})"
+        )
+
+    report = {
+        "baseline_python": left.get("python"),
+        "candidate_python": right.get("python"),
+        "maximum_changed_fraction": MAX_CHANGED_FRACTION,
+        "pages": rows,
+        "failed_page_ids": failed,
+    }
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    if failed:
+        print(f"FAIL: visual differences exceeded threshold on pages {failed}.")
+        return 1
+    print("PASS: GUI page snapshots remained within the visual comparison threshold.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

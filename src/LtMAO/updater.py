@@ -47,7 +47,7 @@ from urllib.parse import quote
 from . import gitfetch
 
 REPO = 'BACKSTAB44/LtMAO'
-BRANCH = 'nxt'
+BRANCH = 'migration/python-3.14'
 RAW_URL = 'https://raw.githubusercontent.com'
 WEB_URL = 'https://github.com'
 

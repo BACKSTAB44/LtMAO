@@ -99,12 +99,15 @@ jobs:
         shell: pwsh
         run: |
           $root = (Resolve-Path "main").Path
+          # The executable locates cpy/ and src/ relative to its own image
+          # path, so test it from the real installation root, not /build.
+          Copy-Item (Join-Path $root "build/LtMAO.exe") (Join-Path $root "LtMAO.exe") -Force
           $startupError = Join-Path $root "pref/startup_error.log"
           if (Test-Path $startupError) { Remove-Item $startupError -Force }
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:PYTHONUTF8 = "1"
 
-          $process = Start-Process -FilePath (Join-Path $root "build/LtMAO.exe") -WorkingDirectory $root -PassThru
+          $process = Start-Process -FilePath (Join-Path $root "LtMAO.exe") -WorkingDirectory $root -PassThru
           try {
             $deadline = [DateTime]::UtcNow.AddSeconds(15)
             while ([DateTime]::UtcNow -lt $deadline) {

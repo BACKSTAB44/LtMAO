@@ -21,6 +21,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--startup-only",
+        action="store_true",
+        help="Measure the first visible window and exit without building all pages.",
+    )
     args = parser.parse_args()
 
     root = args.root.resolve()
@@ -114,7 +119,10 @@ def main() -> int:
         )
         # Keep this test deterministic: no updater request, delayed prebuild,
         # or background imports are started by the production startup hook.
-        QTimer.singleShot(150, exercise_pages)
+        if args.startup_only:
+            QTimer.singleShot(0, qtGUI.qtwidgets.app.quit)
+        else:
+            QTimer.singleShot(150, exercise_pages)
 
     qtGUI.after_window_shown = after_window_shown
 
@@ -125,6 +133,18 @@ def main() -> int:
         hash_init_finished.wait(0.05)
 
     qtGUI.show(on_shown=before_first_show)
+
+    if args.startup_only:
+        if not isinstance(result.get("window_visible_ms"), (int, float)):
+            print("FAIL: GUI window did not reach its first visible state.")
+            return 1
+        report = output / "gui-pages.json"
+        report.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(
+            f"PASS: first window visible in {result['window_visible_ms']:.3f} ms "
+            f"under CPython {result['python']}."
+        )
+        return 0
 
     if result["failures"]:
         print(f"FAIL: {len(result['failures'])} GUI page(s) could not be built.")

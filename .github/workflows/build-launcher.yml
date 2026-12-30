@@ -94,6 +94,41 @@ jobs:
           if (-not (Test-Path "main/res/ui/checkbox-checked.svg" -PathType Leaf)) { throw "LtMAO checkbox indicator asset is missing." }
           Write-Host "Validated x64 LtMAO GUI executable, app metadata, icon resources, bundled Python, and Qt SVG dependencies ($($bytes.Length) bytes)."
 
+      - name: Smoke test native launcher and embedded Python GUI startup
+        if: steps.runtime.outputs.available == 'true'
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path "main").Path
+          $startupError = Join-Path $root "pref/startup_error.log"
+          if (Test-Path $startupError) { Remove-Item $startupError -Force }
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:PYTHONUTF8 = "1"
+
+          $process = Start-Process -FilePath (Join-Path $root "build/LtMAO.exe") -WorkingDirectory $root -PassThru
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            while ([DateTime]::UtcNow -lt $deadline) {
+              Start-Sleep -Milliseconds 250
+              $process.Refresh()
+
+              if (Test-Path $startupError) {
+                $details = Get-Content $startupError -Raw
+                throw "Native launcher started Python but GUI startup reported an error:`n$details"
+              }
+              if ($process.HasExited) {
+                throw "Native LtMAO.exe exited during GUI startup with code $($process.ExitCode)."
+              }
+            }
+
+            Write-Host "Native LtMAO.exe loaded python314.dll and kept the Qt GUI event loop alive."
+          } finally {
+            $process.Refresh()
+            if (-not $process.HasExited) {
+              Stop-Process -Id $process.Id -Force
+              Wait-Process -Id $process.Id -ErrorAction SilentlyContinue
+            }
+          }
+
       - name: Publish LtMAO.exe to selected branch
         if: steps.runtime.outputs.available == 'true'
         shell: pwsh

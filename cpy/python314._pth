@@ -1,0 +1,8 @@
+python314.zip
+.
+..\src
+Lib\site-packages
+Lib\site-packages\win32
+Lib\site-packages\win32\lib
+Lib\site-packages\pywin32_system32
+

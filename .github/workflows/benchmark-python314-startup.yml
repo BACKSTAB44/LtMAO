@@ -9,6 +9,7 @@ on:
       - '.github/workflows/benchmark-python314-startup.yml'
       - 'scripts/compare_startup_samples.py'
       - 'scripts/diagnose_python314_font.py'
+      - 'src/LtMAO/hash_helper.py'
       - 'scripts/profile_gui_startup.py'
       - 'scripts/verify_gui_pages.py'
 

@@ -46,13 +46,13 @@ The PySide6 version is raised to 6.10.3 because the 6.8.2.1 build in `nxt` does 
 
 ## Blender and Maya host runtimes
 
-Blender runs its own bundled Python. Lemon3D's generated Blender startup script adds LtMAO's shared `cpy/Lib/site-packages` and `src` folders, plus the matching host FBX binding directory. Keep the ABI-specific adapters outside `cpy`:
+Blender runs its own bundled Python. Lemon3D's generated Blender startup script adds `src` and only the FBX adapter matching the Blender host ABI. It does not expose the CPython 3.14 package directory to Python 3.11/3.13 hosts. A Blender build that actually uses CPython 3.14 may use `cpy/Lib/site-packages`. Keep the ABI-specific adapters outside `cpy`:
 
 - Blender 5.0 / CPython 3.11: `res/tools/lemon3d/fbx_bindings/blender-5.0/fbx.cp311-win_amd64.pyd`
 - Blender 5.1+ / CPython 3.13: `res/tools/lemon3d/fbx_bindings/blender-5.1/fbx.cp313-win_amd64.pyd`
 - LtMAO's own embedded CPython 3.14: `cpy/Lib/site-packages/fbx.cp314-win_amd64.pyd`
 
-The bundled `cpy` directory is therefore strictly CPython 3.14; it must not contain Python 3.11 or 3.13 extension binaries. The workflow tests each Blender host binding with its corresponding interpreter and the new CPython 3.14 binding with the embedded runtime.
+The bundled `cpy` directory is therefore strictly CPython 3.14; it must not contain Python 3.11 or 3.13 extension binaries. The workflow tests each Blender host binding with its corresponding interpreter and the new CPython 3.14 binding with the embedded runtime. The Blender 5.0/5.1 host checks use only the external adapter directory and `src`, without adding `cpy/Lib/site-packages` to their import path.
 
 Maya's plug-in resolves its additional dependencies from the separate `epython/Lib/site-packages` directory and imports Maya's own `maya.*` modules. This migration replaces `cpy`, not Maya's host interpreter or external `epython` environment. Maya plug-in sources are syntax-compiled, but they must be exercised inside their supported Autodesk Maya installations to validate the host integration.
 

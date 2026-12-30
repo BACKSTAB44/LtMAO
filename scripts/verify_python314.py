@@ -95,19 +95,25 @@ def main() -> int:
         fail("python314.dll does not export Py_Main for the native LtMAO.exe launcher.")
     print("OK python314.dll exports Py_Main for the native LtMAO.exe launcher")
 
-    forbidden = ("python313", "cp313", "pythoncom313", "pywintypes313")
-    # The only intentionally retained CPython 3.13 binary is the FBX
-    # extension used by Blender 5.1+; the embedded LtMAO runtime must not
-    # load it. All other runtime files must be built for CPython 3.14.
-    allowed_legacy = {"fbx.cp313-win_amd64.pyd"}
+    forbidden = ("python313", "cp311", "cp313", "pythoncom313", "pywintypes313")
     stale = [
         p for p in runtime_dir.rglob("*")
         if p.is_file()
-        and p.name.lower() not in allowed_legacy
         and any(tag in p.name.lower() for tag in forbidden)
     ]
     if stale:
-        fail("Python 3.13 artifacts remain: " + ", ".join(map(str, stale)))
+        fail("Non-3.14 ABI artifacts remain in cpy: " + ", ".join(map(str, stale)))
+
+    # Blender embeds its own Python and needs its own FBX ABI adapters. These
+    # live outside cpy, keeping the actual LtMAO runtime strictly CPython 3.14.
+    host_bindings = {
+        "Blender 5.0 (CPython 3.11)": root / "res/tools/lemon3d/fbx_bindings/blender-5.0/fbx.cp311-win_amd64.pyd",
+        "Blender 5.1+ (CPython 3.13)": root / "res/tools/lemon3d/fbx_bindings/blender-5.1/fbx.cp313-win_amd64.pyd",
+    }
+    missing_host_bindings = [label for label, path in host_bindings.items() if not path.is_file()]
+    if missing_host_bindings:
+        fail("Blender host FBX bindings are missing: " + ", ".join(missing_host_bindings))
+    print("OK cpy contains only CPython 3.14 extensions; Blender host ABI adapters are isolated under res/tools")
 
     warnings.simplefilter("error", SyntaxWarning)
     if not compileall.compile_dir(str(root / "src"), quiet=1, force=True):

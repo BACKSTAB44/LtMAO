@@ -80,6 +80,44 @@ def main() -> int:
     if not compileall.compile_dir(str(root / "src"), quiet=1, force=True):
         fail("compileall found a source compilation error.")
 
+    # Import every application-side module, not only a hand-picked set of tools.
+    # Maya's plug-in entry points must execute inside Autodesk Maya's own Python
+    # runtime, so compile them above but do not import them in the bundled GUI.
+    package_root = root / "src" / "LtMAO"
+    skipped_host_modules = []
+    imported_modules = []
+    for source in sorted(package_root.rglob("*.py")):
+        relative = source.relative_to(root / "src")
+        parts = list(relative.with_suffix("").parts)
+        if parts[-1] == "__init__":
+            parts.pop()
+        if "lemon_maya" in parts and "plugins" in parts:
+            skipped_host_modules.append(str(relative))
+            continue
+        module_name = ".".join(parts)
+        if not module_name:
+            continue
+        importlib.import_module(module_name)
+        imported_modules.append(module_name)
+    print(
+        f"OK imported {len(imported_modules)} LtMAO application modules; "
+        f"left {len(skipped_host_modules)} Maya-host plug-in modules to "
+        "Autodesk Maya's own interpreter"
+    )
+
+    cli = subprocess.run(
+        [sys.executable, str(root / "src" / "cli.py"), "--help"],
+        cwd=root,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        timeout=30,
+    )
+    if cli.returncode != 0 or "LtMAO-nxt command line interface" not in cli.stdout:
+        fail("CLI --help failed under Python 3.14:\n" + cli.stdout + "\n" + cli.stderr)
+    print("OK CLI argument parser / help command")
+
     modules = (
         "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets",
         "PIL.Image", "pyaudio", "audioop", "pyzstd", "xxhash",

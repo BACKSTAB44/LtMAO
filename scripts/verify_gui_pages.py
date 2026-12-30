@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -28,6 +29,30 @@ def main() -> int:
     os.chdir(root)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("PYTHONUTF8", "1")
+
+    # Mirror gui.py's local startup preparation: load settings, initialize
+    # hash paths on a worker (without network sync), and prewarm the saved
+    # first page before importing/building the Qt window.
+    from LtMAO import setting
+    setting.init()
+
+    hash_init_finished = threading.Event()
+
+    def initialize_hash_paths() -> None:
+        try:
+            from LtMAO import hash_helper
+            hash_helper.init()
+        finally:
+            hash_init_finished.set()
+
+    threading.Thread(
+        target=initialize_hash_paths,
+        name="ltmao-test-hash-init",
+        daemon=True,
+    ).start()
+
+    from LtMAO import launch_prewarm
+    launch_prewarm.start(setting.get("qtGUI.page_id", 1))
 
     from PySide6.QtCore import QTimer
     from PySide6.QtTest import QTest
@@ -92,7 +117,14 @@ def main() -> int:
         QTimer.singleShot(150, exercise_pages)
 
     qtGUI.after_window_shown = after_window_shown
-    qtGUI.build_app()
+
+    def before_first_show() -> None:
+        # Production gui.py waits for the first hash-sync report for at most
+        # 50 ms before showing the window. The test performs local path setup
+        # only, deliberately omitting external hash downloads.
+        hash_init_finished.wait(0.05)
+
+    qtGUI.show(on_shown=before_first_show)
 
     if result["failures"]:
         print(f"FAIL: {len(result['failures'])} GUI page(s) could not be built.")

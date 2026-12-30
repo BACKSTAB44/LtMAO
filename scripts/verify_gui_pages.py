@@ -73,7 +73,7 @@ def main() -> int:
         window.resize(1280, 733)
         app.processEvents()
 
-        from PySide6.QtTest import QTest
+        from PySide6.QtCore import QEventLoop
         import json
 
         for item in list(control.all):
@@ -83,7 +83,9 @@ def main() -> int:
             try:
                 control.on_page_id_changed(True, page_id)
                 app.processEvents()
-                QTest.qWait(100)
+                settle_loop = QEventLoop()
+                qtGUI.QTimer.singleShot(100, settle_loop.quit)
+                settle_loop.exec()
                 app.processEvents()
                 if not item.built:
                     raise RuntimeError("Page builder returned without marking the page built.")

@@ -61,6 +61,32 @@ jobs:
         run: |
           ./scripts/build_python314_runtime.ps1 -PythonVersion 3.14.11
 
+      - name: Set up Blender 5.0 Python 3.11 compatibility test
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11.9'
+          architecture: x64
+
+      - name: Validate Blender 5.0 FBX extension under CPython 3.11
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Resolve-Path "cpy/Lib/site-packages").Path
+          python -c "import fbx, os; manager = fbx.FbxManager(); assert manager is not None; print('OK Blender 5.0 CPython 3.11 FBX binding', flush=True); manager.Destroy(); os._exit(0)"
+          if ($LASTEXITCODE -ne 0) { throw "The Blender 5.0 CPython 3.11 FBX binding failed to import or initialize." }
+
+      - name: Set up Blender 5.1+ Python 3.13 compatibility test
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13.9'
+          architecture: x64
+
+      - name: Validate Blender 5.1+ FBX extension under CPython 3.13
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Resolve-Path "cpy/Lib/site-packages").Path
+          python -c "import fbx, os; manager = fbx.FbxManager(); assert manager is not None; print('OK Blender 5.1+ CPython 3.13 FBX binding', flush=True); manager.Destroy(); os._exit(0)"
+          if ($LASTEXITCODE -ne 0) { throw "The Blender 5.1+ CPython 3.13 FBX binding failed to import or initialize." }
+
       - name: Compare every GUI page against the existing Python 3.13 build
         shell: pwsh
         run: |

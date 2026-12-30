@@ -59,6 +59,10 @@ if ($LASTEXITCODE -ne 0 -or -not $buildVersion.StartsWith("3.14.")) {
 }
 Run $buildPython @("-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel", "sip==6.6.2")
 Run $buildPython @("-m", "pip", "install", "--disable-pip-version-check", "--no-compile", "--only-binary=:all:", "--target", $Site, "-r", (Join-Path $Root "requirements-python314-runtime.txt"))
+# The PySide6 meta wheel supplies the package metadata and top-level
+# initializer only. Install it without dependencies: Essentials plus
+# shiboken6 above provide every Qt module LtMAO imports, without Addons.
+Run $buildPython @("-m", "pip", "install", "--no-deps", "--no-compile", "--target", $Site, "PySide6==6.10.3")
 
 Write-Host "Building PortAudio 19.7.0 (MME, DirectSound, WASAPI, WDM-KS)..."
 $paZip = Join-Path $Temp "portaudio.zip"

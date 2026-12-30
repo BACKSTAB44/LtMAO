@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import statistics
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
@@ -23,6 +24,8 @@ def main() -> int:
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--baseline-startup-samples", type=Path)
+    parser.add_argument("--candidate-startup-samples", type=Path)
     args = parser.parse_args()
 
     baseline = args.baseline.resolve()
@@ -42,17 +45,43 @@ def main() -> int:
 
     rows = []
     failed = []
-    baseline_visible_ms = left.get("window_visible_ms")
-    candidate_visible_ms = right.get("window_visible_ms")
+    def read_startup_samples(path: Path | None, fallback: object) -> list[float]:
+        if path is None:
+            return [float(fallback)] if isinstance(fallback, (int, float)) else []
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        values = payload.get("samples_ms") if isinstance(payload, dict) else None
+        if not isinstance(values, list) or not values:
+            raise SystemExit(f"Startup sample file is empty or invalid: {path}")
+        try:
+            samples = [float(value) for value in values]
+        except (TypeError, ValueError) as error:
+            raise SystemExit(f"Invalid startup sample in {path}: {error}")
+        if any(value <= 0 for value in samples):
+            raise SystemExit(f"Startup samples must all be positive: {path}")
+        return samples
+
+    baseline_samples = read_startup_samples(
+        args.baseline_startup_samples, left.get("window_visible_ms")
+    )
+    candidate_samples = read_startup_samples(
+        args.candidate_startup_samples, right.get("window_visible_ms")
+    )
+    baseline_visible_ms = (
+        round(statistics.median(baseline_samples), 3) if baseline_samples else None
+    )
+    candidate_visible_ms = (
+        round(statistics.median(candidate_samples), 3) if candidate_samples else None
+    )
     startup_delta_ms = None
     startup_delta_percent = None
-    if isinstance(baseline_visible_ms, (int, float)) and isinstance(candidate_visible_ms, (int, float)):
+    if baseline_visible_ms is not None and candidate_visible_ms is not None:
         startup_delta_ms = round(candidate_visible_ms - baseline_visible_ms, 3)
         if baseline_visible_ms > 0:
             startup_delta_percent = round((startup_delta_ms / baseline_visible_ms) * 100, 2)
         print(
-            f"First visible window: baseline {baseline_visible_ms:.3f} ms, "
-            f"Python 3.14 {candidate_visible_ms:.3f} ms "
+            f"First visible window median ({len(baseline_samples)} samples each): "
+            f"baseline {baseline_visible_ms:.3f} ms {baseline_samples}, "
+            f"Python 3.14 {candidate_visible_ms:.3f} ms {candidate_samples} "
             f"({startup_delta_ms:+.3f} ms, {startup_delta_percent:+.2f}%)"
         )
     for page_id in sorted(left_pages, key=int):
@@ -106,6 +135,8 @@ def main() -> int:
         "maximum_changed_fraction": MAX_CHANGED_FRACTION,
         "baseline_window_visible_ms": baseline_visible_ms,
         "candidate_window_visible_ms": candidate_visible_ms,
+        "baseline_startup_samples_ms": baseline_samples,
+        "candidate_startup_samples_ms": candidate_samples,
         "startup_delta_ms": startup_delta_ms,
         "startup_delta_percent": startup_delta_percent,
         "pages": rows,

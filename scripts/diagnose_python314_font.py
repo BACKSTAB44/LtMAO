@@ -16,7 +16,10 @@ def main() -> int:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("PYTHONUTF8", "1")
 
+    from LtMAO import setting
+    setting.init()
     import LtMAO.qtGUI as qtGUI
+    from PySide6.QtCore import QTimer
     from PySide6.QtGui import QFontDatabase, QFontInfo, QRawFont
 
     result: dict[str, object] = {}
@@ -42,10 +45,9 @@ def main() -> int:
                 for character in "AaZz09"
             },
         })
-        qtGUI.QTimer.singleShot(0, app.quit)
+        QTimer.singleShot(0, app.quit)
 
-    qtGUI.after_window_shown = inspect_font
-    qtGUI.show()
+    qtGUI.show(on_shown=inspect_font)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2), encoding="utf-8")

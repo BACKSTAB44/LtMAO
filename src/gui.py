@@ -144,20 +144,19 @@ def report_completed_update():
 
 
 def start_hash_sync():
-    """Start CDTB hash downloads in the background. Returns an event that is
-    set once the sync has printed its first line."""
+    """Start CDTB hash downloads in the background after the first window."""
     import threading
-    import traceback
-
-    first_report = threading.Event()
 
     def sync_hashes():
         try:
             from LtMAO import hash_helper
-            hash_helper.on_first_report = first_report.set
             hash_helper.init()
             hash_helper.CDTBHashes.sync_all()
         except Exception:
+            # Traceback formatting imports extra support modules in Python
+            # 3.14. Keep that work on the worker and only pay for it on error.
+            import traceback
+
             log_file = os.path.join(ROOT_DIR, 'pref', 'hash_sync_error.log')
             try:
                 os.makedirs(os.path.dirname(log_file), exist_ok=True)
@@ -165,8 +164,6 @@ def start_hash_sync():
                     output.write(traceback.format_exc())
             except OSError:
                 pass
-        finally:
-            first_report.set()
 
     worker = threading.Thread(
         target=sync_hashes,
@@ -174,7 +171,6 @@ def start_hash_sync():
         daemon=True,
     )
     worker.start()
-    return first_report
 
 
 def report_startup_error(error):

@@ -1,0 +1,134 @@
+name: Benchmark Python 3.14 startup and Qt font
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - migration/python-3.14
+    paths:
+      - '.github/workflows/benchmark-python314-startup.yml'
+      - 'scripts/compare_startup_samples.py'
+      - 'scripts/diagnose_python314_font.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ltmao-python314-performance
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out Python 3.14 migration candidate
+        uses: actions/checkout@v7
+        with:
+          ref: migration/python-3.14
+          path: candidate
+          fetch-depth: 1
+
+      - name: Check out current Python 3.13 baseline
+        uses: actions/checkout@v7
+        with:
+          ref: nxt
+          path: baseline
+          fetch-depth: 1
+
+      - name: Repeat startup timing and inspect font resolution
+        shell: pwsh
+        run: |
+          $baselineRoot = Join-Path $PWD "baseline"
+          $candidateRoot = Join-Path $PWD "candidate"
+          $baselinePython = (Resolve-Path (Join-Path $baselineRoot "cpy/python.exe")).Path
+          $candidatePython = (Resolve-Path (Join-Path $candidateRoot "cpy/python.exe")).Path
+          $baselineSite = Join-Path $baselineRoot "cpy/Lib/site-packages"
+          $candidateSite = Join-Path $candidateRoot "cpy/Lib/site-packages"
+
+          # Use byte-identical PySide6/Shiboken files for the timing comparison.
+          $oldQtItems = Get-ChildItem $baselineSite -Force | Where-Object {
+            $_.Name -eq "PySide6" -or
+            $_.Name -eq "shiboken6" -or
+            $_.Name -like "PySide6*.dist-info" -or
+            $_.Name -like "shiboken6*.dist-info"
+          }
+          foreach ($item in $oldQtItems) {
+            Remove-Item $item.FullName -Recurse -Force
+          }
+          $newQtItems = Get-ChildItem $candidateSite -Force | Where-Object {
+            $_.Name -eq "PySide6" -or
+            $_.Name -eq "shiboken6" -or
+            $_.Name -like "PySide6*.dist-info" -or
+            $_.Name -like "shiboken6*.dist-info"
+          }
+          foreach ($item in $newQtItems) {
+            Copy-Item $item.FullName $baselineSite -Recurse -Force
+          }
+
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
+          Copy-Item "candidate/scripts/verify_gui_pages.py" "baseline/scripts/verify_gui_pages.py" -Force
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:PYTHONUTF8 = "1"
+          $env:LTMAO_TEST_HASH_ROOT = Join-Path $env:RUNNER_TEMP "ltmao-startup-hash-fixture"
+          if (Test-Path $env:LTMAO_TEST_HASH_ROOT) {
+            Remove-Item $env:LTMAO_TEST_HASH_ROOT -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $env:LTMAO_TEST_HASH_ROOT | Out-Null
+
+          $script:sampleIndex = 0
+          function Invoke-StartupSample {
+            param([string]$Root, [string]$Python, [string]$Tag)
+            $script:sampleIndex++
+            $output = Join-Path $PWD "artifacts/startup-$Tag-$script:sampleIndex"
+            New-Item -ItemType Directory -Force -Path $output | Out-Null
+            $env:LTMAO_GUI_TEST_START_NS = [string][long](
+              [Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 /
+              [Diagnostics.Stopwatch]::Frequency
+            )
+            & $Python (Join-Path $Root "scripts/verify_gui_pages.py") --root $Root --output $output --startup-only
+            if ($LASTEXITCODE -ne 0) { throw "Startup sample failed for $Tag." }
+            $report = Get-Content (Join-Path $output "gui-pages.json") -Raw | ConvertFrom-Json
+            if ($null -eq $report.window_visible_ms) { throw "No first-window measurement was produced for $Tag." }
+            return [double]$report.window_visible_ms
+          }
+
+          # One discarded warm-up per interpreter.
+          $null = Invoke-StartupSample -Root $baselineRoot -Python $baselinePython -Tag "baseline-warmup"
+          $null = Invoke-StartupSample -Root $candidateRoot -Python $candidatePython -Tag "python314-warmup"
+
+          $baselineSamples = [System.Collections.Generic.List[double]]::new()
+          $candidateSamples = [System.Collections.Generic.List[double]]::new()
+          # Eleven samples each, with alternating pair order to reduce order bias.
+          for ($index = 0; $index -lt 11; $index++) {
+            if (($index % 2) -eq 0) {
+              $baselineSamples.Add((Invoke-StartupSample -Root $baselineRoot -Python $baselinePython -Tag "baseline"))
+              $candidateSamples.Add((Invoke-StartupSample -Root $candidateRoot -Python $candidatePython -Tag "python314"))
+            } else {
+              $candidateSamples.Add((Invoke-StartupSample -Root $candidateRoot -Python $candidatePython -Tag "python314"))
+              $baselineSamples.Add((Invoke-StartupSample -Root $baselineRoot -Python $baselinePython -Tag "baseline"))
+            }
+          }
+
+          @{ samples_ms = @($baselineSamples.ToArray()) } |
+            ConvertTo-Json -Depth 4 | Set-Content "artifacts/startup-baseline.json" -Encoding utf8
+          @{ samples_ms = @($candidateSamples.ToArray()) } |
+            ConvertTo-Json -Depth 4 | Set-Content "artifacts/startup-python314.json" -Encoding utf8
+
+          & $candidatePython "candidate/scripts/compare_startup_samples.py" --baseline "artifacts/startup-baseline.json" --candidate "artifacts/startup-python314.json" --output "artifacts/startup-comparison.json"
+          if ($LASTEXITCODE -ne 0) { throw "Startup sample comparison failed." }
+
+          # Font diagnostics run outside the timed startup samples.
+          & $baselinePython "candidate/scripts/diagnose_python314_font.py" $baselineRoot "artifacts/font-baseline.json"
+          if ($LASTEXITCODE -ne 0) { throw "Baseline Qt font diagnostic failed." }
+          & $candidatePython "candidate/scripts/diagnose_python314_font.py" $candidateRoot "artifacts/font-python314.json"
+          if ($LASTEXITCODE -ne 0) { throw "Python 3.14 Qt font diagnostic failed." }
+
+      - name: Upload startup and font diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python314-startup-and-font-diagnostics
+          path: artifacts/**
+          if-no-files-found: warn
+          retention-days: 7

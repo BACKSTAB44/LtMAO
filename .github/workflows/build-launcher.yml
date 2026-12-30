@@ -11,6 +11,7 @@ on:
       - 'src/launcher/**'
       - 'cpy/python313.dll'
       - 'cpy/python314.dll'
+      # Re-run when the native launcher/runtime contract changes.
 
 permissions:
   contents: write

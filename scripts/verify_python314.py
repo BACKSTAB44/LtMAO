@@ -158,7 +158,6 @@ def main() -> int:
         fail("pyzstd Zstandard round-trip failed.")
     print("OK pyzstd Zstandard round-trip")
 
-    from io import BytesIO
     from LtMAO.pyRitoFile.wad import WADChunk, WADCompressionType
     streaming_chunk = WADChunk.default(
         compressed_size=len(compressed),

@@ -38,6 +38,20 @@ def main() -> int:
     from LtMAO import setting
     setting.init()
 
+    # The baseline checkout and candidate checkout live in different folders.
+    # Force identical temporary hash paths so the hash-helper page compares
+    # widgets rather than different absolute checkout paths.
+    hash_fixture_root = os.path.abspath(
+        os.environ.get("LTMAO_TEST_HASH_ROOT")
+        or os.path.join(os.environ.get("TEMP", os.path.dirname(root)), "ltmao-gui-hash-fixture")
+    )
+    for key, folder in (
+        ("CDTBHashes.local_dir", "cdtb_hashes"),
+        ("ExtractedHashes.local_dir", "extracted_hashes"),
+        ("CustomHashes.local_dir", "custom_hashes"),
+    ):
+        setting.set(key, os.path.join(hash_fixture_root, folder))
+
     hash_init_finished = threading.Event()
 
     def initialize_hash_paths() -> None:

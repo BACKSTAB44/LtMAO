@@ -995,6 +995,43 @@ int WINAPI wWinMain(
         return 1;
     }
 
+    /*
+     * Keep the migration branch runnable before its CPython 3.14 runtime is
+     * published. Prefer Python 3.14 whenever it exists; use Python 3.13 only
+     * as a temporary fallback for the branch's inherited runtime. Once cpy/
+     * is rebuilt, only python314.dll is present and this takes the fast path.
+     */
+    DWORD python_dll_attributes = GetFileAttributesW(python_dll_path);
+    if (
+        python_dll_attributes == INVALID_FILE_ATTRIBUTES ||
+        (python_dll_attributes & FILE_ATTRIBUTE_DIRECTORY)
+    ) {
+        if (!join_path(
+                python_dll_path,
+                PATH_CAP,
+                exe_path,
+                L"cpy\\python313.dll"
+            )) {
+            show_error(
+                L"The LtMAO installation path is too long.",
+                exe_path
+            );
+            return 1;
+        }
+        python_dll_attributes = GetFileAttributesW(python_dll_path);
+        if (
+            python_dll_attributes == INVALID_FILE_ATTRIBUTES ||
+            (python_dll_attributes & FILE_ATTRIBUTE_DIRECTORY)
+        ) {
+            show_error(
+                L"No supported bundled Python runtime was found "
+                L"(python314.dll or python313.dll).",
+                python_dir
+            );
+            return 1;
+        }
+    }
+
     if (!SetCurrentDirectoryW(exe_path)) {
         show_win32_error(
             L"Could not set the LtMAO working directory",
@@ -1126,7 +1163,7 @@ int WINAPI wWinMain(
         RemoveDllDirectory(pyside_cookie);
         RemoveDllDirectory(python_cookie);
         show_win32_error(
-            L"Could not load the bundled Python 3.14 runtime",
+            L"Could not load the bundled Python runtime",
             python_dll_path,
             error
         );
@@ -1158,7 +1195,8 @@ int WINAPI wWinMain(
      * runtime detection remain unchanged. The real Windows image/process,
      * including its Task Manager identity and icon, is still LtMAO.exe.
      *
-     * python314._pth beside python314.dll supplies the isolated module paths.
+     * The selected python314._pth or python313._pth beside the runtime DLL
+     * supplies the isolated module paths.
      */
     wchar_t *python_argv[] = {
         python_path,

@@ -158,7 +158,7 @@ def main() -> int:
     print("OK CLI argument parser / help command")
 
     modules = (
-        "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets",
+        "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtSvg",
         "PIL.Image", "pyaudio", "audioop", "pyzstd", "xxhash",
         # The portable runtime does not execute .pth hooks automatically;
         # winLT imports this bootstrap explicitly before its COM operations.
@@ -282,7 +282,25 @@ def main() -> int:
     if pixmap.isNull() or pixmap.size().width() <= 0:
         fail("Qt could not render a window.")
     window.close()
-    print("OK PySide6 / Qt offscreen render")
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QIcon, QPainter, QPixmap
+    from PySide6.QtSvg import QSvgRenderer
+    checkbox_svg = root / "res" / "ui" / "checkbox-checked.svg"
+    renderer = QSvgRenderer(str(checkbox_svg))
+    if not renderer.isValid():
+        fail("QtSvg could not parse the LtMAO checkbox indicator SVG.")
+    svg_pixmap = QPixmap(24, 24)
+    svg_pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(svg_pixmap)
+    renderer.render(painter)
+    painter.end()
+    if svg_pixmap.isNull() or svg_pixmap.toImage().isNull():
+        fail("QtSvg could not render the LtMAO checkbox indicator.")
+    svg_icon = QIcon(str(checkbox_svg))
+    if svg_icon.isNull() or svg_icon.pixmap(24, 24).isNull():
+        fail("Qt's SVG icon/image plugin could not load the LtMAO checkbox indicator.")
+    print("OK PySide6 / Qt offscreen render and SVG checkbox indicator")
 
     with tempfile.TemporaryDirectory(prefix="ltmao_fbx314_") as temporary:
         output = Path(temporary) / "python314_roundtrip.fbx"

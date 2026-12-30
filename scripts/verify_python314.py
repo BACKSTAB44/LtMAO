@@ -245,6 +245,11 @@ def main() -> int:
     import win32api
     if not isinstance(win32api.GetVersion(), int):
         fail("pywin32 GetVersion returned an unexpected value.")
+    import userpaths
+    desktop_path = userpaths.get_desktop()
+    if not desktop_path or not os.path.isdir(desktop_path):
+        fail(f"userpaths could not resolve the current user's Desktop folder: {desktop_path!r}")
+    print(f"OK userpaths Desktop-folder lookup ({desktop_path})")
     import pythoncom
     from win32com.client import Dispatch
     with tempfile.TemporaryDirectory(prefix="ltmao_com314_") as temporary:

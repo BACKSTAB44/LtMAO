@@ -210,50 +210,6 @@ jobs:
             Write-Host "The Python 3.14 runtime bundle is already up to date."
           }
 
-      - name: Audit application source for obsolete CPython 3.13 references
-        shell: pwsh
-        run: |
-          $matches = Get-ChildItem 'src' -Recurse -File |
-            Where-Object { $_.Extension -in @('.py', '.c', '.h') } |
-            Select-String -Pattern 'python313|cp313|pywintypes313|pythoncom313'
-
-          # The migration launcher has one intentional python313.dll fallback
-          # so this branch can still run before its clean 3.14 runtime is
-          # published. No other 3.13 runtime references are permitted.
-          $unexpected = $matches | Where-Object {
-            -not (
-              $_.Path -eq (Join-Path $PWD 'src/launcher/launcher.c') -and
-              $_.Line -match 'L"cpy\\\\python313\.dll"'
-            )
-          }
-          if ($unexpected) {
-            $unexpected | ForEach-Object { Write-Host $_.ToString() }
-            throw 'Unexpected Python 3.13-specific references remain in application source.'
-          }
-
-      - name: Publish rebuilt cpy runtime to migration branch
-        shell: pwsh
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- cpy
-          if (-not (git diff --cached --quiet)) {
-            git commit -m "Bundle CPython 3.14 runtime and compatible extensions"
-            if ($LASTEXITCODE -ne 0) { throw "Could not commit the rebuilt Python 3.14 runtime." }
-
-            # The launcher workflow may publish LtMAO.exe while this runtime
-            # build is running. Rebase the cpy commit onto the current branch
-            # so the runtime push preserves that newer launcher commit.
-            git fetch origin migration/python-3.14
-            if ($LASTEXITCODE -ne 0) { throw "Could not fetch the latest migration branch before publishing cpy." }
-            git rebase FETCH_HEAD
-            if ($LASTEXITCODE -ne 0) { throw "Could not rebase the rebuilt runtime onto the latest migration branch." }
-            git push origin HEAD:migration/python-3.14
-            if ($LASTEXITCODE -ne 0) { throw "Could not publish the rebuilt Python 3.14 runtime." }
-          } else {
-            Write-Host "The Python 3.14 runtime bundle is already up to date."
-          }
-
       - name: Upload runtime and visual diagnostics
         if: always()
         uses: actions/upload-artifact@v4

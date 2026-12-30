@@ -1158,7 +1158,7 @@ int WINAPI wWinMain(
      * runtime detection remain unchanged. The real Windows image/process,
      * including its Task Manager identity and icon, is still LtMAO.exe.
      *
-     * python314._pth beside python313.dll supplies the isolated module paths.
+     * python314._pth beside python314.dll supplies the isolated module paths.
      */
     wchar_t *python_argv[] = {
         python_path,

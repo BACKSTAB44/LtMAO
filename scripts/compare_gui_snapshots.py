@@ -8,7 +8,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageStat
 
 
-MAX_CHANGED_FRACTION = 0.005
+MAX_CHANGED_FRACTION = 0.0
 
 
 def load_manifest(folder: Path) -> dict:
@@ -42,6 +42,19 @@ def main() -> int:
 
     rows = []
     failed = []
+    baseline_visible_ms = left.get("window_visible_ms")
+    candidate_visible_ms = right.get("window_visible_ms")
+    startup_delta_ms = None
+    startup_delta_percent = None
+    if isinstance(baseline_visible_ms, (int, float)) and isinstance(candidate_visible_ms, (int, float)):
+        startup_delta_ms = round(candidate_visible_ms - baseline_visible_ms, 3)
+        if baseline_visible_ms > 0:
+            startup_delta_percent = round((startup_delta_ms / baseline_visible_ms) * 100, 2)
+        print(
+            f"First visible window: baseline {baseline_visible_ms:.3f} ms, "
+            f"Python 3.14 {candidate_visible_ms:.3f} ms "
+            f"({startup_delta_ms:+.3f} ms, {startup_delta_percent:+.2f}%)"
+        )
     for page_id in sorted(left_pages, key=int):
         left_file = left_pages[page_id].get("screenshot")
         right_file = right_pages[page_id].get("screenshot")
@@ -91,6 +104,10 @@ def main() -> int:
         "baseline_python": left.get("python"),
         "candidate_python": right.get("python"),
         "maximum_changed_fraction": MAX_CHANGED_FRACTION,
+        "baseline_window_visible_ms": baseline_visible_ms,
+        "candidate_window_visible_ms": candidate_visible_ms,
+        "startup_delta_ms": startup_delta_ms,
+        "startup_delta_percent": startup_delta_percent,
         "pages": rows,
         "failed_page_ids": failed,
     }

@@ -18,9 +18,21 @@ CPython 3.14 supports Windows 10 and newer; CPython 3.13 supported Windows 8.1 a
 
 ## Compatibility differences to keep in mind
 
-### Deferred annotation evaluation
+### Deferred annotation evaluation (PEP 649/749)
 
-Python 3.14 implements PEP 649/749: annotations are normally evaluated lazily when accessed, rather than eagerly when a function, class, or module is defined. Code using annotation introspection should be reviewed carefully. The migration verifier scans for `__annotations__`, `get_type_hints`, and `get_annotations`; the current application-source audit found no such usage that requires a compatibility change.
+Python 3.14 normally evaluates annotations lazily when accessed, rather than eagerly when a function, class, or module is defined. Ordinary type annotations generally need no source changes, but libraries that inspect annotations at runtime may observe different behavior. The verifier audits application source for `__annotations__`, `get_type_hints`, and `get_annotations`; the current audit has not identified a use requiring a compatibility change. Use `annotationlib` when code needs to explicitly choose an annotation format.
+
+### Control flow leaving `finally` (PEP 765)
+
+Python 3.14 emits a `SyntaxWarning` when `return`, `break`, or `continue` exits a `finally` block. This pattern can silently discard an earlier exception or return value. The migration compile pass treats `SyntaxWarning` as an error, so any occurrence in application sources fails verification instead of being missed in CI.
+
+### `functools.partial` descriptor behavior
+
+In Python 3.14, `functools.partial` objects implement the method descriptor protocol. A partial stored directly on a class can therefore bind an instance differently than in Python 3.13. Use `staticmethod(partial(...))` when the intended behavior is a non-binding callable. Class-level definitions should be reviewed.
+
+### Garbage collection and interpreter modes
+
+The incremental cyclic-GC change introduced in Python 3.14.0 was reverted in 3.14.5. CPython 3.14.11 therefore avoids that temporary early-3.14 behavior. This migration deliberately uses the ordinary GIL-enabled interpreter with the experimental JIT disabled; free-threaded and JIT modes are separate compatibility and performance projects, not assumed safe for LtMAO's native extensions.
 
 ### audioop
 
@@ -48,8 +60,8 @@ The Windows workflow:
 4. Verifies the Python DLLs and MSVC runtime files exist and that `python314.dll` exports `Py_Main`, which the native `LtMAO.exe` launcher resolves.
 5. Compiles the application with `SyntaxWarning` treated as an error; audits removed standard-library imports and annotation introspection; imports application modules; and exercises CLI, Pillow, audioop-lts, Zstandard, WAD pack/unpack, xxhash, PortAudio, Win32 COM, Qt, SVG rendering, and FBX round-trips.
 6. Checks the Blender FBX ABI compatibility paths under their corresponding Python versions.
-7. Builds and compares every GUI page against the current `nxt` baseline. The visual threshold is zero changed pixels; any differences must be inspected rather than silently accepted.
-8. Measures first-window visibility after warming both versions, using three alternating samples per interpreter and reporting the median. The measurement includes interpreter launch, local startup preparation, first-page prewarm, and the initial window show; the online hash download itself is omitted to keep the comparison deterministic.
+7. Builds and compares every GUI page against the current `nxt` baseline. The cross-version comparison allows at most 0.8% changed pixels per page because the baseline uses PySide6 6.8.2.1 while the candidate uses PySide6 6.10.3; the separate comparison after normalizing both sides to identical PySide6 6.10.3 requires exact pixel equality (0.0% changed pixels).
+8. Measures first-window visibility after warming both versions, using three alternating samples per interpreter and reporting the median. The measurement includes interpreter launch, local startup preparation, first-page prewarm, and the initial window show; the online hash download itself is omitted to keep the comparison deterministic. Small millisecond differences from one CI run are not conclusive and should be repeated on the target machine.
 9. Builds the native launcher and starts it with Qt's offscreen platform, checking for startup-error logs and confirming that the GUI event loop stays alive.
 
 The startup benchmark uses the embedded `cpy/python.exe` path to compare the complete application startup sequence under the two runtimes. It is a migration-bundle comparison, not a claim that the CPython interpreter alone is faster or slower.

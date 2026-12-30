@@ -74,7 +74,11 @@ The startup benchmark uses the embedded `cpy/python.exe` path to compare the com
 
 ### Current CI performance observation (30 December 2026)
 
-With identical PySide6 6.10.3 files, an eleven-sample Windows CI run measured a median first-window difference of about +11.4 ms for Python 3.14. The interpreter-bootstrap portion was about +0.2 ms; most of the observed difference was in application startup. Five-run stage profiles repeatedly show the largest individual gap in importing `LtMAO.qtGUI` (roughly +9–11 ms on that runner). The no-prewarm diagnostic did not establish a clear overall improvement, and production prewarming remains enabled to preserve a complete first frame. These measurements are diagnostic evidence from a headless GitHub runner, not a performance guarantee for user hardware.
+The latest 11-sample paired Windows CI run available at this checkpoint used identical application source and identical PySide6 6.10.3 files on both interpreters. Its median first-window time was 301.760 ms on Python 3.13 and 307.469 ms on Python 3.14 (+5.709 ms / +1.89%). Of that difference, the measured interpreter-bootstrap portion was +1.759 ms and the measured application portion was +4.168 ms. A separate minimal `python.exe -c pass` comparison was +0.489 ms. The sample spreads were wider than the median difference, so this is not conclusive evidence of a user-visible regression or improvement. The startup benchmark is retained for further comparisons on the target machine. Production prewarming remains enabled to preserve a complete first frame.
+
+The offscreen Qt font catalogue on the CI runner reports zero installed font families for both interpreters. The tofu glyphs in headless screenshots are therefore a runner limitation, not a cross-version text-rendering difference; GUI screenshots are used to validate layout and widget construction only.
+
+Startup scheduling was also corrected to follow the application priority: the first GUI window is shown without waiting for the hash worker, then hash synchronization is queued on the first event-loop turn after the window-show callback. The old pre-show 50 ms wait was removed. The hash helper now uses a small event-backed future for its download coordination rather than importing `concurrent.futures.Future` on the initial startup path, and the updater imports `ThreadPoolExecutor` only when update work is actually requested. These changes preserve asynchronous work while avoiding unnecessary imports and GIL contention before the first frame.
 
 ## Before merging into nxt
 

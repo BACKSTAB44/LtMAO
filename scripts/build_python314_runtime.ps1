@@ -71,7 +71,7 @@ $paSource = Get-ChildItem $paSourceRoot -Directory | Select-Object -First 1
 if (-not $paSource) { throw "PortAudio source archive extraction failed." }
 Run "cmake" @(
     "-S", $paSource.FullName, "-B", $paBuild,
-    "-G", "Visual Studio 17 2022", "-A", "x64",
+    "-G", "NMake Makefiles", "-DCMAKE_BUILD_TYPE=Release",
     "-DPA_BUILD_SHARED=ON", "-DPA_BUILD_STATIC=OFF",
     "-DPA_LIBNAME_ADD_SUFFIX=OFF", "-DPA_USE_ASIO=OFF",
     "-DPA_USE_DS=ON", "-DPA_USE_WMME=ON",
@@ -80,8 +80,8 @@ Run "cmake" @(
     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
     "-DCMAKE_INSTALL_PREFIX=$paInstall"
 )
-Run "cmake" @("--build", $paBuild, "--config", "Release")
-Run "cmake" @("--install", $paBuild, "--config", "Release")
+Run "cmake" @("--build", $paBuild)
+Run "cmake" @("--install", $paBuild)
 $paDll = Join-Path $paInstall "bin\portaudio.dll"
 $paLib = Join-Path $paInstall "lib\portaudio.lib"
 $paHeader = Join-Path $paInstall "include\portaudio.h"

@@ -2921,6 +2921,40 @@ def build_sborf(widget: QWidget):
     layout.addLayout(layout2)
 
     # funcs
+    def require_riot_skl():
+        if riot_skl_line.text().strip():
+            return True
+        QMessageBox.warning(
+            widget,
+            'Sborf: Missing input',
+            'Riot SKL reference is required. Select the file before running this operation.'
+        )
+        riot_skl_line.setFocus()
+        return False
+
+    def run_skin_fix(dont_add_joint_back):
+        if not require_riot_skl():
+            return
+        sborf.skin_fix(
+            skl_line.text(),
+            skn_line.text(),
+            riot_skl_line.text(),
+            riot_skn_line.text(),
+            setting.get('sborf.backup', True),
+            dont_add_joint_back
+        )
+
+    def run_maskdata_adapt():
+        if not require_riot_skl():
+            return
+        sborf.maskdata_adapt(
+            skl_line.text(),
+            anm_bin_line.text(),
+            riot_skl_line.text(),
+            riot_anm_bin_line.text(),
+            setting.get('sborf.backup', True),
+        )
+
     button = QToolButton()
     button.setText('🐊 Fix your skin')
     layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -2929,17 +2963,8 @@ Sort your SKL joints based on the Riot SKL, fill removed riot joints back and mo
 Sort SKN vertex influences base on the new order.
 If selected riot SKN, sort SKN materials base on riot SKN.
 Throw an exception if the total number of joints exceeds 256.
-    """), alignment=Qt.AlignmentFlag.AlignLeft) 
-    button.clicked.connect(
-        lambda event: sborf.skin_fix(
-            skl_line.text(),
-            skn_line.text(),
-            riot_skl_line.text(),
-            riot_skn_line.text(),
-            setting.get('sborf.backup', True),
-            False
-        )
-    )
+    """), alignment=Qt.AlignmentFlag.AlignLeft)
+    button.clicked.connect(lambda event: run_skin_fix(False))
 
     button = QToolButton()
     button.setText('🐸 Fix your skin but do not add removed riot joint back')
@@ -2947,17 +2972,8 @@ Throw an exception if the total number of joints exceeds 256.
     layout.addWidget(QLabel("""
 Sort your custom SKL joints order similar to riot SKL and your new joints also moved to the end of list.
 You may need to use custom animation BIN MaskData tho.
-    """), alignment=Qt.AlignmentFlag.AlignLeft) 
-    button.clicked.connect(
-        lambda event: sborf.skin_fix(
-            skl_line.text(),
-            skn_line.text(),
-            riot_skl_line.text(),
-            riot_skn_line.text(),
-            setting.get('sborf.backup', True),
-            True
-        )
-    )
+    """), alignment=Qt.AlignmentFlag.AlignLeft)
+    button.clicked.connect(lambda event: run_skin_fix(True))
 
     button = QToolButton()
     button.setText('🦀 Adapt animation BIN MaskData')
@@ -2965,16 +2981,8 @@ You may need to use custom animation BIN MaskData tho.
     layout.addWidget(QLabel("""
 Copy MaskData weight values from riot animation BIN to your custom animation BIN based on your SKL and the Riot SKL.
 New custom joints will have weight set to 0.0.
-    """), alignment=Qt.AlignmentFlag.AlignLeft) 
-    button.clicked.connect(
-        lambda event: sborf.maskdata_adapt(
-            skl_line.text(),
-            anm_bin_line.text(),
-            riot_skl_line.text(),
-            riot_anm_bin_line.text(),
-            setting.get('sborf.backup', True),
-        )
-    )
+    """), alignment=Qt.AlignmentFlag.AlignLeft)
+    button.clicked.connect(lambda event: run_maskdata_adapt())
     layout.addStretch()
     widget.setLayout(layout)
 def build_lemon3d(widget: QWidget):

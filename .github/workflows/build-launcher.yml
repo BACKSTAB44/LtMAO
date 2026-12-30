@@ -136,6 +136,42 @@ jobs:
             }
           }
 
+      - name: Smoke test native Explorer context-menu batch path
+        if: steps.runtime.outputs.available == 'true'
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path "main").Path
+          $temp = Join-Path $env:RUNNER_TEMP "ltmao-context-menu-smoke"
+          if (Test-Path $temp) { Remove-Item $temp -Recurse -Force }
+          $source = Join-Path $temp "input"
+          New-Item -ItemType Directory -Force -Path $source | Out-Null
+          Set-Content -LiteralPath (Join-Path $source "sample.txt") -Value "LtMAO context-menu Python 3.14 smoke test" -NoNewline
+          $archive = "$source.wad.client"
+
+          $process = Start-Process -FilePath (Join-Path $root "LtMAO.exe") -WorkingDirectory $root -PassThru -ArgumentList @(
+            "--context-menu",
+            "--tool", "wadpack",
+            "--source", $source
+          )
+          try {
+            if (-not $process.WaitForExit(30000)) {
+              throw "Native context-menu WAD-pack operation did not finish within 30 seconds."
+            }
+            $process.Refresh()
+            if ($process.ExitCode -ne 0) {
+              throw "Native context-menu launcher exited with code $($process.ExitCode)."
+            }
+            if (-not (Test-Path $archive -PathType Leaf)) {
+              throw "Native context-menu launcher did not create the expected WAD archive: $archive"
+            }
+            if ((Get-Item $archive).Length -le 272) {
+              throw "The context-menu WAD archive is unexpectedly small."
+            }
+            Write-Host "Native --context-menu -> python.exe -> cli.py wadpack batch path passed."
+          } finally {
+            $process.Dispose()
+          }
+
       - name: Publish LtMAO.exe to selected branch
         if: steps.runtime.outputs.available == 'true'
         shell: pwsh

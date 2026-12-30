@@ -189,7 +189,17 @@ jobs:
           git add -- cpy
           if (-not (git diff --cached --quiet)) {
             git commit -m "Bundle CPython 3.14 runtime and compatible extensions"
+            if ($LASTEXITCODE -ne 0) { throw "Could not commit the rebuilt Python 3.14 runtime." }
+
+            # The launcher workflow may publish LtMAO.exe while this runtime
+            # build is running. Rebase the cpy commit onto the current branch
+            # so the runtime push preserves that newer launcher commit.
+            git fetch origin migration/python-3.14
+            if ($LASTEXITCODE -ne 0) { throw "Could not fetch the latest migration branch before publishing cpy." }
+            git rebase FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) { throw "Could not rebase the rebuilt runtime onto the latest migration branch." }
             git push origin HEAD:migration/python-3.14
+            if ($LASTEXITCODE -ne 0) { throw "Could not publish the rebuilt Python 3.14 runtime." }
           } else {
             Write-Host "The Python 3.14 runtime bundle is already up to date."
           }

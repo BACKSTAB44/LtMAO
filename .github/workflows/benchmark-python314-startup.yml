@@ -117,6 +117,17 @@ jobs:
           & $candidatePython "candidate/scripts/compare_startup_samples.py" --baseline "artifacts/startup-baseline.json" --candidate "artifacts/startup-python314.json" --output "artifacts/startup-comparison.json"
           if ($LASTEXITCODE -ne 0) { throw "Startup sample comparison failed." }
 
+          # Capture import-time traces separately from the timing runs. The
+          # profiler changes timings, so these files are diagnostic only.
+          $baselineImportOutput = Join-Path $PWD "artifacts/importtime-baseline"
+          $candidateImportOutput = Join-Path $PWD "artifacts/importtime-python314"
+          New-Item -ItemType Directory -Force -Path $baselineImportOutput, $candidateImportOutput | Out-Null
+          $env:LTMAO_GUI_TEST_START_NS = "0"
+          & $baselinePython -X importtime (Join-Path $candidateRoot "scripts/verify_gui_pages.py") --root $baselineRoot --output $baselineImportOutput --startup-only 2> "artifacts/importtime-baseline.txt"
+          if ($LASTEXITCODE -ne 0) { throw "Baseline import-time profile failed." }
+          & $candidatePython -X importtime (Join-Path $candidateRoot "scripts/verify_gui_pages.py") --root $candidateRoot --output $candidateImportOutput --startup-only 2> "artifacts/importtime-python314.txt"
+          if ($LASTEXITCODE -ne 0) { throw "Python 3.14 import-time profile failed." }
+
           # Font diagnostics run outside the timed startup samples.
           & $baselinePython "candidate/scripts/diagnose_python314_font.py" $baselineRoot "artifacts/font-baseline.json"
           if ($LASTEXITCODE -ne 0) { throw "Baseline Qt font diagnostic failed." }

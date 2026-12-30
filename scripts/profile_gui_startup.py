@@ -15,7 +15,10 @@ def main() -> int:
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
 
-    process_start = time.perf_counter_ns()
+    process_start = int(
+        os.environ.get("LTMAO_GUI_TEST_START_NS") or time.perf_counter_ns()
+    )
+    script_entry = time.perf_counter_ns()
     root = args.root.resolve()
     output = args.output.resolve()
     os.chdir(root)
@@ -140,6 +143,8 @@ def main() -> int:
     report = {
         "python": sys.version.split()[0],
         "profile_ms": profile,
+        "interpreter_bootstrap_ms": round((script_entry - process_start) / 1_000_000, 3),
+        "application_startup_ms": profile.get("first_window_visible_total", 0.0),
         "window_visible": "first_window_visible_total" in profile,
     }
     output.write_text(json.dumps(report, indent=2), encoding="utf-8")

@@ -159,6 +159,20 @@ $fbxWheel = Get-ChildItem $bindingSource -Filter "fbx-*.whl" -File -Recurse |
 if (-not $fbxWheel) { throw "Autodesk FBX Python binding wheel build produced no wheel." }
 Run $buildPython @("-m", "pip", "install", "--no-deps", "--no-compile", "--target", $Site, $fbxWheel.FullName)
 
+# Lemon3D's Blender startup script intentionally adds this shared site-packages
+# directory to Blender's own sys.path. Keep the existing ABI-specific FBX
+# bindings so Blender 5.0 (CPython 3.11) and Blender 5.1+ (CPython 3.13)
+# can still import the extension; the new CPython 3.14 binding is for LtMAO.
+$baselineSite = Join-Path $Root "baseline\cpy\Lib\site-packages"
+foreach ($abi in @("cp311", "cp313")) {
+    $legacyFbx = Join-Path $baselineSite "fbx.$abi-win_amd64.pyd"
+    if (-not (Test-Path $legacyFbx -PathType Leaf)) {
+        throw "Blender-compatible FBX extension is missing from the nxt baseline: $legacyFbx"
+    }
+    Copy-Item $legacyFbx $Site -Force
+    Write-Host "Preserved $abi Autodesk FBX binding for Blender's bundled Python."
+}
+
 Write-Host "Rejecting stale CPython 3.13 files..."
 $stale = Get-ChildItem $Cpy -File -Recurse | Where-Object { $_.Name -match "python313|cp313|pythoncom313|pywintypes313" }
 if ($stale) { throw ("Python 3.13 files remain:" + [Environment]::NewLine + (($stale | ForEach-Object FullName) -join [Environment]::NewLine)) }

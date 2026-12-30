@@ -28,7 +28,7 @@ def main() -> int:
         fail(f"Expected CPython 3.14, got {sys.version}")
 
     import sysconfig
-    if sysconfig.get_config_var("Py_GIL_DISABLED"):
+    if sysconfig.get_config_var("Py_GIL_DISABLED") in (1, True, "1"):
         fail("The migration must use the standard GIL-enabled CPython build.")
     if hasattr(sys, "_jit") and sys._jit.is_enabled():
         fail("The experimental Python JIT must remain disabled for this migration.")

@@ -34,12 +34,14 @@ jobs:
         id: runtime
         shell: pwsh
         run: |
-          $pythonDll = if ($env:GITHUB_REF_NAME -eq "nxt") {
+          $pythonDll = if (Test-Path "main/cpy/python314.dll" -PathType Leaf) {
+            "main/cpy/python314.dll"
+          } elseif (Test-Path "main/cpy/python313.dll" -PathType Leaf) {
             "main/cpy/python313.dll"
           } else {
-            "main/cpy/python314.dll"
+            $null
           }
-          if (Test-Path $pythonDll -PathType Leaf) {
+          if ($pythonDll) {
             "available=true" >> $env:GITHUB_OUTPUT
             Write-Host "Branch runtime is present ($pythonDll); launcher build can proceed."
           } else {
@@ -95,12 +97,13 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($versionInfo.FileVersion)) {
             throw "Executable VERSIONINFO resource is missing FileVersion."
           }
-          $pythonDll = if ($env:GITHUB_REF_NAME -eq "nxt") {
+          $pythonDll = if (Test-Path "main/cpy/python314.dll" -PathType Leaf) {
+            "main/cpy/python314.dll"
+          } elseif (Test-Path "main/cpy/python313.dll" -PathType Leaf) {
             "main/cpy/python313.dll"
           } else {
-            "main/cpy/python314.dll"
+            throw "No supported bundled Python runtime DLL (python314.dll or python313.dll) was found."
           }
-          if (-not (Test-Path $pythonDll -PathType Leaf)) { throw "Bundled Python runtime DLL is missing: $pythonDll" }
           if (-not (Test-Path "main/cpy/Lib/site-packages/PySide6/Qt6Svg.dll" -PathType Leaf)) { throw "Bundled Qt SVG runtime DLL is missing." }
           if (-not (Test-Path "main/cpy/Lib/site-packages/PySide6/plugins/imageformats/qsvg.dll" -PathType Leaf)) { throw "Bundled Qt SVG image plugin is missing." }
           if (-not (Test-Path "main/res/ui/checkbox-checked.svg" -PathType Leaf)) { throw "LtMAO checkbox indicator asset is missing." }

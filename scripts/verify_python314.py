@@ -121,7 +121,10 @@ def main() -> int:
     modules = (
         "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets",
         "PIL.Image", "pyaudio", "audioop", "pyzstd", "xxhash",
-        "win32api", "pythoncom", "win32com.client", "requests",
+        # The portable runtime does not execute .pth hooks automatically;
+        # winLT imports this bootstrap explicitly before its COM operations.
+        "pywin32_bootstrap", "win32api", "pythoncom", "win32com.client",
+        "requests",
         "natsort", "userpaths", "fbx",
         "LtMAO.setting", "LtMAO.hash_helper", "LtMAO.pyRitoFile.wad",
         "LtMAO.wad_tool", "LtMAO.bnk_tool",

@@ -97,6 +97,12 @@ def main() -> int:
         parts = list(relative.with_suffix("").parts)
         if parts[-1] == "__init__":
             parts.pop()
+        # Autodesk's FBX extension can raise an access violation from
+        # native module finalizers on normal interpreter shutdown. Its package
+        # is imported and exercised in the disposable FBX worker below.
+        if "lemon_fbx" in parts:
+            skipped_host_modules.append(str(relative))
+            continue
         if "lemon_maya" in parts and "plugins" in parts:
             skipped_host_modules.append(str(relative))
             continue
@@ -131,10 +137,10 @@ def main() -> int:
         # winLT imports this bootstrap explicitly before its COM operations.
         "pywin32_bootstrap", "win32api", "pythoncom", "win32com.client",
         "requests",
-        "natsort", "userpaths", "fbx",
+        "natsort", "userpaths",
         "LtMAO.setting", "LtMAO.hash_helper", "LtMAO.pyRitoFile.wad",
         "LtMAO.wad_tool", "LtMAO.bnk_tool",
-        "LtMAO.lemon3d.lemon_fbx", "LtMAO.troygrade",
+        "LtMAO.lemon3d.fbx_worker", "LtMAO.troygrade",
         "LtMAO.qtGUI.control",
     )
     for name in modules:

@@ -1,0 +1,60 @@
+# Python 3.14 migration notes
+
+This branch upgrades the embedded Windows runtime from CPython 3.13 to CPython 3.14.11 x64. It is a migration branch only; it must not change `nxt` until the full build, application, GUI, and launcher checks have passed.
+
+## Runtime invariants
+
+- Use the regular GIL-enabled CPython build. Do not switch to the free-threaded build.
+- Keep the experimental JIT disabled.
+- Keep the embeddable runtime isolated through `cpy/python314._pth`.
+- Install all application dependencies into `cpy/Lib/site-packages` with the pinned versions in `requirements-python314-runtime.txt`.
+- Rebuild native extensions for CPython 3.14. Do not reuse CPython 3.13 binaries for the embedded application.
+
+The official Windows embeddable distribution supplies `python314.dll`, `python3.dll`, `python.exe`, and `pythonw.exe`; it does not include pip. The build therefore uses the runner's Python 3.14 pip to install pinned packages into the target `cpy` directory.
+
+## Compatibility differences to keep in mind
+
+### Deferred annotation evaluation
+
+Python 3.14 implements PEP 649/749: annotations are normally evaluated lazily when accessed, rather than eagerly when a function, class, or module is defined. Code using annotation introspection should be reviewed carefully. The migration verifier scans for `__annotations__`, `get_type_hints`, and `get_annotations`; the current application-source audit found no such usage that requires a compatibility change.
+
+### audioop
+
+The standard-library `audioop` module was removed in Python 3.13, not Python 3.14. The existing application already uses the `audioop-lts` compatibility package. This branch pins a CPython 3.14-compatible release and tests the PCM `mul` operation used by BNK playback.
+
+### Native extension ABI
+
+A CPython-version-specific `.pyd` must match the interpreter ABI. This branch rebuilds or installs CPython 3.14-compatible versions of PySide6, Pillow, PyAudio/PortAudio, pywin32, pyzstd, xxhash, charset-normalizer, and Autodesk FBX.
+
+The PySide6 version is raised to 6.10.3 because the 6.8.2.1 build in `nxt` does not declare Python 3.14 support. PortAudio is built for Windows MME, DirectSound, WASAPI, and WDM-KS; PyAudio is compiled against that PortAudio library. The Autodesk FBX 2020.3.4 Python binding is rebuilt for CPython 3.14.
+
+## Blender and Maya host runtimes
+
+Blender runs its own bundled Python and Lemon3D's Blender startup script deliberately adds LtMAO's shared `cpy/Lib/site-packages` and `src` folders to Blender's import path. Do not delete the existing `fbx.cp311-win_amd64.pyd` and `fbx.cp313-win_amd64.pyd` files when replacing the embedded runtime. The new `fbx.cp314-win_amd64.pyd` is for LtMAO's own interpreter. The workflow tests the retained FBX bindings under CPython 3.11 and 3.13 and tests the rebuilt binding under CPython 3.14.
+
+Maya's plug-in resolves its additional dependencies from the separate `epython/Lib/site-packages` directory and imports Maya's own `maya.*` modules. This migration replaces `cpy`, not Maya's host interpreter or external `epython` environment. Maya plug-in sources are syntax-compiled, but they must be exercised inside their supported Autodesk Maya installations to validate the host integration.
+
+## Verification gates
+
+The Windows workflow:
+
+1. Builds a clean CPython 3.14.11 embeddable runtime and installs pinned dependencies.
+2. Builds PortAudio, PyAudio, and the Autodesk FBX binding for CPython 3.14.
+3. Rejects stale CPython 3.13 runtime/extension files, except the explicitly retained Blender FBX binding.
+4. Verifies the Python DLLs and MSVC runtime files exist and that `python314.dll` exports `Py_Main`, which the native `LtMAO.exe` launcher resolves.
+5. Compiles the application with `SyntaxWarning` treated as an error; audits removed standard-library imports and annotation introspection; imports application modules; and exercises CLI, Pillow, audioop-lts, Zstandard, WAD pack/unpack, xxhash, PortAudio, Win32 COM, Qt, SVG rendering, and FBX round-trips.
+6. Checks the Blender FBX ABI compatibility paths under their corresponding Python versions.
+7. Builds and compares every GUI page against the current `nxt` baseline. The visual threshold is zero changed pixels; any differences must be inspected rather than silently accepted.
+8. Measures first-window visibility after warming both versions, using three alternating samples per interpreter and reporting the median. The measurement includes interpreter launch, local startup preparation, first-page prewarm, and the initial window show; the online hash download itself is omitted to keep the comparison deterministic.
+9. Builds the native launcher and starts it with Qt's offscreen platform, checking for startup-error logs and confirming that the GUI event loop stays alive.
+
+The startup benchmark uses the embedded `cpy/python.exe` path to compare the complete application startup sequence under the two runtimes. It is a migration-bundle comparison, not a claim that the CPython interpreter alone is faster or slower.
+
+## Before merging into nxt
+
+- Change the temporary updater branch setting in `src/LtMAO/updater.py` from `migration/python-3.14` back to `nxt`.
+- Confirm the Python 3.14 runtime bundle has been published on this branch.
+- Confirm the rebuilt `LtMAO.exe` was published after the runtime bundle and passes the native launcher smoke test.
+- Review the full GUI pixel-diff artifact and the repeated startup timing report.
+- Keep the CPython 3.11/3.13 FBX compatibility binaries needed by Blender, and keep Maya's external interpreter separate.
+- Do not merge while any CI validation gate is failing or skipped.

@@ -203,6 +203,18 @@ jobs:
           & $candidatePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $candidateRoot --output $candidateStageOutput
           if ($LASTEXITCODE -ne 0) { throw "Python 3.14 GUI startup stage profile failed." }
 
+          # Compare the same saved page without the concurrent prewarm worker.
+          # This is diagnostic only; production retains prewarming to prevent
+          # first-page imports from appearing after the window is visible.
+          $baselineNoPrewarmOutput = Join-Path $PWD "artifacts/stage-profile-no-prewarm-baseline.json"
+          $candidateNoPrewarmOutput = Join-Path $PWD "artifacts/stage-profile-no-prewarm-python314.json"
+          $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
+          & $baselinePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $baselineRoot --output $baselineNoPrewarmOutput --disable-prewarm
+          if ($LASTEXITCODE -ne 0) { throw "Baseline no-prewarm profile failed." }
+          $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
+          & $candidatePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $candidateRoot --output $candidateNoPrewarmOutput --disable-prewarm
+          if ($LASTEXITCODE -ne 0) { throw "Python 3.14 no-prewarm profile failed." }
+
           # Font diagnostics run outside the timed startup samples.
           & $baselinePython "candidate/scripts/diagnose_python314_font.py" $baselineRoot "artifacts/font-baseline.json"
           if ($LASTEXITCODE -ne 0) { throw "Baseline Qt font diagnostic failed." }

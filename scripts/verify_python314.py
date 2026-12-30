@@ -71,6 +71,23 @@ def main() -> int:
     print("OK source audit: no removed stdlib imports or eager annotation introspection")
 
     runtime_dir = Path(sys.executable).resolve().parent
+    required_runtime_files = (
+        "python314.dll",
+        "python3.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+    )
+    missing_runtime_files = [
+        name for name in required_runtime_files
+        if not (runtime_dir / name).is_file()
+    ]
+    if missing_runtime_files:
+        fail(
+            "The embeddable runtime is missing required launcher/runtime DLLs: "
+            + ", ".join(missing_runtime_files)
+        )
+    print("OK Python DLLs and bundled MSVC runtime files are present")
+
     python_dll = ctypes.WinDLL(str(runtime_dir / "python314.dll"))
     try:
         getattr(python_dll, "Py_Main")

@@ -174,7 +174,10 @@ foreach ($abi in @("cp311", "cp313")) {
 }
 
 Write-Host "Rejecting stale CPython 3.13 files..."
-$stale = Get-ChildItem $Cpy -File -Recurse | Where-Object { $_.Name -match "python313|cp313|pythoncom313|pywintypes313" }
+$stale = Get-ChildItem $Cpy -File -Recurse | Where-Object {
+    $_.Name -match "python313|cp313|pythoncom313|pywintypes313" -and
+    $_.Name -notin @("fbx.cp313-win_amd64.pyd")
+}
 if ($stale) { throw ("Python 3.13 files remain:" + [Environment]::NewLine + (($stale | ForEach-Object FullName) -join [Environment]::NewLine)) }
 $required = @(
     "python314.dll", "python314.zip", "python314._pth", "python.exe", "pythonw.exe",

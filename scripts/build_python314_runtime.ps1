@@ -8,11 +8,11 @@ $Cpy = Join-Path $Root "cpy"
 $Temp = Join-Path $env:RUNNER_TEMP "ltmao-python314"
 $Site = Join-Path $Cpy "Lib\site-packages"
 
-function Run([string]$Exe, [string[]]$Args, [string]$Cwd = $Root) {
+function Run([string]$Exe, [string[]]$CmdArgs, [string]$Cwd = $Root) {
     Push-Location $Cwd
     try {
-        Write-Host "> $Exe $($Args -join ' ')"
-        & $Exe @Args
+        Write-Host "> $Exe $($CmdArgs -join ' ')"
+        & $Exe @CmdArgs
         if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE." }
     } finally { Pop-Location }
 }

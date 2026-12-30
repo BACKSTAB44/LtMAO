@@ -174,6 +174,43 @@ def main() -> int:
         importlib.import_module(name)
         print(f"OK import {name}")
 
+    # hash_helper uses a tiny event-backed future to avoid importing the much
+    # larger concurrent.futures package on the first GUI startup path.
+    # Validate the operations used by its parallel download coordinator.
+    import threading
+    from LtMAO.hash_helper import _SyncFuture
+    ready = _SyncFuture()
+    try:
+        ready.result(timeout=0)
+    except TimeoutError:
+        pass
+    else:
+        fail("Hash download future did not time out while still pending.")
+    ready.set_result("hash-result")
+    if ready.result(timeout=0) != "hash-result" or ready.exception(timeout=0) is not None:
+        fail("Hash download future result handling failed.")
+
+    expected_error = ValueError("hash download failure")
+    failed = _SyncFuture()
+    failed.set_exception(expected_error)
+    if failed.exception(timeout=0) is not expected_error:
+        fail("Hash download future did not preserve its worker exception.")
+    try:
+        failed.result(timeout=0)
+    except ValueError as actual_error:
+        if actual_error is not expected_error:
+            fail("Hash download future replaced the original worker exception.")
+    else:
+        fail("Hash download future did not re-raise its worker exception.")
+
+    threaded = _SyncFuture()
+    worker = threading.Thread(target=lambda: threaded.set_result(314))
+    worker.start()
+    worker.join(timeout=5)
+    if worker.is_alive() or threaded.result(timeout=0) != 314:
+        fail("Hash download future did not wake a waiting thread.")
+    print("OK hash-helper event-backed future result, exception, timeout and thread signaling")
+
     from PIL import Image
     image = Image.new("RGBA", (8, 8), (40, 100, 180, 255))
     buffer = BytesIO()

@@ -42,6 +42,41 @@ jobs:
             $null
           }
           if ($pythonDll) {
+            if ($env:GITHUB_REF_NAME -eq "migration/python-3.14") {
+              $required = @(
+                "main/cpy/python314.dll",
+                "main/cpy/python314._pth",
+                "main/cpy/python314.zip",
+                "main/cpy/Lib/site-packages/PySide6/QtCore.pyd",
+                "main/cpy/Lib/site-packages/PySide6/QtGui.pyd",
+                "main/cpy/Lib/site-packages/PySide6/QtWidgets.pyd",
+                "main/cpy/Lib/site-packages/PySide6/QtSvg.pyd",
+                "main/cpy/Lib/site-packages/PySide6/Qt6Core.dll",
+                "main/cpy/Lib/site-packages/PySide6/Qt6Gui.dll",
+                "main/cpy/Lib/site-packages/PySide6/Qt6Widgets.dll",
+                "main/cpy/Lib/site-packages/PySide6/Qt6Svg.dll",
+                "main/cpy/Lib/site-packages/PySide6/plugins/platforms/qwindows.dll",
+                "main/cpy/Lib/site-packages/PySide6/plugins/platforms/qoffscreen.dll",
+                "main/cpy/Lib/site-packages/PySide6/plugins/imageformats/qsvg.dll",
+                "main/cpy/Lib/site-packages/PySide6/plugins/iconengines/qsvgicon.dll",
+                "main/cpy/Lib/site-packages/fbx.cp314-win_amd64.pyd",
+                "main/cpy/Lib/site-packages/fbx.cp311-win_amd64.pyd",
+                "main/cpy/Lib/site-packages/fbx.cp313-win_amd64.pyd"
+              )
+              $missing = @($required | Where-Object { -not (Test-Path $_ -PathType Leaf) })
+              if ($missing.Count -gt 0) {
+                throw "The published Python 3.14 runtime is missing required launcher files: $($missing -join ', ')"
+              }
+              if (Test-Path "main/cpy/python313.dll" -PathType Leaf) {
+                throw "The migration runtime still contains python313.dll."
+              }
+              $obsolete = Get-ChildItem "main/cpy/Lib/site-packages/pywin32_system32" -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -in @("pythoncom313.dll", "pywintypes313.dll") }
+              if ($obsolete) {
+                throw "The migration runtime still contains CPython 3.13-specific PyWin32 DLLs."
+              }
+              Write-Host "Verified clean CPython 3.14 runtime and every Qt/FBX file required by the launcher."
+            }
             "available=true" >> $env:GITHUB_OUTPUT
             Write-Host "Branch runtime is present ($pythonDll); launcher build can proceed."
           } else {

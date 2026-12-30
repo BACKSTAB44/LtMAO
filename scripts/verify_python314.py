@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import compileall
 import importlib
 import os
@@ -25,6 +26,45 @@ def main() -> int:
 
     if sys.version_info[:2] != (3, 14):
         fail(f"Expected CPython 3.14, got {sys.version}")
+
+    import sysconfig
+    if sysconfig.get_config_var("Py_GIL_DISABLED"):
+        fail("The migration must use the standard GIL-enabled CPython build.")
+    if hasattr(sys, "_jit") and sys._jit.is_enabled():
+        fail("The experimental Python JIT must remain disabled for this migration.")
+    print("OK standard GIL-enabled CPython build; experimental JIT disabled")
+
+    removed_stdlib = {
+        "aifc", "asynchat", "asyncore", "cgi", "cgitb", "chunk",
+        "crypt", "imghdr", "mailcap", "msilib", "nis", "nntplib",
+        "ossaudiodev", "pipes", "sndhdr", "spwd", "sunau", "telnetlib",
+        "uu", "xdrlib", "imp", "distutils", "smtpd", "lib2to3",
+    }
+    annotation_introspection = []
+    for source in (root / "src").rglob("*.py"):
+        try:
+            tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+        except (OSError, SyntaxError, UnicodeDecodeError) as error:
+            fail(f"Could not parse {source}: {error}")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported = [alias.name.split(".", 1)[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported = [node.module.split(".", 1)[0]]
+            else:
+                imported = []
+            if any(name in removed_stdlib for name in imported):
+                fail(f"Removed standard-library import in {source}:{getattr(node, 'lineno', '?')}: {imported}")
+            if isinstance(node, ast.Attribute) and node.attr == "__annotations__":
+                annotation_introspection.append(f"{source}:{node.lineno}")
+            if isinstance(node, ast.Name) and node.id in {"get_type_hints", "get_annotations"}:
+                annotation_introspection.append(f"{source}:{node.lineno}:{node.id}")
+    if annotation_introspection:
+        fail(
+            "Review annotation introspection for Python 3.14's deferred annotation "
+            "semantics: " + ", ".join(annotation_introspection)
+        )
+    print("OK source audit: no removed stdlib imports or eager annotation introspection")
 
     runtime_dir = Path(sys.executable).resolve().parent
     forbidden = ("python313", "cp313", "pythoncom313", "pywintypes313")

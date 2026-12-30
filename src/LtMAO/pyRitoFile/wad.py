@@ -9,11 +9,27 @@ _WAD_CHUNK_V1 = Struct('<QIIIB?H')
 _WAD_CHUNK_V2 = Struct('<QIIIB?HQ')
 
 # not safe because external modules
-try: 
-    import pyzstd
+try:
     from xxhash import xxh64, xxh3_64
-except:
-    print('Warning: pyRitoFile.wad failed to import pyzstd, xxhash.')
+except Exception:
+    print('Warning: pyRitoFile.wad failed to import xxhash.')
+
+
+def _compress_zstd(data):
+    # Defer importing pyzstd and its runtime backend until WAD I/O is requested.
+    import pyzstd
+    return pyzstd.compress(data)
+
+
+def _decompress_zstd(data):
+    import pyzstd
+    return pyzstd.decompress(data)
+
+
+def _new_zstd_decompressor():
+    import pyzstd
+    return pyzstd.ZstdDecompressor()
+
 
 class WADExtensioner:
     signature_to_extension = {
@@ -268,7 +284,7 @@ class WADChunk:
                     break
             return bytes(output)
 
-        decompressor = pyzstd.ZstdDecompressor()
+        decompressor = _new_zstd_decompressor()
         pending_input = initial_input
         while len(output) < size:
             if decompressor.needs_input:
@@ -318,10 +334,10 @@ class WADChunk:
                 raise ValueError('WAD Satellite redirect path is empty.')
             self.data = None
         elif self.compression_type == WADCompressionType.Zstd:
-            self.data = pyzstd.decompress(raw)
+            self.data = _decompress_zstd(raw)
         elif self.compression_type == WADCompressionType.ZstdChunked:
             if raw[:4] == bytes.fromhex('28 b5 2f fd'):
-                self.data = pyzstd.decompress(raw)
+                self.data = _decompress_zstd(raw)
             else:
                 self.data = raw
         if self.extension is None and self.data is not None:
@@ -348,7 +364,7 @@ class WADChunk:
             self.data = chunk_data
             self.compression_type = WADCompressionType.Raw
         else:
-            self.data = pyzstd.compress(chunk_data)
+            self.data = _compress_zstd(chunk_data)
             self.compression_type = WADCompressionType.Zstd
 
         self.compressed_size = len(self.data)
@@ -402,6 +418,126 @@ class WADChunk:
         bs.write_b(self.duplicated)
         bs.write_u16(0)
         bs.write_u64(self.checksum)
+
+
+def write_full(chunk_buffers, path=None, progress_callback=None):
+    """Write a complete WAD in one payload pass and one final chunk-table write.
+
+    Each item is (chunk_hash, source) or (chunk_hash, source, compression_type).
+    A source may be a file path or an in-memory bytes-like object. An explicit
+    compression type means the supplied bytes are already in that format and
+    must be copied without recompression.
+    """
+    if not isinstance(chunk_buffers, (list, tuple)):
+        chunk_buffers = list(chunk_buffers)
+
+    chunk_count = len(chunk_buffers)
+    if chunk_count > 0xFFFFFFFF:
+        raise ValueError('WAD has too many chunks for its 32-bit chunk count.')
+
+    # Validate records before opening/truncating the destination.
+    for chunk_id, item in enumerate(chunk_buffers):
+        if not isinstance(item, (list, tuple)) or len(item) not in (2, 3):
+            raise ValueError(
+                f'WAD chunk {chunk_id} must contain (hash, source) or '
+                '(hash, source, compression_type).'
+            )
+
+    previous_chunks = {}
+    chunk_table = bytearray()
+
+    with BytesStream.writer(path, raw=path is None) as bs:
+        # RW 3.3 header: 256 reserved bytes, 64-bit checksum, 32-bit TOC count.
+        bs.write(
+            b'RW\x03\x03'
+            + b'\x00' * 256
+            + b'\x00' * 8
+            + chunk_count.to_bytes(4, 'little')
+        )
+        bs.write(b'\x00' * (chunk_count * _WAD_CHUNK_V2.size))
+
+        for chunk_id, item in enumerate(chunk_buffers):
+            chunk_hash, source = item[:2]
+            explicit_compression = item[2] if len(item) == 3 else None
+
+            if isinstance(source, (bytes, bytearray, memoryview)):
+                raw_data = bytes(source)
+            else:
+                with open(source, 'rb') as f:
+                    raw_data = f.read()
+
+            if explicit_compression is not None:
+                try:
+                    compression_type = (
+                        explicit_compression
+                        if isinstance(explicit_compression, WADCompressionType)
+                        else WADCompressionType(explicit_compression)
+                    )
+                except (TypeError, ValueError) as error:
+                    raise ValueError(
+                        f'WAD chunk {chunk_id} has an invalid compression type: '
+                        f'{explicit_compression!r}.'
+                    ) from error
+                stored_data = raw_data
+            else:
+                extension = WADExtensioner.guess_extension(raw_data[:20])
+                if extension in ('bnk', 'wpk'):
+                    stored_data = raw_data
+                    compression_type = WADCompressionType.Raw
+                else:
+                    stored_data = _compress_zstd(raw_data)
+                    compression_type = WADCompressionType.Zstd
+
+            compressed_size = len(stored_data)
+            decompressed_size = len(raw_data)
+            if compressed_size > 0xFFFFFFFF or decompressed_size > 0xFFFFFFFF:
+                raise ValueError(
+                    f'WAD chunk {chunk_id} is too large for the 32-bit WAD chunk sizes.'
+                )
+
+            checksum = xxh3_64(stored_data).intdigest()
+            fingerprint = (checksum, compressed_size, decompressed_size)
+            duplicate = previous_chunks.get(fingerprint)
+
+            if duplicate is None:
+                offset = bs.tell()
+                if offset > 0xFFFFFFFF:
+                    raise ValueError(
+                        f'WAD payload offset for chunk {chunk_id} exceeds the 32-bit WAD limit.'
+                    )
+                previous_chunks[fingerprint] = (offset, chunk_id)
+                bs.write(stored_data)
+                duplicated = False
+            else:
+                offset, original_chunk_id = duplicate
+                # Preserve NXT's existing WADChunk.write_data semantics: mark
+                # both the first instance and every later reference as duplicated.
+                original_flag = original_chunk_id * _WAD_CHUNK_V2.size + 21
+                chunk_table[original_flag] = 1
+                duplicated = True
+
+            chunk_table.extend(_WAD_CHUNK_V2.pack(
+                WADHasher.raw_or_hex_to_hash(chunk_hash),
+                offset,
+                compressed_size,
+                decompressed_size,
+                compression_type.value,
+                duplicated,
+                0,  # subchunk start
+                checksum,
+            ))
+
+            if progress_callback is not None:
+                progress_callback(chunk_id + 1, chunk_count)
+
+        # Publish the completed TOC in one contiguous write.
+        bs.seek(272)
+        bs.write(chunk_table)
+
+        if path is None:
+            return bs.raw()
+
+    return None
 
 
 class WAD:

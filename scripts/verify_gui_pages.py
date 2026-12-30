@@ -99,6 +99,47 @@ def main() -> int:
                 record["built"] = True
                 record["screenshot"] = filename
                 record["size"] = [screenshot.width(), screenshot.height()]
+
+                # Capture key geometry for pages whose Qt 6.10 widget sizing
+                # differs slightly from the Qt 6.8 baseline. These values let
+                # us distinguish real layout changes from 1px paint-edge noise.
+                if page_id in (1, 3, 5, 7, 10, 14, 102):
+                    def geometry_of(target):
+                        geometry = target.geometry()
+                        minimum = target.minimumSize()
+                        hint = target.sizeHint()
+                        return {
+                            "class": type(target).__name__,
+                            "geometry": list(geometry.getRect()),
+                            "minimum_size": [minimum.width(), minimum.height()],
+                            "size_hint": [hint.width(), hint.height()],
+                            "visible": target.isVisible(),
+                        }
+
+                    record["content_geometry"] = geometry_of(item.content)
+                    page_layout = item.content.layout()
+                    if page_layout is not None:
+                        record["layout"] = {
+                            "margins": list(page_layout.getContentsMargins()),
+                            "spacing": page_layout.spacing(),
+                        }
+
+                    hacksaw_page = getattr(item.content, "hacksaw_page", None)
+                    if hacksaw_page is not None:
+                        named_widgets = (
+                            "mode_box", "palette_area", "strip", "count_box",
+                            "hsl_area", "target_hue_area", "mode_spacer",
+                            "recolor_button", "filter_area", "filter_strip",
+                            "search_line", "tree", "asset_list", "preview",
+                            "preview_info",
+                        )
+                        record["widget_geometry"] = {
+                            name: geometry_of(getattr(hacksaw_page, name))
+                            for name in named_widgets
+                            if isinstance(getattr(hacksaw_page, name, None), type(window))
+                            or hasattr(getattr(hacksaw_page, name, None), "geometry")
+                        }
+
                 print(f"OK page {page_id}: {page_name}")
             except Exception as error:
                 record["error"] = f"{type(error).__name__}: {error}"

@@ -219,12 +219,11 @@ if __name__ == '__main__':
         from LtMAO import setting
         setting.init()  # cheap (JSON); the theme and window geometry need it
 
-        # Hash synchronization runs in the background and starts now, so that
-        # connecting to the server overlaps building the window instead of
-        # waiting for it. Its messages are shown once the log panel exists.
+        # Queue early output until the log panel is connected. Hash
+        # synchronization is started by after_window_shown below, so network
+        # imports and background setup cannot compete with the first window.
         early_log = EarlyLog()
         sys.stdout = early_log
-        first_report = start_hash_sync()
 
         # Import the first page's modules while Qt and the window are built.
         from LtMAO import launch_prewarm

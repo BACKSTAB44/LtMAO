@@ -514,6 +514,8 @@ class Shortcut:
         import userpaths
 
         pythoncom.CoInitialize()
+        shell = None
+        shortcut = None
         try:
             from win32com.client import Dispatch
 
@@ -528,6 +530,9 @@ class Shortcut:
             shortcut.Description = 'Run LtMAO-nxt'
             shortcut.save()
         finally:
+            # Release COM proxies while this thread is still initialized.
+            shortcut = None
+            shell = None
             pythoncom.CoUninitialize()
 
         print(f'winLT: Finish: Create Desktop Shortcut: {desktop_file}')

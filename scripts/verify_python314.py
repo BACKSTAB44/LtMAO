@@ -56,8 +56,10 @@ def main() -> int:
                 imported = []
             if any(name in removed_stdlib for name in imported):
                 fail(f"Removed standard-library import in {source}:{getattr(node, 'lineno', '?')}: {imported}")
-            if isinstance(node, ast.Attribute) and node.attr == "__annotations__":
-                annotation_introspection.append(f"{source}:{node.lineno}")
+            if isinstance(node, ast.Attribute) and node.attr in {
+                "__annotations__", "get_type_hints", "get_annotations"
+            }:
+                annotation_introspection.append(f"{source}:{node.lineno}:{node.attr}")
             if isinstance(node, ast.Name) and node.id in {"get_type_hints", "get_annotations"}:
                 annotation_introspection.append(f"{source}:{node.lineno}:{node.id}")
     if annotation_introspection:
@@ -113,8 +115,8 @@ def main() -> int:
         imported_modules.append(module_name)
     print(
         f"OK imported {len(imported_modules)} LtMAO application modules; "
-        f"left {len(skipped_host_modules)} Maya-host plug-in modules to "
-        "Autodesk Maya's own interpreter"
+        f"left {len(skipped_host_modules)} host-specific modules to their "
+        "matching Blender/Maya Python environments or isolated FBX worker"
     )
 
     cli = subprocess.run(

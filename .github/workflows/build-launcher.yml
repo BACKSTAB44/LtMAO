@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - nxt
+      - migration/python-3.14
     paths:
       - 'src/launcher/**'
 
@@ -72,7 +73,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($versionInfo.FileVersion)) {
             throw "Executable VERSIONINFO resource is missing FileVersion."
           }
-          if (-not (Test-Path "main/cpy/python313.dll" -PathType Leaf)) { throw "Bundled Python 3.13 runtime DLL is missing." }
+          if (-not (Test-Path "main/cpy/python314.dll" -PathType Leaf)) { throw "Bundled Python 3.14 runtime DLL is missing." }
           if (-not (Test-Path "main/cpy/Lib/site-packages/PySide6/Qt6Svg.dll" -PathType Leaf)) { throw "Bundled Qt SVG runtime DLL is missing." }
           if (-not (Test-Path "main/cpy/Lib/site-packages/PySide6/plugins/imageformats/qsvg.dll" -PathType Leaf)) { throw "Bundled Qt SVG image plugin is missing." }
           if (-not (Test-Path "main/res/ui/checkbox-checked.svg" -PathType Leaf)) { throw "LtMAO checkbox indicator asset is missing." }

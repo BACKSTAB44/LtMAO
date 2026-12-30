@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import warnings
 from io import BytesIO
 from pathlib import Path
 
@@ -34,6 +35,7 @@ def main() -> int:
     if stale:
         fail("Python 3.13 artifacts remain: " + ", ".join(map(str, stale)))
 
+    warnings.simplefilter("error", SyntaxWarning)
     if not compileall.compile_dir(str(root / "src"), quiet=1, force=True):
         fail("compileall found a source compilation error.")
 

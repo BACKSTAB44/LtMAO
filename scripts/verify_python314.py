@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import argparse
+import compileall
+import importlib
+import os
+import subprocess
+import sys
+import tempfile
+from io import BytesIO
+from pathlib import Path
+
+
+def fail(message: str) -> None:
+    raise SystemExit(f"FAIL: {message}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", type=Path, required=True)
+    args = parser.parse_args()
+    root = args.root.resolve()
+    os.chdir(root)
+
+    if sys.version_info[:2] != (3, 14):
+        fail(f"Expected CPython 3.14, got {sys.version}")
+
+    runtime_dir = Path(sys.executable).resolve().parent
+    forbidden = ("python313", "cp313", "pythoncom313", "pywintypes313")
+    stale = [
+        p for p in runtime_dir.rglob("*")
+        if p.is_file() and any(tag in p.name.lower() for tag in forbidden)
+    ]
+    if stale:
+        fail("Python 3.13 artifacts remain: " + ", ".join(map(str, stale)))
+
+    if not compileall.compile_dir(str(root / "src"), quiet=1, force=True):
+        fail("compileall found a source compilation error.")
+
+    modules = (
+        "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets",
+        "PIL.Image", "pyaudio", "audioop", "pyzstd", "xxhash",
+        "win32api", "pythoncom", "win32com.client", "requests",
+        "natsort", "userpaths", "fbx",
+        "LtMAO.setting", "LtMAO.hash_helper", "LtMAO.pyRitoFile.wad",
+        "LtMAO.wad_tool", "LtMAO.bnk_tool",
+        "LtMAO.lemon3d.lemon_fbx", "LtMAO.troygrade",
+        "LtMAO.qtGUI.control",
+    )
+    for name in modules:
+        importlib.import_module(name)
+        print(f"OK import {name}")
+
+    from PIL import Image
+    image = Image.new("RGBA", (8, 8), (40, 100, 180, 255))
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    buffer.seek(0)
+    with Image.open(buffer) as reopened:
+        if reopened.size != (8, 8) or reopened.getpixel((0, 0)) != (40, 100, 180, 255):
+            fail("Pillow PNG round-trip failed.")
+    print("OK Pillow PNG round-trip")
+
+    import audioop
+    audio = bytes.fromhex("0100020003000400")
+    if len(audioop.mul(audio, 2, 0.5)) != len(audio):
+        fail("audioop-lts PCM sample operation failed.")
+    print("OK audioop-lts PCM operation")
+
+    import pyzstd
+    payload = (b"LtMAO Python 3.14 Zstandard validation\x00" * 1024)
+    compressed = pyzstd.compress(payload)
+    if pyzstd.decompress(compressed) != payload:
+        fail("pyzstd Zstandard round-trip failed.")
+    print("OK pyzstd Zstandard round-trip")
+
+    import xxhash
+    if not xxhash.xxh64(payload).hexdigest():
+        fail("xxhash did not return a digest.")
+    print("OK xxhash digest")
+
+    import pyaudio
+    if not hasattr(pyaudio, "PyAudio") or not hasattr(pyaudio, "paContinue"):
+        fail("PyAudio API is incomplete.")
+    print("OK PyAudio module/API")
+
+    import win32api
+    if not isinstance(win32api.GetVersion(), int):
+        fail("pywin32 GetVersion returned an unexpected value.")
+    import pythoncom
+    pythoncom.CoInitialize()
+    pythoncom.CoUninitialize()
+    print("OK pywin32 / COM initialization")
+
+    from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QVBoxLayout, QWidget
+    app = QApplication.instance() or QApplication([])
+    window = QMainWindow()
+    central = QWidget()
+    layout = QVBoxLayout(central)
+    layout.addWidget(QLabel("LtMAO Python 3.14 Qt smoke test"))
+    window.setCentralWidget(central)
+    window.resize(640, 360)
+    window.show()
+    app.processEvents()
+    pixmap = window.grab()
+    if pixmap.isNull() or pixmap.size().width() <= 0:
+        fail("Qt could not render a window.")
+    window.close()
+    print("OK PySide6 / Qt offscreen render")
+
+    with tempfile.TemporaryDirectory(prefix="ltmao_fbx314_") as temporary:
+        output = Path(temporary) / "python314_roundtrip.fbx"
+        run = subprocess.run(
+            [sys.executable, "-m", "LtMAO.lemon3d.fbx_worker", "ci-probe", str(output)],
+            cwd=root, text=True, encoding="utf-8", errors="replace",
+            capture_output=True, timeout=90,
+        )
+        if run.returncode != 0:
+            fail("Autodesk FBX round-trip failed:\n" + run.stdout + "\n" + run.stderr)
+        if not output.is_file() or output.stat().st_size == 0:
+            fail("Autodesk FBX round-trip produced no FBX file.")
+    print("OK Autodesk FBX import/export round-trip")
+
+    print(f"PASS: CPython {sys.version.split()[0]} runtime smoke checks completed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

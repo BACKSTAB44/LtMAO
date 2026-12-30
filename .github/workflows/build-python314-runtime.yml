@@ -117,17 +117,36 @@ jobs:
           & $baselinePython (Join-Path $PWD "baseline/scripts/verify_gui_pages.py") --root (Join-Path $PWD "baseline") --output $legacyBaselineOutput
           if ($LASTEXITCODE -ne 0) { throw "The original nxt GUI page baseline failed to build." }
 
-          # Match the Qt version so the interpreter comparison is controlled.
+          # Match the Qt runtime byte-for-byte. PySide6 Essentials and
+          # shiboken6 are abi3 wheels, so the same installed files work in
+          # both CPython 3.13 and 3.14. Copy rather than resolving PySide6's
+          # dependency metadata, which would pull the unused Addons wheel.
           $baselineSite = Join-Path $PWD "baseline/cpy/Lib/site-packages"
+          $candidateSite = Join-Path $PWD "cpy/Lib/site-packages"
           $legacyQtItems = Get-ChildItem $baselineSite -Force | Where-Object {
             $_.Name -eq "PySide6" -or
             $_.Name -eq "shiboken6" -or
             $_.Name -like "PySide6*.dist-info" -or
             $_.Name -like "shiboken6*.dist-info"
           }
-          foreach ($item in $legacyQtItems) { Remove-Item $item.FullName -Recurse -Force }
-          python -m pip install --disable-pip-version-check --no-compile --only-binary=:all: --target $baselineSite "PySide6==6.10.3"
-          if ($LASTEXITCODE -ne 0) { throw "Could not install PySide6 6.10.3 into the disposable Python 3.13 baseline." }
+          foreach ($item in $legacyQtItems) {
+            Remove-Item $item.FullName -Recurse -Force
+          }
+          $candidateQtItems = Get-ChildItem $candidateSite -Force | Where-Object {
+            $_.Name -eq "PySide6" -or
+            $_.Name -eq "shiboken6" -or
+            $_.Name -like "PySide6*.dist-info" -or
+            $_.Name -like "shiboken6*.dist-info"
+          }
+          foreach ($item in $candidateQtItems) {
+            Copy-Item $item.FullName $baselineSite -Recurse -Force
+          }
+          if (-not (Test-Path (Join-Path $baselineSite "PySide6/QtSvg.pyd"))) {
+            throw "The normalized Python 3.13 baseline is missing PySide6 Essentials."
+          }
+          if (Get-ChildItem $baselineSite -Directory -Filter "PySide6_Addons*.dist-info") {
+            throw "Unexpected PySide6 Addons package in the normalized baseline."
+          }
 
           function Invoke-GuiStartupSample {
             param([string]$Root, [string]$Python, [string]$Tag)

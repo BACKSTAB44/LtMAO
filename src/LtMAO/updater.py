@@ -41,7 +41,6 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
 from . import gitfetch
@@ -537,6 +536,7 @@ def find_release(session=None, head=None):
         # Ask for the two small files while the history downloads. Both are
         # checked against the release's own blob hashes before being trusted.
         # (`version` cannot differ between the release commit and the head.)
+        from concurrent.futures import ThreadPoolExecutor
         pool = ThreadPoolExecutor(max_workers=2)
         version_request, attributes_request = [
             pool.submit(session.get, f'{RAW_URL}/{REPO}/{head}/{name}', timeout=(5, 15))
@@ -648,6 +648,7 @@ def local_blob_hashes(root, paths, progress=None):
             return path, size, mtime, None
 
     if to_hash:
+        from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=4) as pool:
             for done, (path, size, mtime, digest) in enumerate(pool.map(hash_one, to_hash), 1):
                 result[path] = digest
@@ -788,6 +789,7 @@ def stage_update(root, plan, session=None, progress=None):
                 )
 
     if todo:
+        from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
             for future in [pool.submit(run, item) for item in todo]:
                 future.result()  # re-raises the first failure

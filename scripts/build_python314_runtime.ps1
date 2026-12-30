@@ -77,6 +77,7 @@ Run "cmake" @(
     "-DPA_USE_DS=ON", "-DPA_USE_WMME=ON",
     "-DPA_USE_WASAPI=ON", "-DPA_USE_WDMKS=ON",
     "-DPA_BUILD_TESTS=OFF", "-DPA_BUILD_EXAMPLES=OFF",
+    "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
     "-DCMAKE_INSTALL_PREFIX=$paInstall"
 )
 Run "cmake" @("--build", $paBuild, "--config", "Release")

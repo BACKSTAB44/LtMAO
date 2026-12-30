@@ -112,6 +112,10 @@ def _exit_worker(exit_code: int) -> None:
 
 def _run_ci_probe(output_path: str) -> None:
     """Exercise the same FBX manager/import/export APIs used by Lemon3D."""
+    # Import the complete Lemon3D FBX conversion package here, not in
+    # the parent smoke-test process. Autodesk's native finalizers are not safe
+    # for normal CPython shutdown on Windows.
+    from . import lemon_fbx
     from fbx import (
         FbxExporter,
         FbxImporter,

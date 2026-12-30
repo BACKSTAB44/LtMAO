@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+
+    process_start = time.perf_counter_ns()
+    root = args.root.resolve()
+    output = args.output.resolve()
+    os.chdir(root)
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("PYTHONUTF8", "1")
+
+    profile: dict[str, float] = {}
+
+    def mark(name: str, started: int) -> None:
+        profile[name] = round((time.perf_counter_ns() - started) / 1_000_000, 3)
+
+    started = time.perf_counter_ns()
+    from LtMAO import setting
+    setting.init()
+    mark("setting_import_and_init", started)
+
+    startup_page_id = 1
+    setting.set("qtGUI.page_id", startup_page_id)
+    hash_fixture_root = os.path.abspath(
+        os.environ.get("LTMAO_TEST_HASH_ROOT")
+        or os.path.join(os.environ.get("TEMP", str(root.parent)), "ltmao-gui-hash-fixture")
+    )
+    for key, folder in (
+        ("CDTBHashes.local_dir", "cdtb_hashes"),
+        ("ExtractedHashes.local_dir", "extracted_hashes"),
+        ("CustomHashes.local_dir", "custom_hashes"),
+    ):
+        setting.set(key, os.path.join(hash_fixture_root, folder))
+
+    hash_init_finished = threading.Event()
+
+    def initialize_hash_paths() -> None:
+        try:
+            from LtMAO import hash_helper
+            hash_helper.init()
+        finally:
+            hash_init_finished.set()
+
+    started = time.perf_counter_ns()
+    threading.Thread(
+        target=initialize_hash_paths,
+        name="ltmao-profile-hash-init",
+        daemon=True,
+    ).start()
+    mark("hash_worker_start", started)
+
+    started = time.perf_counter_ns()
+    from LtMAO import launch_prewarm
+    launch_prewarm.start(startup_page_id)
+    mark("launch_prewarm_import_and_start", started)
+
+    started = time.perf_counter_ns()
+    import LtMAO.qtGUI as qtGUI
+    from LtMAO.qtGUI import window_frame
+    mark("qtGUI_import", started)
+    window_frame.IS_WINDOWS = False
+
+    def wrap_function(name: str) -> None:
+        original = getattr(qtGUI, name, None)
+        if not callable(original):
+            return
+
+        def wrapped(*positional, **keywords):
+            started_at = time.perf_counter_ns()
+            try:
+                return original(*positional, **keywords)
+            finally:
+                mark(name, started_at)
+
+        setattr(qtGUI, name, wrapped)
+
+    for name in (
+        "setup_application_style",
+        "prepare_theme",
+        "before_main_window",
+        "build_main_window",
+        "after_main_window",
+        "build_initial_page",
+        "write_startup_lines",
+    ):
+        wrap_function(name)
+
+    real_application = qtGUI.QApplication
+
+    def create_application(*positional, **keywords):
+        started_at = time.perf_counter_ns()
+        try:
+            return real_application(*positional, **keywords)
+        finally:
+            mark("QApplication_create", started_at)
+
+    qtGUI.QApplication = create_application
+
+    real_show_restored = window_frame.StandardWindow.show_restored
+
+    def show_restored(window, *positional, **keywords):
+        started_at = time.perf_counter_ns()
+        try:
+            return real_show_restored(window, *positional, **keywords)
+        finally:
+            mark("window_show_restored", started_at)
+
+    window_frame.StandardWindow.show_restored = show_restored
+
+    def after_window_shown() -> None:
+        profile["first_window_visible_total"] = round(
+            (time.perf_counter_ns() - process_start) / 1_000_000, 3
+        )
+        qtGUI.QTimer.singleShot(0, qtGUI.qtwidgets.app.quit)
+
+    qtGUI.after_window_shown = after_window_shown
+
+    def before_first_show() -> None:
+        started_at = time.perf_counter_ns()
+        hash_init_finished.wait(0.05)
+        mark("pre_show_hash_wait", started_at)
+
+    started = time.perf_counter_ns()
+    qtGUI.show(on_shown=before_first_show)
+    mark("qtGUI_show_event_loop_total", started)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    report = {
+        "python": sys.version.split()[0],
+        "profile_ms": profile,
+        "window_visible": "first_window_visible_total" in profile,
+    }
+    output.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0 if report["window_visible"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -9,9 +9,6 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageStat
 
 
-MAX_CHANGED_FRACTION = 0.0
-
-
 def load_manifest(folder: Path) -> dict:
     path = folder / "gui-pages.json"
     if not path.is_file():
@@ -26,7 +23,15 @@ def main() -> int:
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--baseline-startup-samples", type=Path)
     parser.add_argument("--candidate-startup-samples", type=Path)
+    parser.add_argument(
+        "--max-changed-fraction",
+        type=float,
+        default=0.0,
+        help="Maximum proportion of changed pixels accepted per page (0.0 means exact).",
+    )
     args = parser.parse_args()
+    if not 0.0 <= args.max_changed_fraction <= 1.0:
+        raise SystemExit("--max-changed-fraction must be between 0.0 and 1.0.")
 
     baseline = args.baseline.resolve()
     candidate = args.candidate.resolve()
@@ -114,7 +119,7 @@ def main() -> int:
         total_pixels = before.width * before.height
         changed_fraction = changed_pixels / max(1, total_pixels)
         mean_difference = sum(ImageStat.Stat(difference).mean) / 4.0
-        passed = changed_fraction <= MAX_CHANGED_FRACTION
+        passed = changed_fraction <= args.max_changed_fraction
         rows.append({
             "page_id": int(page_id),
             "same_size": True,
@@ -132,7 +137,7 @@ def main() -> int:
     report = {
         "baseline_python": left.get("python"),
         "candidate_python": right.get("python"),
-        "maximum_changed_fraction": MAX_CHANGED_FRACTION,
+        "maximum_changed_fraction": args.max_changed_fraction,
         "baseline_window_visible_ms": baseline_visible_ms,
         "candidate_window_visible_ms": candidate_visible_ms,
         "baseline_startup_samples_ms": baseline_samples,
@@ -147,7 +152,7 @@ def main() -> int:
     if failed:
         print(f"FAIL: visual differences exceeded threshold on pages {failed}.")
         return 1
-    print("PASS: GUI page snapshots remained within the visual comparison threshold.")
+    print(f"PASS: GUI snapshots remained within the {args.max_changed_fraction:.3%} per-page visual threshold.")
     return 0
 
 

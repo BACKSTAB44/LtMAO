@@ -19,11 +19,12 @@ permissions:
 
 concurrency:
   group: ltmao-python314-runtime
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build-runtime:
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - name: Check out migration branch
         uses: actions/checkout@v7

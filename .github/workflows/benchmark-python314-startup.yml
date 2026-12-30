@@ -42,6 +42,12 @@ jobs:
         run: |
           $baselineRoot = Join-Path $PWD "baseline"
           $candidateRoot = Join-Path $PWD "candidate"
+
+          # Run the same application source on both interpreters so the
+          # performance comparison isolates Python 3.13 vs 3.14, not app commits.
+          Remove-Item (Join-Path $baselineRoot "src") -Recurse -Force
+          Copy-Item (Join-Path $candidateRoot "src") -Destination $baselineRoot -Recurse -Force
+
           $baselinePython = (Resolve-Path (Join-Path $baselineRoot "cpy/python.exe")).Path
           $candidatePython = (Resolve-Path (Join-Path $candidateRoot "cpy/python.exe")).Path
           $baselineSite = Join-Path $baselineRoot "cpy/Lib/site-packages"

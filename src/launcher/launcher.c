@@ -996,39 +996,19 @@ int WINAPI wWinMain(
     }
 
     /*
-     * Keep the migration branch runnable before its CPython 3.14 runtime is
-     * published. Prefer Python 3.14 whenever it exists; use Python 3.13 only
-     * as a temporary fallback for the branch's inherited runtime. Once cpy/
-     * is rebuilt, only python314.dll is present and this takes the fast path.
+     * This migration branch requires the Python 3.14 runtime. Do not silently
+     * fall back to the inherited Python 3.13 bundle.
      */
     DWORD python_dll_attributes = GetFileAttributesW(python_dll_path);
     if (
         python_dll_attributes == INVALID_FILE_ATTRIBUTES ||
         (python_dll_attributes & FILE_ATTRIBUTE_DIRECTORY)
     ) {
-        if (!join_path(
-                python_dll_path,
-                PATH_CAP,
-                exe_path,
-                L"cpy\\python313.dll"
-            )) {
-            show_error(
-                L"The LtMAO installation path is too long.",
-                exe_path
-            );
-            return 1;
-        }
-        python_dll_attributes = GetFileAttributesW(python_dll_path);
-        if (
-            python_dll_attributes == INVALID_FILE_ATTRIBUTES ||
-            (python_dll_attributes & FILE_ATTRIBUTE_DIRECTORY)
-        ) {
-            show_error(
-                L"No supported bundled Python runtime was found.",
-                python_dir
-            );
-            return 1;
-        }
+        show_error(
+            L"The bundled CPython 3.14 runtime is missing.",
+            python_dll_path
+        );
+        return 1;
     }
 
     if (!SetCurrentDirectoryW(exe_path)) {

@@ -232,7 +232,20 @@ jobs:
           git add -- LtMAO.exe
           if (-not (git diff --cached --quiet)) {
             git commit -m "Update portable LtMAO launcher"
-            git push origin "HEAD:${{ github.ref_name }}"
+
+            # Runtime and verification commits may land while the launcher is
+            # compiling. Rebase the binary commit onto the latest branch so
+            # publishing cannot discard or block those concurrent commits.
+            $branch = $env:GITHUB_REF_NAME
+            git fetch origin $branch
+            if ($LASTEXITCODE -ne 0) { throw "Could not fetch the latest $branch before publishing LtMAO.exe." }
+            git rebase "origin/$branch"
+            if ($LASTEXITCODE -ne 0) {
+              git rebase --abort
+              throw "Could not rebase the launcher update onto the latest $branch."
+            }
+            git push origin "HEAD:$branch"
+            if ($LASTEXITCODE -ne 0) { throw "Could not publish LtMAO.exe to $branch after rebasing." }
           } else {
             Write-Host "The published launcher is already up to date."
           }

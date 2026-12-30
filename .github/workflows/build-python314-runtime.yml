@@ -42,6 +42,13 @@ jobs:
         with:
           arch: x64
 
+      - name: Check out current nxt build for visual baseline
+        uses: actions/checkout@v7
+        with:
+          ref: nxt
+          path: baseline
+          fetch-depth: 1
+
       - name: Ensure 7-Zip is available
         shell: pwsh
         run: |
@@ -61,11 +68,6 @@ jobs:
           $candidateOutput = Join-Path $PWD "artifacts/gui-python314"
           $report = Join-Path $PWD "artifacts/gui-visual-comparison.json"
 
-          actions/checkout is handled in the next step; the baseline checkout is in ./baseline.
-          if (-not (Test-Path "baseline/cpy/python.exe")) {
-            throw "The baseline nxt Python runtime was not checked out."
-          }
-
           New-Item -ItemType Directory -Force -Path "baseline/scripts" | Out-Null
           Copy-Item "scripts/verify_gui_pages.py" "baseline/scripts/verify_gui_pages.py" -Force
 
@@ -73,7 +75,7 @@ jobs:
           $env:PYTHONUTF8 = "1"
           Push-Location "baseline"
           try {
-            & ".\cpy\python.exe" "..\scripts\verify_gui_pages.py" --root $PWD --output $baselineOutput
+            & ".\cpy\python.exe" ".\scripts\verify_gui_pages.py" --root $PWD --output $baselineOutput
             if ($LASTEXITCODE -ne 0) { throw "The existing nxt GUI page baseline failed to build." }
           } finally {
             Pop-Location
@@ -84,13 +86,6 @@ jobs:
 
           & ".\cpy\python.exe" ".\scripts\compare_gui_snapshots.py" --baseline $baselineOutput --candidate $candidateOutput --report $report
           if ($LASTEXITCODE -ne 0) { throw "The Python 3.14 GUI screenshots differ from the existing build beyond the allowed threshold." }
-
-      - name: Check out existing nxt runtime for visual baseline
-        uses: actions/checkout@v7
-        with:
-          ref: nxt
-          path: baseline
-          fetch-depth: 1
 
       - name: Audit application source for obsolete CPython 3.13 references
         shell: pwsh
@@ -116,7 +111,7 @@ jobs:
             Write-Host "The Python 3.14 runtime bundle is already up to date."
           }
 
-      - name: Upload runtime diagnostics
+      - name: Upload runtime and visual diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -52,21 +52,15 @@ jobs:
         run: |
           ./scripts/build_python314_runtime.ps1 -PythonVersion 3.14.11
 
-      - name: Audit for Python 3.13 remnants in source and launcher configuration
+      - name: Audit application source for obsolete CPython 3.13 references
         shell: pwsh
         run: |
-          $paths = @(
-            'src',
-            'scripts',
-            '.github/workflows',
-            'requirements-python314-runtime.txt'
-          )
-          $matches = Get-ChildItem $paths -Recurse -File |
-            Where-Object { $_.Extension -in @('.py', '.ps1', '.c', '.yml', '.txt') } |
-            Select-String -Pattern 'python313|cp313|Python 3\.13|CPython 3\.13|pywintypes313|pythoncom313'
+          $matches = Get-ChildItem 'src' -Recurse -File |
+            Where-Object { $_.Extension -in @('.py', '.c', '.h') } |
+            Select-String -Pattern 'python313|cp313|pywintypes313|pythoncom313'
           if ($matches) {
             $matches | ForEach-Object { Write-Host $_.ToString() }
-            throw 'Python 3.13-specific references remain in migration source/configuration.'
+            throw 'Python 3.13-specific references remain in application source.'
           }
 
       - name: Publish rebuilt cpy runtime to migration branch

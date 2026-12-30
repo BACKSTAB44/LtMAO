@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import traceback
+from pathlib import Path
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+
+    root = args.root.resolve()
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    os.chdir(root)
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("PYTHONUTF8", "1")
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtTest import QTest
+    import LtMAO.qtGUI as qtGUI
+
+    result = {"python": sys.version.split()[0], "pages": [], "failures": []}
+
+    def exercise_pages() -> None:
+        control = qtGUI.control
+        app = qtGUI.qtwidgets.app
+        window = qtGUI.qtwidgets.main_window
+        window.resize(1280, 733)
+        app.processEvents()
+
+        for item in list(control.all):
+            page_id = item.page_id
+            page_name = item.name.replace("\n", " ").strip() or str(page_id)
+            record = {"id": page_id, "name": page_name, "built": False, "screenshot": None}
+            try:
+                control.on_page_id_changed(True, page_id)
+                app.processEvents()
+                QTest.qWait(100)
+                app.processEvents()
+                if not item.built:
+                    raise RuntimeError("Page builder returned without marking the page built.")
+                screenshot = window.grab()
+                if screenshot.isNull():
+                    raise RuntimeError("Qt returned a null main-window screenshot.")
+                filename = f"page_{page_id}.png"
+                destination = output / filename
+                if not screenshot.save(str(destination), "PNG"):
+                    raise RuntimeError("Could not save page screenshot.")
+                record["built"] = True
+                record["screenshot"] = filename
+                record["size"] = [screenshot.width(), screenshot.height()]
+                print(f"OK page {page_id}: {page_name}")
+            except Exception as error:
+                record["error"] = f"{type(error).__name__}: {error}"
+                result["failures"].append(record.copy())
+                traceback.print_exc()
+                print(f"FAIL page {page_id}: {page_name}: {error}")
+            result["pages"].append(record)
+            app.processEvents()
+
+        report = output / "gui-pages.json"
+        report.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        QTimer.singleShot(0, app.quit)
+
+    def after_window_shown() -> None:
+        # Keep this test deterministic: no updater request, delayed prebuild,
+        # or background imports are started by the production startup hook.
+        QTimer.singleShot(150, exercise_pages)
+
+    qtGUI.after_window_shown = after_window_shown
+    qtGUI.build_app()
+
+    if result["failures"]:
+        print(f"FAIL: {len(result['failures'])} GUI page(s) could not be built.")
+        return 1
+    expected = {item["id"] for item in result["pages"]}
+    if len(expected) != len(result["pages"]) or not result["pages"]:
+        print("FAIL: GUI page coverage is incomplete or contains duplicate page IDs.")
+        return 1
+    print(f"PASS: built and captured {len(result['pages'])} GUI pages.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import ast
 import compileall
 import importlib
@@ -70,6 +71,13 @@ def main() -> int:
     print("OK source audit: no removed stdlib imports or eager annotation introspection")
 
     runtime_dir = Path(sys.executable).resolve().parent
+    python_dll = ctypes.WinDLL(str(runtime_dir / "python314.dll"))
+    try:
+        getattr(python_dll, "Py_Main")
+    except AttributeError:
+        fail("python314.dll does not export Py_Main for the native LtMAO.exe launcher.")
+    print("OK python314.dll exports Py_Main for the native LtMAO.exe launcher")
+
     forbidden = ("python313", "cp313", "pythoncom313", "pywintypes313")
     # The only intentionally retained CPython 3.13 binary is the FBX
     # extension used by Blender 5.1+; the embedded LtMAO runtime must not

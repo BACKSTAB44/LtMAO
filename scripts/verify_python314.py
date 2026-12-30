@@ -5,6 +5,7 @@ import ast
 import compileall
 import importlib
 import os
+import gzip
 import subprocess
 import sys
 import tempfile
@@ -115,6 +116,34 @@ def main() -> int:
     if pyzstd.decompress(compressed) != payload:
         fail("pyzstd Zstandard round-trip failed.")
     print("OK pyzstd Zstandard round-trip")
+
+    from io import BytesIO
+    from LtMAO.pyRitoFile.wad import WADChunk, WADCompressionType
+    streaming_chunk = WADChunk.default(
+        compressed_size=len(compressed),
+        decompressed_size=len(payload),
+        compression_type=WADCompressionType.Zstd,
+    )
+    prefix = streaming_chunk.read_prefix(BytesIO(compressed), size=137)
+    if prefix != payload[:137]:
+        fail("WAD streaming Zstandard prefix decompression failed.")
+    print("OK WAD streaming Zstandard prefix decompression")
+
+    from LtMAO import wad_tool
+    with tempfile.TemporaryDirectory(prefix="ltmao_wad314_") as temporary:
+        temporary_path = Path(temporary)
+        source_dir = temporary_path / "source"
+        extracted_dir = temporary_path / "extracted"
+        source_dir.mkdir()
+        wad_path = temporary_path / "python314_smoke.wad.client"
+        file_payload = (b"LtMAO WAD Python 3.14 round-trip\x00" * 4096)
+        (source_dir / "sample.txt").write_bytes(file_payload)
+        wad_tool.pack(str(source_dir), str(wad_path))
+        wad_tool.unpack(str(wad_path), str(extracted_dir), {})
+        actual = (extracted_dir / "sample.txt").read_bytes()
+        if actual != file_payload:
+            fail("WAD pack/unpack functional round-trip failed.")
+    print("OK LtMAO WAD pack/unpack functional round-trip")
 
     import xxhash
     if not xxhash.xxh64(payload).hexdigest():

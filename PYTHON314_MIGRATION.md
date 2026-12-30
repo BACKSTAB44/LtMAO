@@ -46,7 +46,13 @@ The PySide6 version is raised to 6.10.3 because the 6.8.2.1 build in `nxt` does 
 
 ## Blender and Maya host runtimes
 
-Blender runs its own bundled Python and Lemon3D's Blender startup script deliberately adds LtMAO's shared `cpy/Lib/site-packages` and `src` folders to Blender's import path. Do not delete the existing `fbx.cp311-win_amd64.pyd` and `fbx.cp313-win_amd64.pyd` files when replacing the embedded runtime. The new `fbx.cp314-win_amd64.pyd` is for LtMAO's own interpreter. The workflow tests the retained FBX bindings under CPython 3.11 and 3.13 and tests the rebuilt binding under CPython 3.14.
+Blender runs its own bundled Python. Lemon3D's generated Blender startup script adds LtMAO's shared `cpy/Lib/site-packages` and `src` folders, plus the matching host FBX binding directory. Keep the ABI-specific adapters outside `cpy`:
+
+- Blender 5.0 / CPython 3.11: `res/tools/lemon3d/fbx_bindings/blender-5.0/fbx.cp311-win_amd64.pyd`
+- Blender 5.1+ / CPython 3.13: `res/tools/lemon3d/fbx_bindings/blender-5.1/fbx.cp313-win_amd64.pyd`
+- LtMAO's own embedded CPython 3.14: `cpy/Lib/site-packages/fbx.cp314-win_amd64.pyd`
+
+The bundled `cpy` directory is therefore strictly CPython 3.14; it must not contain Python 3.11 or 3.13 extension binaries. The workflow tests each Blender host binding with its corresponding interpreter and the new CPython 3.14 binding with the embedded runtime.
 
 Maya's plug-in resolves its additional dependencies from the separate `epython/Lib/site-packages` directory and imports Maya's own `maya.*` modules. This migration replaces `cpy`, not Maya's host interpreter or external `epython` environment. Maya plug-in sources are syntax-compiled, but they must be exercised inside their supported Autodesk Maya installations to validate the host integration.
 
@@ -56,15 +62,19 @@ The Windows workflow:
 
 1. Builds a clean CPython 3.14.11 embeddable runtime and installs pinned dependencies.
 2. Builds PortAudio, PyAudio, and the Autodesk FBX binding for CPython 3.14.
-3. Rejects stale CPython 3.13 runtime/extension files, except the explicitly retained Blender FBX binding.
+3. Rejects all non-3.14 ABI binaries from `cpy`. Blender's CPython 3.11 and 3.13 FBX adapters are kept separately under `res/tools/lemon3d/fbx_bindings`.
 4. Verifies the Python DLLs and MSVC runtime files exist and that `python314.dll` exports `Py_Main`, which the native `LtMAO.exe` launcher resolves.
 5. Compiles the application with `SyntaxWarning` treated as an error; audits removed standard-library imports and annotation introspection; imports application modules; and exercises CLI, Pillow, audioop-lts, Zstandard, WAD pack/unpack, xxhash, PortAudio, Win32 COM, Qt, SVG rendering, and FBX round-trips.
-6. Checks the Blender FBX ABI compatibility paths under their corresponding Python versions.
+6. Checks both external Blender FBX ABI adapters under their corresponding Python versions, including a manager initialization and Lemon3D import.
 7. Builds and compares every GUI page against the current `nxt` baseline. The cross-version comparison allows at most 0.8% changed pixels per page because the baseline uses PySide6 6.8.2.1 while the candidate uses PySide6 6.10.3; the separate comparison after normalizing both sides to identical PySide6 6.10.3 requires exact pixel equality (0.0% changed pixels).
-8. Measures first-window visibility after warming both versions, using three alternating samples per interpreter and reporting the median. The measurement includes interpreter launch, local startup preparation, first-page prewarm, and the initial window show; the online hash download itself is omitted to keep the comparison deterministic. Small millisecond differences from one CI run are not conclusive and should be repeated on the target machine.
+8. Measures first-window visibility using eleven alternating samples per interpreter, and separately reports interpreter bootstrap versus application startup. It also records five repeated per-stage profiles with prewarming enabled and five with the concurrent prewarm worker disabled as a diagnostic only; production retains prewarming so the first page is already built for the first visible frame. Online hash downloads are omitted to keep the comparison deterministic. Small millisecond differences from one CI run are not a target-machine guarantee.
 9. Builds the native launcher and starts it with Qt's offscreen platform, checking for startup-error logs and confirming that the GUI event loop stays alive.
 
 The startup benchmark uses the embedded `cpy/python.exe` path to compare the complete application startup sequence under the two runtimes. It is a migration-bundle comparison, not a claim that the CPython interpreter alone is faster or slower.
+
+### Current CI performance observation (30 December 2026)
+
+With identical PySide6 6.10.3 files, an eleven-sample Windows CI run measured a median first-window difference of about +11.4 ms for Python 3.14. The interpreter-bootstrap portion was about +0.2 ms; most of the observed difference was in application startup. Five-run stage profiles repeatedly show the largest individual gap in importing `LtMAO.qtGUI` (roughly +9–11 ms on that runner). The no-prewarm diagnostic did not establish a clear overall improvement, and production prewarming remains enabled to preserve a complete first frame. These measurements are diagnostic evidence from a headless GitHub runner, not a performance guarantee for user hardware.
 
 ## Before merging into nxt
 
@@ -72,5 +82,5 @@ The startup benchmark uses the embedded `cpy/python.exe` path to compare the com
 - Confirm the Python 3.14 runtime bundle has been published on this branch.
 - Confirm the rebuilt `LtMAO.exe` was published after the runtime bundle and passes the native launcher smoke test.
 - Review the full GUI pixel-diff artifact and the repeated startup timing report.
-- Keep the CPython 3.11/3.13 FBX compatibility binaries needed by Blender, and keep Maya's external interpreter separate.
+- Keep Blender's CPython 3.11/3.13 FBX adapters under `res/tools/lemon3d/fbx_bindings`, outside the embedded `cpy` runtime; keep Maya's external interpreter separate.
 - Do not merge while any CI validation gate is failing or skipped.

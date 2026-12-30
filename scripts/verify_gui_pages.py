@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -32,6 +33,7 @@ def main() -> int:
     window_frame.IS_WINDOWS = False
 
     result = {"python": sys.version.split()[0], "pages": [], "failures": []}
+    started_at = time.perf_counter()
 
     def exercise_pages() -> None:
         control = qtGUI.control
@@ -75,6 +77,10 @@ def main() -> int:
         QTimer.singleShot(0, app.quit)
 
     def after_window_shown() -> None:
+        # This callback is reached immediately after the first window is shown.
+        result["window_visible_ms"] = round(
+            (time.perf_counter() - started_at) * 1000, 3
+        )
         # Keep this test deterministic: no updater request, delayed prebuild,
         # or background imports are started by the production startup hook.
         QTimer.singleShot(150, exercise_pages)

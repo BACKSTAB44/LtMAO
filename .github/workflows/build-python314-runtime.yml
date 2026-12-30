@@ -92,6 +92,8 @@ jobs:
         run: |
           $baselineOutput = Join-Path $PWD "artifacts/gui-baseline"
           $candidateOutput = Join-Path $PWD "artifacts/gui-python314"
+          $baselineSamplesFile = Join-Path $PWD "artifacts/gui-baseline-startup.json"
+          $candidateSamplesFile = Join-Path $PWD "artifacts/gui-python314-startup.json"
           $report = Join-Path $PWD "artifacts/gui-visual-comparison.json"
 
           New-Item -ItemType Directory -Force -Path "baseline/scripts" | Out-Null
@@ -99,20 +101,62 @@ jobs:
 
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:PYTHONUTF8 = "1"
-          Push-Location "baseline"
-          try {
+          $baselinePython = (Resolve-Path "baseline/cpy/python.exe").Path
+          $candidatePython = (Resolve-Path "cpy/python.exe").Path
+          $script:startupSampleIndex = 0
+
+          function Invoke-GuiStartupSample {
+            param(
+              [string]$Root,
+              [string]$Python,
+              [string]$Tag
+            )
+            $script:startupSampleIndex++
+            $sampleOutput = Join-Path $PWD "artifacts/startup-$Tag-$script:startupSampleIndex"
+            New-Item -ItemType Directory -Force -Path $sampleOutput | Out-Null
             $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
-            & ".\cpy\python.exe" ".\scripts\verify_gui_pages.py" --root $PWD --output $baselineOutput
-            if ($LASTEXITCODE -ne 0) { throw "The existing nxt GUI page baseline failed to build." }
-          } finally {
-            Pop-Location
+            & $Python (Join-Path $Root "scripts/verify_gui_pages.py") --root $Root --output $sampleOutput --startup-only
+            if ($LASTEXITCODE -ne 0) { throw "GUI startup-only sample failed for $Tag." }
+            $sampleReport = Get-Content (Join-Path $sampleOutput "gui-pages.json") -Raw | ConvertFrom-Json
+            if ($null -eq $sampleReport.window_visible_ms) { throw "GUI startup-only sample for $Tag did not report a visible window." }
+            return [double]$sampleReport.window_visible_ms
           }
 
+          # Warm both interpreter/page sets before timing so the first version
+          # does not pay the other version's cold disk-cache cost.
+          $null = Invoke-GuiStartupSample -Root (Join-Path $PWD "baseline") -Python $baselinePython -Tag "baseline-warmup"
+          $null = Invoke-GuiStartupSample -Root $PWD -Python $candidatePython -Tag "python314-warmup"
+
+          $baselineSamples = [System.Collections.Generic.List[double]]::new()
+          $candidateSamples = [System.Collections.Generic.List[double]]::new()
+          # Alternate measurement order to reduce thermal/scheduler bias.
+          foreach ($kind in @("baseline", "candidate", "candidate", "baseline", "baseline", "candidate")) {
+            if ($kind -eq "baseline") {
+              $sample = Invoke-GuiStartupSample -Root (Join-Path $PWD "baseline") -Python $baselinePython -Tag "baseline"
+              $baselineSamples.Add($sample)
+            } else {
+              $sample = Invoke-GuiStartupSample -Root $PWD -Python $candidatePython -Tag "python314"
+              $candidateSamples.Add($sample)
+            }
+          }
+
+          @{ samples_ms = @($baselineSamples.ToArray()) } |
+            ConvertTo-Json -Depth 4 |
+            Set-Content $baselineSamplesFile -Encoding utf8
+          @{ samples_ms = @($candidateSamples.ToArray()) } |
+            ConvertTo-Json -Depth 4 |
+            Set-Content $candidateSamplesFile -Encoding utf8
+
+          # Now do one full pass that builds every page and saves the screenshots.
           $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
-          & ".\cpy\python.exe" ".\scripts\verify_gui_pages.py" --root $PWD --output $candidateOutput
+          & $baselinePython (Join-Path $PWD "baseline/scripts/verify_gui_pages.py") --root (Join-Path $PWD "baseline") --output $baselineOutput
+          if ($LASTEXITCODE -ne 0) { throw "The existing nxt GUI page baseline failed to build." }
+
+          $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
+          & $candidatePython (Join-Path $PWD "scripts/verify_gui_pages.py") --root $PWD --output $candidateOutput
           if ($LASTEXITCODE -ne 0) { throw "One or more Python 3.14 GUI pages failed to build." }
 
-          & ".\cpy\python.exe" ".\scripts\compare_gui_snapshots.py" --baseline $baselineOutput --candidate $candidateOutput --report $report
+          & $candidatePython (Join-Path $PWD "scripts/compare_gui_snapshots.py") --baseline $baselineOutput --candidate $candidateOutput --report $report --baseline-startup-samples $baselineSamplesFile --candidate-startup-samples $candidateSamplesFile
           if ($LASTEXITCODE -ne 0) { throw "The Python 3.14 GUI screenshots differ from the existing build beyond the allowed threshold." }
 
       - name: Audit application source for obsolete CPython 3.13 references
@@ -151,5 +195,7 @@ jobs:
             artifacts/gui-baseline/**
             artifacts/gui-python314/**
             artifacts/gui-visual-comparison.json
+            artifacts/gui-baseline-startup.json
+            artifacts/gui-python314-startup.json
           if-no-files-found: warn
           retention-days: 7

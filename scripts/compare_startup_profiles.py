@@ -74,7 +74,7 @@ def main() -> int:
     metrics = [
         "interpreter_bootstrap_ms",
         "application_startup_ms",
-        "first_window_visible_total",
+        "profile_ms.first_window_visible_total",
     ]
     common_stages = set.intersection(
         *(set(report["profile_ms"]) for report in baseline + candidate)

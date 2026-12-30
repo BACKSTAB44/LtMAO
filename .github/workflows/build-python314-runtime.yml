@@ -91,9 +91,6 @@ jobs:
       - name: Compare every GUI page against the existing Python 3.13 build
         shell: pwsh
         run: |
-          # Keep an untouched snapshot of the actual nxt GUI using its original
-          # PySide6 6.8.2.1 package, then normalize the baseline to the same
-          # PySide6 6.10.3 build used by CPython 3.14 for controlled testing.
           $legacyBaselineOutput = Join-Path $PWD "artifacts/gui-baseline-original"
           $baselineOutput = Join-Path $PWD "artifacts/gui-baseline-sameqt"
           $candidateOutput = Join-Path $PWD "artifacts/gui-python314"
@@ -104,31 +101,31 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path "baseline/scripts" | Out-Null
           Copy-Item "scripts/verify_gui_pages.py" "baseline/scripts/verify_gui_pages.py" -Force
-
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:PYTHONUTF8 = "1"
           $baselinePython = (Resolve-Path "baseline/cpy/python.exe").Path
           $candidatePython = (Resolve-Path "cpy/python.exe").Path
           $script:startupSampleIndex = 0
 
-          # Preserve the real nxt GUI screenshots before changing anything in
-          # the disposable baseline checkout.
+          # Preserve the real nxt GUI before modifying the disposable baseline.
           $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
           & $baselinePython (Join-Path $PWD "baseline/scripts/verify_gui_pages.py") --root (Join-Path $PWD "baseline") --output $legacyBaselineOutput
           if ($LASTEXITCODE -ne 0) { throw "The original nxt GUI page baseline failed to build." }
 
-          # Install the same ABI3 PySide6 version into the 3.13 baseline. This
-          # isolates the interpreter comparison from Qt 6.8 -> Qt 6.10 changes.
+          # Match the Qt version so the interpreter comparison is controlled.
           $baselineSite = Join-Path $PWD "baseline/cpy/Lib/site-packages"
           $legacyQtItems = Get-ChildItem $baselineSite -Force | Where-Object {
             $_.Name -eq "PySide6" -or
             $_.Name -eq "shiboken6" -or
-            $_.Name -match '^(PySide6|shiboken6)[-_].*\.dist-info          function Invoke-GuiStartupSample {
-            param(
-              [string]$Root,
-              [string]$Python,
-              [string]$Tag
-            )
+            $_.Name -like "PySide6*.dist-info" -or
+            $_.Name -like "shiboken6*.dist-info"
+          }
+          foreach ($item in $legacyQtItems) { Remove-Item $item.FullName -Recurse -Force }
+          python -m pip install --disable-pip-version-check --no-compile --only-binary=:all: --target $baselineSite "PySide6==6.10.3"
+          if ($LASTEXITCODE -ne 0) { throw "Could not install PySide6 6.10.3 into the disposable Python 3.13 baseline." }
+
+          function Invoke-GuiStartupSample {
+            param([string]$Root, [string]$Python, [string]$Tag)
             $script:startupSampleIndex++
             $sampleOutput = Join-Path $PWD "artifacts/startup-$Tag-$script:startupSampleIndex"
             New-Item -ItemType Directory -Force -Path $sampleOutput | Out-Null
@@ -140,14 +137,10 @@ jobs:
             return [double]$sampleReport.window_visible_ms
           }
 
-          # Warm both interpreter/page sets before timing so the first version
-          # does not pay the other version's cold disk-cache cost.
           $null = Invoke-GuiStartupSample -Root (Join-Path $PWD "baseline") -Python $baselinePython -Tag "baseline-warmup"
           $null = Invoke-GuiStartupSample -Root $PWD -Python $candidatePython -Tag "python314-warmup"
-
           $baselineSamples = [System.Collections.Generic.List[double]]::new()
           $candidateSamples = [System.Collections.Generic.List[double]]::new()
-          # Alternate measurement order to reduce thermal/scheduler bias.
           foreach ($kind in @("baseline", "candidate", "candidate", "baseline", "baseline", "candidate")) {
             if ($kind -eq "baseline") {
               $sample = Invoke-GuiStartupSample -Root (Join-Path $PWD "baseline") -Python $baselinePython -Tag "baseline"
@@ -157,32 +150,22 @@ jobs:
               $candidateSamples.Add($sample)
             }
           }
+          @{ samples_ms = @($baselineSamples.ToArray()) } | ConvertTo-Json -Depth 4 | Set-Content $baselineSamplesFile -Encoding utf8
+          @{ samples_ms = @($candidateSamples.ToArray()) } | ConvertTo-Json -Depth 4 | Set-Content $candidateSamplesFile -Encoding utf8
 
-          @{ samples_ms = @($baselineSamples.ToArray()) } |
-            ConvertTo-Json -Depth 4 |
-            Set-Content $baselineSamplesFile -Encoding utf8
-          @{ samples_ms = @($candidateSamples.ToArray()) } |
-            ConvertTo-Json -Depth 4 |
-            Set-Content $candidateSamplesFile -Encoding utf8
-
-          # Capture the baseline again with matching Qt 6.10.3.
           $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
           & $baselinePython (Join-Path $PWD "baseline/scripts/verify_gui_pages.py") --root (Join-Path $PWD "baseline") --output $baselineOutput
-          if ($LASTEXITCODE -ne 0) { throw "The normalized Python 3.13 GUI page baseline failed to build." }
-
+          if ($LASTEXITCODE -ne 0) { throw "The normalized Python 3.13 GUI baseline failed." }
           $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
           & $candidatePython (Join-Path $PWD "scripts/verify_gui_pages.py") --root $PWD --output $candidateOutput
           if ($LASTEXITCODE -ne 0) { throw "One or more Python 3.14 GUI pages failed to build." }
 
-          # The actual nxt -> migration change may legitimately alter subpixel
-          # text rasterization between Qt minor versions. Keep that comparison
-          # tightly bounded and separately require an exact same-Qt comparison.
+          # Allow only bounded subpixel differences for the actual Qt upgrade.
           & $candidatePython (Join-Path $PWD "scripts/compare_gui_snapshots.py") --baseline $legacyBaselineOutput --candidate $candidateOutput --report $legacyReport --max-changed-fraction 0.008
-          if ($LASTEXITCODE -ne 0) { throw "The Python 3.14 GUI differs from the original nxt appearance beyond 0.8% of pixels on a page." }
-
+          if ($LASTEXITCODE -ne 0) { throw "The GUI differs from original nxt beyond the 0.8% per-page limit." }
+          # With identical Qt, require exact pixel equality and compare startup medians.
           & $candidatePython (Join-Path $PWD "scripts/compare_gui_snapshots.py") --baseline $baselineOutput --candidate $candidateOutput --report $sameQtReport --baseline-startup-samples $baselineSamplesFile --candidate-startup-samples $candidateSamplesFile --max-changed-fraction 0.0
-          if ($LASTEXITCODE -ne 0) { throw "The Python 3.13 and 3.14 GUI screenshots differ with identical PySide6 6.10.3." }
-
+          if ($LASTEXITCODE -ne 0) { throw "The 3.13 and 3.14 GUI differ with identical PySide6 6.10.3." }
       - name: Audit application source for obsolete CPython 3.13 references
         shell: pwsh
         run: |
@@ -360,9 +343,11 @@ jobs:
             cpy/python314._pth
             cpy/python314.dll
             cpy/Lib/site-packages/PySide6/*.dll
-            artifacts/gui-baseline/**
+            artifacts/gui-baseline-original/**
+            artifacts/gui-baseline-sameqt/**
             artifacts/gui-python314/**
-            artifacts/gui-visual-comparison.json
+            artifacts/gui-visual-legacy.json
+            artifacts/gui-visual-sameqt.json
             artifacts/gui-baseline-startup.json
             artifacts/gui-python314-startup.json
           if-no-files-found: warn

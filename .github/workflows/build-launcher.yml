@@ -28,7 +28,20 @@ jobs:
           path: main
           fetch-depth: 1
 
+      - name: Check Python 3.14 runtime availability
+        id: runtime
+        shell: pwsh
+        run: |
+          if (Test-Path "main/cpy/python314.dll" -PathType Leaf) {
+            "available=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Python 3.14 runtime is present; launcher build can proceed."
+          } else {
+            "available=false" >> $env:GITHUB_OUTPUT
+            Write-Host "Python 3.14 runtime is not published yet; skipping this launcher build."
+          }
+
       - name: Build x64 launcher
+        if: steps.runtime.outputs.available == 'true'
         shell: cmd
         run: |
           call "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath > vs-path.txt
@@ -47,6 +60,7 @@ jobs:
           if errorlevel 1 exit /b 1
 
       - name: Validate executable
+        if: steps.runtime.outputs.available == 'true'
         shell: pwsh
         run: |
           $path = "main/build/LtMAO.exe"
@@ -81,6 +95,7 @@ jobs:
           Write-Host "Validated x64 LtMAO GUI executable, app metadata, icon resources, bundled Python, and Qt SVG dependencies ($($bytes.Length) bytes)."
 
       - name: Publish LtMAO.exe to selected branch
+        if: steps.runtime.outputs.available == 'true'
         shell: pwsh
         run: |
           Copy-Item "main/build/LtMAO.exe" "main/LtMAO.exe" -Force

@@ -8,6 +8,7 @@ on:
     paths:
       - '.github/workflows/benchmark-python314-startup.yml'
       - 'scripts/compare_startup_samples.py'
+      - 'scripts/compare_startup_profiles.py'
       - 'scripts/diagnose_python314_font.py'
       - 'src/LtMAO/hash_helper.py'
       - 'src/gui.py'
@@ -192,28 +193,65 @@ jobs:
           & $candidatePython -X importtime (Join-Path $candidateRoot "scripts/verify_gui_pages.py") --root $candidateRoot --output $candidateImportOutput --startup-only 2> "artifacts/importtime-python314.txt"
           if ($LASTEXITCODE -ne 0) { throw "Python 3.14 import-time profile failed." }
 
-          # Time each application startup stage separately without changing
-          # the production code path or adding profiling overhead to samples.
-          $baselineStageOutput = Join-Path $PWD "artifacts/stage-profile-baseline.json"
-          $candidateStageOutput = Join-Path $PWD "artifacts/stage-profile-python314.json"
-          $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
-          & $baselinePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $baselineRoot --output $baselineStageOutput
-          if ($LASTEXITCODE -ne 0) { throw "Baseline GUI startup stage profile failed." }
-          $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
-          & $candidatePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $candidateRoot --output $candidateStageOutput
-          if ($LASTEXITCODE -ne 0) { throw "Python 3.14 GUI startup stage profile failed." }
+          # Profile the same GUI startup repeatedly, alternating interpreter
+          # order. The first profile of each mode is discarded as warm-up.
+          $baselineStageDir = Join-Path $PWD "artifacts/stage-profile-baseline"
+          $candidateStageDir = Join-Path $PWD "artifacts/stage-profile-python314"
+          $baselineNoPrewarmDir = Join-Path $PWD "artifacts/stage-profile-no-prewarm-baseline"
+          $candidateNoPrewarmDir = Join-Path $PWD "artifacts/stage-profile-no-prewarm-python314"
+          New-Item -ItemType Directory -Force -Path $baselineStageDir, $candidateStageDir, $baselineNoPrewarmDir, $candidateNoPrewarmDir | Out-Null
 
-          # Compare the same saved page without the concurrent prewarm worker.
-          # This is diagnostic only; production retains prewarming to prevent
-          # first-page imports from appearing after the window is visible.
-          $baselineNoPrewarmOutput = Join-Path $PWD "artifacts/stage-profile-no-prewarm-baseline.json"
-          $candidateNoPrewarmOutput = Join-Path $PWD "artifacts/stage-profile-no-prewarm-python314.json"
-          $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
-          & $baselinePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $baselineRoot --output $baselineNoPrewarmOutput --disable-prewarm
-          if ($LASTEXITCODE -ne 0) { throw "Baseline no-prewarm profile failed." }
-          $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
-          & $candidatePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $candidateRoot --output $candidateNoPrewarmOutput --disable-prewarm
-          if ($LASTEXITCODE -ne 0) { throw "Python 3.14 no-prewarm profile failed." }
+          function Invoke-StageProfile {
+            param(
+              [string]$Python,
+              [string]$Root,
+              [string]$Output,
+              [bool]$DisablePrewarm
+            )
+            $env:LTMAO_GUI_TEST_START_NS = [string][long](
+              [Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 /
+              [Diagnostics.Stopwatch]::Frequency
+            )
+            $profileScript = Join-Path $candidateRoot "scripts/profile_gui_startup.py"
+            $arguments = @($profileScript, "--root", $Root, "--output", $Output)
+            if ($DisablePrewarm) { $arguments += "--disable-prewarm" }
+            & $Python @arguments
+            if ($LASTEXITCODE -ne 0) {
+              throw "GUI stage profile failed: $($Output)"
+            }
+          }
+
+          # Discard one warm-up sample per interpreter and each prewarm mode.
+          Invoke-StageProfile -Python $baselinePython -Root $baselineRoot -Output (Join-Path $baselineStageDir "warmup.json") -DisablePrewarm $false
+          Invoke-StageProfile -Python $candidatePython -Root $candidateRoot -Output (Join-Path $candidateStageDir "warmup.json") -DisablePrewarm $false
+          Invoke-StageProfile -Python $baselinePython -Root $baselineRoot -Output (Join-Path $baselineNoPrewarmDir "warmup.json") -DisablePrewarm $true
+          Invoke-StageProfile -Python $candidatePython -Root $candidateRoot -Output (Join-Path $candidateNoPrewarmDir "warmup.json") -DisablePrewarm $true
+
+          # Five measured repetitions per interpreter and mode; alternate which
+          # runtime runs first to reduce process-order and machine-load bias.
+          for ($index = 1; $index -le 5; $index++) {
+            $baselineOutput = Join-Path $baselineStageDir ("stage-profile-baseline-{0}.json" -f $index)
+            $candidateOutput = Join-Path $candidateStageDir ("stage-profile-python314-{0}.json" -f $index)
+            $baselineNoPrewarmOutput = Join-Path $baselineNoPrewarmDir ("stage-profile-no-prewarm-baseline-{0}.json" -f $index)
+            $candidateNoPrewarmOutput = Join-Path $candidateNoPrewarmDir ("stage-profile-no-prewarm-python314-{0}.json" -f $index)
+
+            if (($index % 2) -eq 1) {
+              Invoke-StageProfile -Python $baselinePython -Root $baselineRoot -Output $baselineOutput -DisablePrewarm $false
+              Invoke-StageProfile -Python $candidatePython -Root $candidateRoot -Output $candidateOutput -DisablePrewarm $false
+              Invoke-StageProfile -Python $baselinePython -Root $baselineRoot -Output $baselineNoPrewarmOutput -DisablePrewarm $true
+              Invoke-StageProfile -Python $candidatePython -Root $candidateRoot -Output $candidateNoPrewarmOutput -DisablePrewarm $true
+            } else {
+              Invoke-StageProfile -Python $candidatePython -Root $candidateRoot -Output $candidateOutput -DisablePrewarm $false
+              Invoke-StageProfile -Python $baselinePython -Root $baselineRoot -Output $baselineOutput -DisablePrewarm $false
+              Invoke-StageProfile -Python $candidatePython -Root $candidateRoot -Output $candidateNoPrewarmOutput -DisablePrewarm $true
+              Invoke-StageProfile -Python $baselinePython -Root $baselineRoot -Output $baselineNoPrewarmOutput -DisablePrewarm $true
+            }
+          }
+
+          & $candidatePython (Join-Path $candidateRoot "scripts/compare_startup_profiles.py") --baseline-dir $baselineStageDir --candidate-dir $candidateStageDir --baseline-pattern "stage-profile-baseline-*.json" --candidate-pattern "stage-profile-python314-*.json" --output "artifacts/stage-profile-comparison.json"
+          if ($LASTEXITCODE -ne 0) { throw "Repeated GUI startup stage comparison failed." }
+          & $candidatePython (Join-Path $candidateRoot "scripts/compare_startup_profiles.py") --baseline-dir $baselineNoPrewarmDir --candidate-dir $candidateNoPrewarmDir --baseline-pattern "stage-profile-no-prewarm-baseline-*.json" --candidate-pattern "stage-profile-no-prewarm-python314-*.json" --output "artifacts/stage-profile-no-prewarm-comparison.json"
+          if ($LASTEXITCODE -ne 0) { throw "Repeated no-prewarm GUI startup stage comparison failed." }
 
           # Font diagnostics run outside the timed startup samples.
           & $baselinePython "candidate/scripts/diagnose_python314_font.py" $baselineRoot "artifacts/font-baseline.json"

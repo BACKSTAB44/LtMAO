@@ -103,6 +103,11 @@ jobs:
           Copy-Item "scripts/verify_gui_pages.py" "baseline/scripts/verify_gui_pages.py" -Force
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:PYTHONUTF8 = "1"
+          $env:LTMAO_TEST_HASH_ROOT = Join-Path $env:RUNNER_TEMP "ltmao-gui-hash-fixture"
+          if (Test-Path $env:LTMAO_TEST_HASH_ROOT) {
+            Remove-Item $env:LTMAO_TEST_HASH_ROOT -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $env:LTMAO_TEST_HASH_ROOT | Out-Null
           $baselinePython = (Resolve-Path "baseline/cpy/python.exe").Path
           $candidatePython = (Resolve-Path "cpy/python.exe").Path
           $script:startupSampleIndex = 0

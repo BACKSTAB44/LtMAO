@@ -288,6 +288,13 @@ def main() -> int:
         fail("Qt could not render a window.")
     window.close()
 
+    import PySide6
+    site_packages = Path(sys.executable).resolve().parent / "Lib" / "site-packages"
+    if list(site_packages.glob("PySide6_Addons*.dist-info")):
+        fail("The lean runtime unexpectedly contains the unused PySide6 Addons package.")
+    if getattr(PySide6, "__version__", None) != "6.10.3":
+        fail(f"Expected PySide6 6.10.3, got {getattr(PySide6, '__version__', None)!r}.")
+
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QIcon, QPainter, QPixmap
     from PySide6.QtSvg import QSvgRenderer

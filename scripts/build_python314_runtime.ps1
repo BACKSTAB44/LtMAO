@@ -31,6 +31,59 @@ function Expand-Installer([string]$Path, [string]$Destination) {
     Run (Find-7Zip) @("x", $Path, "-o$Destination", "-y") $Destination
 }
 
+function Trim-PackageToBaselineManifest([string]$PackageName) {
+    $PackageDirectory = Join-Path $Site $PackageName
+    $BaselineDirectory = Join-Path $Root "baseline\cpy\Lib\site-packages\$PackageName"
+
+    if (-not (Test-Path $PackageDirectory -PathType Container)) {
+        throw "Installed runtime package is missing: $PackageDirectory"
+    }
+    if (-not (Test-Path $BaselineDirectory -PathType Container)) {
+        throw "The nxt runtime manifest is missing: $BaselineDirectory"
+    }
+
+    $allowed = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $baselineFiles = @(Get-ChildItem -LiteralPath $BaselineDirectory -File -Recurse -Force)
+    if ($baselineFiles.Count -eq 0) {
+        throw "The nxt runtime manifest contains no files: $BaselineDirectory"
+    }
+
+    foreach ($file in $baselineFiles) {
+        $relative = $file.FullName.Substring($BaselineDirectory.Length).TrimStart([char]92, [char]47)
+        [void]$allowed.Add($relative)
+        $candidate = Join-Path $PackageDirectory $relative
+        if (-not (Test-Path $candidate -PathType Leaf)) {
+            throw "Required $PackageName runtime file is missing in the new wheel: $relative"
+        }
+    }
+
+    $beforeBytes = (Get-ChildItem -LiteralPath $PackageDirectory -File -Recurse -Force |
+        Measure-Object -Property Length -Sum).Sum
+    if ($null -eq $beforeBytes) { $beforeBytes = 0 }
+
+    foreach ($file in Get-ChildItem -LiteralPath $PackageDirectory -File -Recurse -Force) {
+        $relative = $file.FullName.Substring($PackageDirectory.Length).TrimStart([char]92, [char]47)
+        if (-not $allowed.Contains($relative)) {
+            Remove-Item -LiteralPath $file.FullName -Force
+        }
+    }
+
+    $directories = @(Get-ChildItem -LiteralPath $PackageDirectory -Directory -Recurse -Force |
+        Sort-Object { $_.FullName.Length } -Descending)
+    foreach ($directory in $directories) {
+        if (-not (Get-ChildItem -LiteralPath $directory.FullName -Force | Select-Object -First 1)) {
+            Remove-Item -LiteralPath $directory.FullName -Force
+        }
+    }
+
+    $afterFiles = @(Get-ChildItem -LiteralPath $PackageDirectory -File -Recurse -Force)
+    $afterBytes = ($afterFiles | Measure-Object -Property Length -Sum).Sum
+    if ($null -eq $afterBytes) { $afterBytes = 0 }
+
+    Write-Host ("Trimmed {0}: {1} files / {2:N1} MiB -> {3} files / {4:N1} MiB using the working nxt runtime manifest." -f
+        $PackageName, $baselineFiles.Count, ($beforeBytes / 1MB), $afterFiles.Count, ($afterBytes / 1MB))
+}
+
 Write-Host "Downloading CPython $PythonVersion embeddable x64 distribution..."
 if (Test-Path $Temp) { Remove-Item $Temp -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Temp | Out-Null
@@ -63,6 +116,15 @@ Run $buildPython @("-m", "pip", "install", "--disable-pip-version-check", "--no-
 # initializer only. Install it without dependencies: Essentials plus
 # shiboken6 above provide every Qt module LtMAO imports, without Addons.
 Run $buildPython @("-m", "pip", "install", "--no-deps", "--no-compile", "--target", $Site, "PySide6==6.10.3")
+
+# Keep only the Qt/Shiboken runtime files already used by nxt. The Essentials
+# wheel now ships editor tools, QML modules, stubs, headers, translations and
+# other development payloads that LtMAO does not load. Reusing the known-good
+# runtime manifest also avoids guessing which Qt plugins can be removed.
+$baselineSite = Join-Path $Root "baseline\cpy\Lib\site-packages"
+Trim-PackageToBaselineManifest "PySide6"
+Trim-PackageToBaselineManifest "shiboken6"
+
 
 Write-Host "Building PortAudio 19.7.0 (MME, DirectSound, WASAPI, WDM-KS)..."
 $paZip = Join-Path $Temp "portaudio.zip"

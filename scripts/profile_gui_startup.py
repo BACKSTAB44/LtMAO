@@ -45,23 +45,6 @@ def main() -> int:
     ):
         setting.set(key, os.path.join(hash_fixture_root, folder))
 
-    hash_init_finished = threading.Event()
-
-    def initialize_hash_paths() -> None:
-        try:
-            from LtMAO import hash_helper
-            hash_helper.init()
-        finally:
-            hash_init_finished.set()
-
-    started = time.perf_counter_ns()
-    threading.Thread(
-        target=initialize_hash_paths,
-        name="ltmao-profile-hash-init",
-        daemon=True,
-    ).start()
-    mark("hash_worker_start", started)
-
     started = time.perf_counter_ns()
     from LtMAO import launch_prewarm
     launch_prewarm.start(startup_page_id)
@@ -120,21 +103,37 @@ def main() -> int:
 
     window_frame.StandardWindow.show_restored = show_restored
 
+    original_after_window_shown = qtGUI.after_window_shown
+
+    def start_hash_worker() -> None:
+        def initialize_hash_paths() -> None:
+            try:
+                from LtMAO import hash_helper
+                hash_helper.init()
+            except Exception:
+                import traceback
+                traceback.print_exc()
+
+        started_at = time.perf_counter_ns()
+        threading.Thread(
+            target=initialize_hash_paths,
+            name="ltmao-profile-hash-init",
+            daemon=True,
+        ).start()
+        mark("hash_worker_start_after_show", started_at)
+
     def after_window_shown() -> None:
         profile["first_window_visible_total"] = round(
             (time.perf_counter_ns() - process_start) / 1_000_000, 3
         )
+        qtGUI.QTimer.singleShot(0, start_hash_worker)
+        original_after_window_shown()
         qtGUI.QTimer.singleShot(0, qtGUI.qtwidgets.app.quit)
 
     qtGUI.after_window_shown = after_window_shown
 
-    def before_first_show() -> None:
-        started_at = time.perf_counter_ns()
-        hash_init_finished.wait(0.05)
-        mark("pre_show_hash_wait", started_at)
-
     started = time.perf_counter_ns()
-    qtGUI.show(on_shown=before_first_show)
+    qtGUI.show()
     mark("qtGUI_show_event_loop_total", started)
 
     output.parent.mkdir(parents=True, exist_ok=True)

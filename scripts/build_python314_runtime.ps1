@@ -125,6 +125,26 @@ $baselineSite = Join-Path $Root "baseline\cpy\Lib\site-packages"
 Trim-PackageToBaselineManifest "PySide6"
 Trim-PackageToBaselineManifest "shiboken6"
 
+# Keep the exact working PyWin32 runtime surface from nxt. The newer wheel
+# includes additional demos, headers, alternate COM extensions, and IDE tools;
+# preserving the old package manifests removes only files that LtMAO did not
+# ship or rely on before the Python ABI migration.
+Trim-PackageToBaselineManifest "win32"
+Trim-PackageToBaselineManifest "win32com"
+Trim-PackageToBaselineManifest "win32comext"
+
+# These optional PyWin32 wheel components are absent from the working nxt
+# runtime. LtMAO uses win32, win32com, and win32comext only.
+foreach ($OptionalPackage in @("pythonwin", "adodbapi", "isapi", "bin")) {
+    $OptionalPath = Join-Path $Site $OptionalPackage
+    if (Test-Path $OptionalPath) {
+        Remove-Item -LiteralPath $OptionalPath -Recurse -Force
+    }
+}
+$PyWin32Help = Join-Path $Site "PyWin32.chm"
+if (Test-Path $PyWin32Help -PathType Leaf) {
+    Remove-Item -LiteralPath $PyWin32Help -Force
+}
 
 Write-Host "Building PortAudio 19.7.0 (MME, DirectSound, WASAPI, WDM-KS)..."
 $paZip = Join-Path $Temp "portaudio.zip"

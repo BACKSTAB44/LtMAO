@@ -26,29 +26,33 @@ def register():
         ),
     }}
 
-    site_packages = os.path.join(
-        LTMAO_ROOT, "cpy", "Lib", "site-packages"
-    )
-    if not os.path.isdir(site_packages):
-        raise RuntimeError(
-            "LtMAO's embedded runtime site-packages directory is missing: "
-            + site_packages
+    if python_version == (3, 14):
+        # A Blender build using CPython 3.14 can use LtMAO's matching FBX
+        # extension and the rest of the embedded Python package set.
+        site_packages = os.path.join(
+            LTMAO_ROOT, "cpy", "Lib", "site-packages"
         )
-    sys.path.append(site_packages)
-
-    host_binding_directory = host_binding_directories.get(python_version)
-    if host_binding_directory is not None:
+        if not os.path.isdir(site_packages):
+            raise RuntimeError(
+                "LtMAO's embedded runtime site-packages directory is missing: "
+                + site_packages
+            )
+        sys.path.append(site_packages)
+    else:
+        # Older Blender hosts must not see unrelated CPython 3.14 native
+        # extensions. Add only the FBX adapter built for their own ABI.
+        host_binding_directory = host_binding_directories.get(python_version)
+        if host_binding_directory is None:
+            raise RuntimeError(
+                "Lemon3D FBX integration does not have a binding for Blender's "
+                "Python " + ".".join(map(str, python_version))
+            )
         if not os.path.isdir(host_binding_directory):
             raise RuntimeError(
                 "The FBX binding for this Blender Python version is missing: "
                 + host_binding_directory
             )
         sys.path.append(host_binding_directory)
-    elif python_version != (3, 14):
-        raise RuntimeError(
-            "Lemon3D FBX integration does not have a binding for Blender's "
-            "Python " + ".".join(map(str, python_version))
-        )
 
     sys.path.append(os.path.join(LTMAO_ROOT, "src"))
 

@@ -83,7 +83,7 @@ jobs:
       - name: Validate Blender 5.1+ Lemon3D import under CPython 3.13
         shell: pwsh
         run: |
-          $env:PYTHONPATH = (Resolve-Path "cpy/Lib/site-packages").Path
+          $env:PYTHONPATH = (Resolve-Path "cpy/Lib/site-packages").Path + ";" + (Resolve-Path "src").Path
           python -c "import fbx, LtMAO.lemon3d.lemon_fbx, os; manager = fbx.FbxManager(); assert manager is not None; print('OK Blender 5.1+ CPython 3.13 Lemon3D FBX import', flush=True); manager.Destroy(); os._exit(0)"
           if ($LASTEXITCODE -ne 0) { throw "The Blender 5.1+ CPython 3.13 FBX binding failed to import or initialize." }
 

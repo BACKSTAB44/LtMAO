@@ -232,10 +232,20 @@ if __name__ == '__main__':
 
         from LtMAO import qtGUI
 
+        # Start hash synchronization on the first event-loop turn after the
+        # main window has been shown. Starting its Python import before Qt has
+        # painted the first frame competes with GUI construction for the GIL.
+        original_after_window_shown = qtGUI.after_window_shown
+
+        def after_window_shown():
+            qtGUI.QTimer.singleShot(0, start_hash_sync)
+            original_after_window_shown()
+
+        qtGUI.after_window_shown = after_window_shown
+
         def on_shown():
-            # Its first line is normally printed by now. A few ms of patience
-            # otherwise, so it appears together with the window.
-            first_report.wait(0.05)
+            # The log panel is connected now; replay queued startup output
+            # without waiting for the hash worker before the first frame.
             notice = report_completed_update()
             if notice:
                 version, description, notice_file = notice

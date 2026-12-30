@@ -115,6 +115,9 @@ jobs:
               Start-Sleep -Milliseconds 250
               $process.Refresh()
 
+              if ($process.MainWindowTitle -in @("LtMAO launcher error", "LtMAO already running")) {
+                throw "Native launcher showed an error dialog: $($process.MainWindowTitle)"
+              }
               if (Test-Path $startupError) {
                 $details = Get-Content $startupError -Raw
                 throw "Native launcher started Python but GUI startup reported an error:`n$details"

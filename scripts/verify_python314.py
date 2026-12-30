@@ -191,7 +191,12 @@ def main() -> int:
         file_payload = (b"LtMAO WAD Python 3.14 round-trip\x00" * 4096)
         (source_dir / "sample.txt").write_bytes(file_payload)
         wad_tool.pack(str(source_dir), str(wad_path))
-        wad_tool.unpack(str(wad_path), str(extracted_dir), {})
+        from LtMAO.pyRitoFile.wad import WADHasher
+        sample_hash = WADHasher.hash_to_hex(
+            WADHasher.raw_or_hex_to_hash("sample.txt")
+        )
+        hashtables = {"hashes.game.txt": {sample_hash: "sample.txt"}}
+        wad_tool.unpack(str(wad_path), str(extracted_dir), hashtables)
         actual = (extracted_dir / "sample.txt").read_bytes()
         if actual != file_payload:
             fail("WAD pack/unpack functional round-trip failed.")

@@ -24,6 +24,12 @@ def main() -> int:
     from PySide6.QtCore import QTimer
     from PySide6.QtTest import QTest
     import LtMAO.qtGUI as qtGUI
+    from LtMAO.qtGUI import window_frame
+
+    # The app's custom Windows frame uses HWND APIs; the offscreen Qt backend
+    # has no native desktop window. Keep the app's own client UI intact and
+    # bypass only the OS-specific frame operations for deterministic captures.
+    window_frame.IS_WINDOWS = False
 
     result = {"python": sys.version.split()[0], "pages": [], "failures": []}
 

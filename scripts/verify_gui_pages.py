@@ -59,21 +59,6 @@ def main() -> int:
     ):
         setting.set(key, os.path.join(hash_fixture_root, folder))
 
-    hash_init_finished = threading.Event()
-
-    def initialize_hash_paths() -> None:
-        try:
-            from LtMAO import hash_helper
-            hash_helper.init()
-        finally:
-            hash_init_finished.set()
-
-    threading.Thread(
-        target=initialize_hash_paths,
-        name="ltmao-test-hash-init",
-        daemon=True,
-    ).start()
-
     from LtMAO import launch_prewarm
     launch_prewarm.start(startup_page_id)
 
@@ -176,27 +161,40 @@ def main() -> int:
             json.dump(result, stream, indent=2)
         qtGUI.QTimer.singleShot(0, app.quit)
 
+    original_after_window_shown = qtGUI.after_window_shown
+
+    def start_test_hash_init() -> None:
+        # Match production scheduling: start local hash-path initialization
+        # only after the main window has been shown. Do not perform network I/O.
+        def initialize_hash_paths() -> None:
+            try:
+                from LtMAO import hash_helper
+                hash_helper.init()
+            except Exception:
+                import traceback
+                traceback.print_exc()
+
+        threading.Thread(
+            target=initialize_hash_paths,
+            name="ltmao-test-hash-init",
+            daemon=True,
+        ).start()
+
     def after_window_shown() -> None:
-        # This callback is reached immediately after the first window is shown.
         result["window_visible_ms"] = round(
             (time.perf_counter_ns() - PROCESS_START_NS) / 1_000_000, 3
         )
-        # Keep this test deterministic: no updater request, delayed prebuild,
-        # or background imports are started by the production startup hook.
+        # Queue local hash setup for the first event-loop turn after show().
+        # It cannot hold up the first visible frame or contend with its build.
+        qtGUI.QTimer.singleShot(0, start_test_hash_init)
+        original_after_window_shown()
         if startup_only:
             qtGUI.QTimer.singleShot(0, qtGUI.qtwidgets.app.quit)
         else:
             qtGUI.QTimer.singleShot(150, exercise_pages)
 
     qtGUI.after_window_shown = after_window_shown
-
-    def before_first_show() -> None:
-        # Production gui.py waits for the first hash-sync report for at most
-        # 50 ms before showing the window. The test performs local path setup
-        # only, deliberately omitting external hash downloads.
-        hash_init_finished.wait(0.05)
-
-    qtGUI.show(on_shown=before_first_show)
+    qtGUI.show()
 
     if startup_only:
         if not isinstance(result.get("window_visible_ms"), (int, float)):

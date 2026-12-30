@@ -16,44 +16,46 @@ def main() -> int:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("PYTHONUTF8", "1")
 
-    from LtMAO import setting
-    setting.init()
-    import LtMAO.qtGUI as qtGUI
-    from PySide6.QtCore import QTimer
-    from PySide6.QtGui import QFontDatabase, QFontInfo, QRawFont
+    # Isolate font discovery from the rest of LtMAO's startup path. This uses
+    # the same PySide6 runtime and the exact application font request, while
+    # avoiding window/page imports that are irrelevant to font resolution.
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtGui import QFont, QFontDatabase, QFontInfo, QRawFont
 
-    result: dict[str, object] = {}
+    app = QApplication([])
+    requested = QFont("Consolas", weight=14)
+    app.setFont(requested)
+    font = app.font()
+    info = QFontInfo(font)
+    raw = QRawFont.fromFont(font)
+    families = QFontDatabase.families()
 
-    def inspect_font() -> None:
-        app = qtGUI.qtwidgets.app
-        font = app.font()
-        info = QFontInfo(font)
-        raw = QRawFont.fromFont(font)
-        families = QFontDatabase.families()
-        result.update({
-            "requested_family": font.family(),
-            "resolved_family": info.family(),
-            "style_name": info.styleName(),
-            "exact_match": info.exactMatch(),
-            "consolas_in_font_database": any(
-                family.casefold() == "consolas" for family in families
-            ),
-            "raw_font_valid": raw.isValid(),
-            "raw_font_family": raw.familyName(),
-            "glyph_support": {
-                character: raw.supportsCharacter(ord(character))
-                for character in "AaZz09"
-            },
-        })
-        QTimer.singleShot(0, app.quit)
-
-    qtGUI.show(on_shown=inspect_font)
-
+    result = {
+        "requested_family": requested.family(),
+        "resolved_family": info.family(),
+        "style_name": info.styleName(),
+        "exact_match": info.exactMatch(),
+        "consolas_in_font_database": any(
+            family.casefold() == "consolas" for family in families
+        ),
+        "raw_font_valid": raw.isValid(),
+        "raw_font_family": raw.familyName(),
+        "glyph_support": {
+            character: raw.supportsCharacter(character)
+            for character in "AaZz09"
+        },
+    }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result, indent=2))
+    app.quit()
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except BaseException:
+        import traceback
+        traceback.print_exc()
+        raise

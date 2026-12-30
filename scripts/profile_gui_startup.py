@@ -144,7 +144,11 @@ def main() -> int:
         "python": sys.version.split()[0],
         "profile_ms": profile,
         "interpreter_bootstrap_ms": round((script_entry - process_start) / 1_000_000, 3),
-        "application_startup_ms": profile.get("first_window_visible_total", 0.0),
+        "application_startup_ms": round(
+            profile.get("first_window_visible_total", 0.0)
+            - (script_entry - process_start) / 1_000_000,
+            3,
+        ),
         "window_visible": "first_window_visible_total" in profile,
     }
     output.write_text(json.dumps(report, indent=2), encoding="utf-8")

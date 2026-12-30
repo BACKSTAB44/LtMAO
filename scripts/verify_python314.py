@@ -255,6 +255,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ltmao_com314_") as temporary:
         shortcut_path = Path(temporary) / "python314-smoke.lnk"
         pythoncom.CoInitialize()
+        shell = None
+        shortcut = None
         try:
             shell = Dispatch("WScript.Shell")
             shortcut = shell.CreateShortCut(str(shortcut_path))
@@ -263,6 +265,9 @@ def main() -> int:
             shortcut.Description = "LtMAO Python 3.14 COM smoke test"
             shortcut.save()
         finally:
+            # Release the IUnknown proxies before uninitializing this thread.
+            shortcut = None
+            shell = None
             pythoncom.CoUninitialize()
         if not shortcut_path.is_file() or shortcut_path.stat().st_size == 0:
             fail("WScript.Shell COM shortcut round-trip failed.")

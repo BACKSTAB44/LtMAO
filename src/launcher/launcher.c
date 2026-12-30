@@ -976,7 +976,7 @@ int WINAPI wWinMain(
             python_dll_path,
             PATH_CAP,
             exe_path,
-            L"cpy\\python313.dll"
+            L"cpy\\python314.dll"
         ) ||
         !join_path(
             python_path,
@@ -1126,7 +1126,7 @@ int WINAPI wWinMain(
         RemoveDllDirectory(pyside_cookie);
         RemoveDllDirectory(python_cookie);
         show_win32_error(
-            L"Could not load the bundled Python 3.13 runtime",
+            L"Could not load the bundled Python 3.14 runtime",
             python_dll_path,
             error
         );
@@ -1158,7 +1158,7 @@ int WINAPI wWinMain(
      * runtime detection remain unchanged. The real Windows image/process,
      * including its Task Manager identity and icon, is still LtMAO.exe.
      *
-     * python313._pth beside python313.dll supplies the isolated module paths.
+     * python314._pth beside python313.dll supplies the isolated module paths.
      */
     wchar_t *python_argv[] = {
         python_path,

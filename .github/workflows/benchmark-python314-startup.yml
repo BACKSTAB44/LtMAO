@@ -97,8 +97,16 @@ jobs:
             & $Python (Join-Path $candidateRoot "scripts/verify_gui_pages.py") --root $Root --output $output --startup-only
             if ($LASTEXITCODE -ne 0) { throw "Startup sample failed for $Tag." }
             $report = Get-Content (Join-Path $output "gui-pages.json") -Raw | ConvertFrom-Json
-            if ($null -eq $report.window_visible_ms) { throw "No first-window measurement was produced for $Tag." }
-            return [double]$report.window_visible_ms
+            if ($null -eq $report.window_visible_ms -or
+                $null -eq $report.interpreter_bootstrap_ms -or
+                $null -eq $report.application_startup_ms) {
+              throw "Startup timing breakdown is incomplete for $Tag."
+            }
+            return [pscustomobject]@{
+              window_visible_ms = [double]$report.window_visible_ms
+              interpreter_bootstrap_ms = [double]$report.interpreter_bootstrap_ms
+              application_startup_ms = [double]$report.application_startup_ms
+            }
           }
 
           # One discarded warm-up per interpreter.
@@ -107,24 +115,70 @@ jobs:
 
           $baselineSamples = [System.Collections.Generic.List[double]]::new()
           $candidateSamples = [System.Collections.Generic.List[double]]::new()
+          $baselineBootstrapSamples = [System.Collections.Generic.List[double]]::new()
+          $candidateBootstrapSamples = [System.Collections.Generic.List[double]]::new()
+          $baselineAppSamples = [System.Collections.Generic.List[double]]::new()
+          $candidateAppSamples = [System.Collections.Generic.List[double]]::new()
           # Eleven samples each, with alternating pair order to reduce order bias.
           for ($index = 0; $index -lt 11; $index++) {
             if (($index % 2) -eq 0) {
-              $baselineSamples.Add((Invoke-StartupSample -Root $baselineRoot -Python $baselinePython -Tag "baseline"))
-              $candidateSamples.Add((Invoke-StartupSample -Root $candidateRoot -Python $candidatePython -Tag "python314"))
+              $baseline = Invoke-StartupSample -Root $baselineRoot -Python $baselinePython -Tag "baseline"
+              $candidate = Invoke-StartupSample -Root $candidateRoot -Python $candidatePython -Tag "python314"
             } else {
-              $candidateSamples.Add((Invoke-StartupSample -Root $candidateRoot -Python $candidatePython -Tag "python314"))
-              $baselineSamples.Add((Invoke-StartupSample -Root $baselineRoot -Python $baselinePython -Tag "baseline"))
+              $candidate = Invoke-StartupSample -Root $candidateRoot -Python $candidatePython -Tag "python314"
+              $baseline = Invoke-StartupSample -Root $baselineRoot -Python $baselinePython -Tag "baseline"
             }
+            $baselineSamples.Add($baseline.window_visible_ms)
+            $candidateSamples.Add($candidate.window_visible_ms)
+            $baselineBootstrapSamples.Add($baseline.interpreter_bootstrap_ms)
+            $candidateBootstrapSamples.Add($candidate.interpreter_bootstrap_ms)
+            $baselineAppSamples.Add($baseline.application_startup_ms)
+            $candidateAppSamples.Add($candidate.application_startup_ms)
           }
 
           @{ samples_ms = @($baselineSamples.ToArray()) } |
             ConvertTo-Json -Depth 4 | Set-Content "artifacts/startup-baseline.json" -Encoding utf8
           @{ samples_ms = @($candidateSamples.ToArray()) } |
             ConvertTo-Json -Depth 4 | Set-Content "artifacts/startup-python314.json" -Encoding utf8
+          @{ samples_ms = @($baselineBootstrapSamples.ToArray()) } |
+            ConvertTo-Json -Depth 4 | Set-Content "artifacts/bootstrap-baseline.json" -Encoding utf8
+          @{ samples_ms = @($candidateBootstrapSamples.ToArray()) } |
+            ConvertTo-Json -Depth 4 | Set-Content "artifacts/bootstrap-python314.json" -Encoding utf8
+          @{ samples_ms = @($baselineAppSamples.ToArray()) } |
+            ConvertTo-Json -Depth 4 | Set-Content "artifacts/application-baseline.json" -Encoding utf8
+          @{ samples_ms = @($candidateAppSamples.ToArray()) } |
+            ConvertTo-Json -Depth 4 | Set-Content "artifacts/application-python314.json" -Encoding utf8
 
           & $candidatePython "candidate/scripts/compare_startup_samples.py" --baseline "artifacts/startup-baseline.json" --candidate "artifacts/startup-python314.json" --output "artifacts/startup-comparison.json"
           if ($LASTEXITCODE -ne 0) { throw "Startup sample comparison failed." }
+          & $candidatePython "candidate/scripts/compare_startup_samples.py" --baseline "artifacts/bootstrap-baseline.json" --candidate "artifacts/bootstrap-python314.json" --output "artifacts/bootstrap-comparison.json"
+          if ($LASTEXITCODE -ne 0) { throw "Interpreter bootstrap comparison failed." }
+          & $candidatePython "candidate/scripts/compare_startup_samples.py" --baseline "artifacts/application-baseline.json" --candidate "artifacts/application-python314.json" --output "artifacts/application-comparison.json"
+          if ($LASTEXITCODE -ne 0) { throw "Application startup comparison failed." }
+
+          # Measure python.exe startup independently, before any Qt/app imports.
+          $baselineRuntimeSamples = [System.Collections.Generic.List[double]]::new()
+          $candidateRuntimeSamples = [System.Collections.Generic.List[double]]::new()
+          for ($index = 0; $index -lt 11; $index++) {
+            $orders = if (($index % 2) -eq 0) {
+              @(@{ Python = $baselinePython; Samples = $baselineRuntimeSamples }, @{ Python = $candidatePython; Samples = $candidateRuntimeSamples })
+            } else {
+              @(@{ Python = $candidatePython; Samples = $candidateRuntimeSamples }, @{ Python = $baselinePython; Samples = $baselineRuntimeSamples })
+            }
+            foreach ($entry in $orders) {
+              $timer = [Diagnostics.Stopwatch]::StartNew()
+              & $entry.Python -c "pass"
+              $timer.Stop()
+              if ($LASTEXITCODE -ne 0) { throw "Minimal runtime startup failed for $($entry.Python)." }
+              $entry.Samples.Add($timer.Elapsed.TotalMilliseconds)
+            }
+          }
+          @{ samples_ms = @($baselineRuntimeSamples.ToArray()) } |
+            ConvertTo-Json -Depth 4 | Set-Content "artifacts/runtime-bootstrap-baseline.json" -Encoding utf8
+          @{ samples_ms = @($candidateRuntimeSamples.ToArray()) } |
+            ConvertTo-Json -Depth 4 | Set-Content "artifacts/runtime-bootstrap-python314.json" -Encoding utf8
+          & $candidatePython "candidate/scripts/compare_startup_samples.py" --baseline "artifacts/runtime-bootstrap-baseline.json" --candidate "artifacts/runtime-bootstrap-python314.json" --output "artifacts/runtime-bootstrap-comparison.json"
+          if ($LASTEXITCODE -ne 0) { throw "Minimal interpreter startup comparison failed." }
 
           # Capture import-time traces separately from the timing runs. The
           # profiler changes timings, so these files are diagnostic only.
@@ -141,8 +195,10 @@ jobs:
           # the production code path or adding profiling overhead to samples.
           $baselineStageOutput = Join-Path $PWD "artifacts/stage-profile-baseline.json"
           $candidateStageOutput = Join-Path $PWD "artifacts/stage-profile-python314.json"
+          $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
           & $baselinePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $baselineRoot --output $baselineStageOutput
           if ($LASTEXITCODE -ne 0) { throw "Baseline GUI startup stage profile failed." }
+          $env:LTMAO_GUI_TEST_START_NS = [string][long]([Diagnostics.Stopwatch]::GetTimestamp() * 1000000000.0 / [Diagnostics.Stopwatch]::Frequency)
           & $candidatePython (Join-Path $candidateRoot "scripts/profile_gui_startup.py") --root $candidateRoot --output $candidateStageOutput
           if ($LASTEXITCODE -ne 0) { throw "Python 3.14 GUI startup stage profile failed." }
 

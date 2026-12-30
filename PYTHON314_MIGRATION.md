@@ -12,6 +12,10 @@ This branch upgrades the embedded Windows runtime from CPython 3.13 to CPython 3
 
 The official Windows embeddable distribution supplies `python314.dll`, `python3.dll`, `python.exe`, and `pythonw.exe`; it does not include pip. The build therefore uses the runner's Python 3.14 pip to install pinned packages into the target `cpy` directory.
 
+## Windows support floor
+
+CPython 3.14 supports Windows 10 and newer; CPython 3.13 supported Windows 8.1 and newer. This branch therefore raises the official Windows minimum to Windows 10. Windows 10 x64 is within the supported range, but this migration must not be merged without acknowledging the loss of Windows 8.1 support if LtMAO previously intended to support it.
+
 ## Compatibility differences to keep in mind
 
 ### Deferred annotation evaluation

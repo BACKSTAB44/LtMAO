@@ -10,6 +10,8 @@ on:
       - 'requirements-python314-runtime.txt'
       - 'scripts/build_python314_runtime.ps1'
       - 'scripts/verify_python314.py'
+      - 'scripts/verify_gui_pages.py'
+      - 'scripts/compare_gui_snapshots.py'
       - 'src/**'
 
 permissions:
@@ -52,6 +54,44 @@ jobs:
         run: |
           ./scripts/build_python314_runtime.ps1 -PythonVersion 3.14.11
 
+      - name: Compare every GUI page against the existing Python 3.13 build
+        shell: pwsh
+        run: |
+          $baselineOutput = Join-Path $PWD "artifacts/gui-baseline"
+          $candidateOutput = Join-Path $PWD "artifacts/gui-python314"
+          $report = Join-Path $PWD "artifacts/gui-visual-comparison.json"
+
+          actions/checkout is handled in the next step; the baseline checkout is in ./baseline.
+          if (-not (Test-Path "baseline/cpy/python.exe")) {
+            throw "The baseline nxt Python runtime was not checked out."
+          }
+
+          New-Item -ItemType Directory -Force -Path "baseline/scripts" | Out-Null
+          Copy-Item "scripts/verify_gui_pages.py" "baseline/scripts/verify_gui_pages.py" -Force
+
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:PYTHONUTF8 = "1"
+          Push-Location "baseline"
+          try {
+            & ".\cpy\python.exe" "..\scripts\verify_gui_pages.py" --root $PWD --output $baselineOutput
+            if ($LASTEXITCODE -ne 0) { throw "The existing nxt GUI page baseline failed to build." }
+          } finally {
+            Pop-Location
+          }
+
+          & ".\cpy\python.exe" ".\scripts\verify_gui_pages.py" --root $PWD --output $candidateOutput
+          if ($LASTEXITCODE -ne 0) { throw "One or more Python 3.14 GUI pages failed to build." }
+
+          & ".\cpy\python.exe" ".\scripts\compare_gui_snapshots.py" --baseline $baselineOutput --candidate $candidateOutput --report $report
+          if ($LASTEXITCODE -ne 0) { throw "The Python 3.14 GUI screenshots differ from the existing build beyond the allowed threshold." }
+
+      - name: Check out existing nxt runtime for visual baseline
+        uses: actions/checkout@v7
+        with:
+          ref: nxt
+          path: baseline
+          fetch-depth: 1
+
       - name: Audit application source for obsolete CPython 3.13 references
         shell: pwsh
         run: |
@@ -85,5 +125,8 @@ jobs:
             cpy/python314._pth
             cpy/python314.dll
             cpy/Lib/site-packages/PySide6/*.dll
+            artifacts/gui-baseline/**
+            artifacts/gui-python314/**
+            artifacts/gui-visual-comparison.json
           if-no-files-found: warn
           retention-days: 7

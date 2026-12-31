@@ -4635,7 +4635,7 @@ def build_setting(widget: QWidget):
     layout2.addStretch()
     layout.addLayout(layout2)
 
-    # restart + update + support
+    # restart + update
     layout2 = QHBoxLayout()
     button = QToolButton()
     button.setText('♻️ Restart LtMAO')
@@ -4692,13 +4692,6 @@ def build_setting(widget: QWidget):
         from . import updater_ui
         updater_ui.manual_check()
     button.clicked.connect(check_for_updates)
-    layout2.addWidget(button)
-    button = QToolButton()
-    button.setText('🤝 Support me')
-    def support_cmd():
-        import webbrowser
-        webbrowser.open('https://paypal.me/tarngaina')
-    button.clicked.connect(support_cmd)
     layout2.addWidget(button)
     layout2.addStretch()
     layout.addLayout(layout2)

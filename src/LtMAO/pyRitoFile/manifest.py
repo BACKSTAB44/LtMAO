@@ -43,7 +43,11 @@ class Manifest:
 
 
 def _body(data):
-    """The decompressed FlatBuffers part of a manifest file."""
+    """
+
+# RMAN parsing references Moritz Bender's ManifestDownloader (rman.c).
+# See ../mandown-LICENSE-MIT.txt for the upstream MIT license.
+The decompressed FlatBuffers part of a manifest file."""
     if len(data) < 28 or data[:4] != b'RMAN':
         raise ValueError('Not a Riot manifest.')
     if data[4] != 2:

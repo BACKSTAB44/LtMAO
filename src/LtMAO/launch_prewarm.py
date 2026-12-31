@@ -22,6 +22,7 @@ PAGE_MODULES = {
     11: ('wiwawe',),
     12: ('troygrade',),
     13: ('winLT', 'tex_thumbnail_provider'),
+    15: ('mandown',),
 }
 
 _thread = None

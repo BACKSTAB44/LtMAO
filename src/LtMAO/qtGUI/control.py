@@ -880,7 +880,8 @@ PREWARM_MODULES = tuple(dict.fromkeys(
 ))
 # Keep pages with heavyweight or external-tool setup lazy. winLT's page
 # construction only creates controls; Registry/COM work stays behind its buttons.
-NO_PREBUILD_PAGE_IDS = (8, 5)
+# mandown (15) asks GitHub for the patch list when it is built.
+NO_PREBUILD_PAGE_IDS = (8, 5, 15)
 # Opened first, since they were the ones that stuttered.
 PREBUILD_FIRST_PAGE_IDS = (10, 11, 13)
 PREBUILD_START_DELAY_MS = 900
@@ -1007,6 +1008,7 @@ all = [
     Control('🧭\ntroygrade', 12, lambda widget: build_troygrade(widget)),
     Control('🔊\nbnk_tool', 10, lambda widget: build_bnk_tool(widget)),
     Control('📼\nwiwawe', 11, lambda widget: build_wiwawe(widget)),
+    Control('🌐\nmandown', 15, lambda widget: build_mandown(widget)),
     Control('🪟\nwinLT', 13, lambda widget: build_winLT(widget)),
 ]
 
@@ -1845,6 +1847,10 @@ def build_mask_viewer(widget: QWidget):
 def build_hacksaw(widget: QWidget):
     from . import hacksaw_page
     hacksaw_page.build(widget)
+
+def build_mandown(widget: QWidget):
+    from . import mandown_page
+    mandown_page.build(widget)
 
 def build_hapiBin(widget: QWidget):
     from .. import hapiBin

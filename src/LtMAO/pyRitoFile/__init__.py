@@ -20,6 +20,7 @@ __all__ = (
     'wpk',
     'tex',
     'wad',
+    'manifest',
 )
 
 

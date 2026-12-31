@@ -3,13 +3,14 @@ Stage 3: ReadTroybin — maps INI properties to bin definitions.
 Direct port of ReadTroybin from _bundle.cjs lines 12296-12672.
 """
 
-import copy
 import json
 import os
 import re
 from functools import lru_cache
 
 from ..format_value import format_input, format_value, get_structure_data, INVALID
+
+from ..clone import clone
 
 
 # ── Load values.json ─────────────────────────────────────────────────────────
@@ -34,7 +35,7 @@ def _load_values():
         """Resolve a group ID to its full object."""
         if not gid or gid not in groups:
             return {"name": "", "structure": "", "order": 0, "hasMembers": False, "members": []}
-        bg = copy.deepcopy(groups[gid])
+        bg = clone(groups[gid])
         # Restore members as list (CreateBin checks len > 0)
         if bg.get("hasMembers"):
             bg.setdefault("members", bg.get("members", ["__has_members__"]))
@@ -109,7 +110,7 @@ def _load_modern_values():
 
         source_group = group_source[group_id]
         group = {
-            key: copy.deepcopy(value)
+            key: clone(value)
             for key, value in source_group.items()
             if key != "parent"
         }
@@ -124,7 +125,7 @@ def _load_modern_values():
 
     def expand_entry(entry):
         expanded = {
-            key: copy.deepcopy(value)
+            key: clone(value)
             for key, value in entry.items()
             if key not in ("bg", "sv")
         }
@@ -135,7 +136,7 @@ def _load_modern_values():
                 if isinstance(item, dict) and set(item) == {"group"}:
                     simple_value.append(resolve_group(item["group"]))
                 else:
-                    simple_value.append(copy.deepcopy(item))
+                    simple_value.append(clone(item))
             expanded["simpleValue"] = simple_value
         return expanded
 

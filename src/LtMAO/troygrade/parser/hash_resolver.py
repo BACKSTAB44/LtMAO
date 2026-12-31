@@ -23,34 +23,40 @@ def ihash(value, ret=0):
     return ret
 
 
-@lru_cache(maxsize=128)
-def _a_ihash_pairs(sections, names):
-    """Return immutable hash candidates, cached for repeated VFX schemas."""
-    comments = ("", "'")
-    result = []
-    for section in sections:
-        section_hash = ihash("*", ihash(section))
-        for name in names:
-            for comment in comments:
-                name_entry = f"{comment}{name}"
-                result.append((section, name_entry, ihash(name_entry, section_hash)))
-    return tuple(result)
+@lru_cache(maxsize=None)
+def _name_terms(names_getter):
+    """Precompute each candidate name's share of the hash, once per process.
+
+    ihash(name, seed) == seed * 65599**len(name) + ihash(name), modulo 2**32,
+    so matching a section costs one multiply-add per name instead of a walk
+    over every character. ``names_getter`` is one of the dictionary lists.
+    """
+    terms = []
+    for name in names_getter():
+        for name_entry in (name, f"'{name}"):
+            terms.append((
+                name_entry,
+                pow(65599, len(name_entry), 1 << 32),
+                ihash(name_entry),
+            ))
+    return tuple(terms)
 
 
 # ── Resolve hashes ───────────────────────────────────────────────────────────
 
-def get_values(entries, sections, names):
+def get_values(entries, sections, names_getter):
     """Find values in entries that match section×name hashes."""
     hash_map = {e["hash"]: e for e in entries}
+    terms = _name_terms(names_getter)
     result = []
-    for _, _, hash_value in _a_ihash_pairs(tuple(sections), tuple(names)):
-        if hash_value in hash_map:
-            val = hash_map[hash_value]["value"]
-            if isinstance(val, str):
-                result.append(val)
-            elif isinstance(val, (int, float)):
-                result.append(str(val) if isinstance(val, int) else str(val))
-            elif isinstance(val, list):
+    for section in sections:
+        seed = ihash("*", ihash(section))
+        for _, multiplier, name_hash in terms:
+            entry = hash_map.get((seed * multiplier + name_hash) & 0xFFFFFFFF)
+            if entry is None:
+                continue
+            val = entry["value"]
+            if isinstance(val, list):
                 result.append(" ".join(str(x) for x in val))
             else:
                 result.append(str(val))
@@ -59,15 +65,15 @@ def get_values(entries, sections, names):
 
 def fix(entries):
     """Resolve all hashes and group into sections."""
-    groups = get_values(entries, ["System"], get_part_group_names())
-    fields = get_values(entries, groups, get_part_field_names())
-    fluids = get_values(entries, groups, get_part_fluid_names())
+    groups = get_values(entries, ["System"], get_part_group_names)
+    fields = get_values(entries, groups, get_part_field_names)
+    fluids = get_values(entries, groups, get_part_fluid_names)
 
     dictionaries = (
-        {"sections": groups, "names": get_group_names()},
-        {"sections": fields, "names": get_field_names()},
-        {"sections": fluids, "names": get_fluid_names()},
-        {"sections": ["System"], "names": get_system_names()},
+        (groups, get_group_names),
+        (fields, get_field_names),
+        (fluids, get_fluid_names),
+        (["System"], get_system_names),
     )
 
     # The former implementation searched the complete entry array for every
@@ -80,25 +86,33 @@ def fix(entries):
     values_by_group = {}
     values_found = set()
 
-    for dictionary in dictionaries:
-        for section, name_entry, hash_value in _a_ihash_pairs(
-            tuple(dictionary["sections"]), tuple(dictionary["names"])
-        ):
-            matching = entries_by_hash.get(hash_value)
-            if matching is None or hash_value in values_found:
-                continue
+    for sections, names_getter in dictionaries:
+        terms = _name_terms(names_getter)
+        for section in sections:
+            seed = ihash("*", ihash(section))
+            # Almost no candidate exists in the file, so reject them inside
+            # one comprehension before doing any per-match work.
+            present = [
+                (name_entry, hash_value)
+                for name_entry, multiplier, name_hash in terms
+                if (hash_value := (seed * multiplier + name_hash) & 0xFFFFFFFF)
+                in entries_by_hash
+            ]
+            for name_entry, hash_value in present:
+                if hash_value in values_found:
+                    continue
 
-            group = values_by_group.get(section)
-            if group is None:
-                group = {"groupName": section, "properties": []}
-                values_by_group[section] = group
-                values.append(group)
+                group = values_by_group.get(section)
+                if group is None:
+                    group = {"groupName": section, "properties": []}
+                    values_by_group[section] = group
+                    values.append(group)
 
-            group["properties"].append({
-                "propertyName": name_entry,
-                "value": matching["value"],
-            })
-            values_found.add(hash_value)
+                group["properties"].append({
+                    "propertyName": name_entry,
+                    "value": entries_by_hash[hash_value]["value"],
+                })
+                values_found.add(hash_value)
 
     unknown_hashes = [
         entry for entry in entries if entry["hash"] not in values_found

@@ -3,7 +3,7 @@ Stage 5a: CreateBin — groups emitter properties into bin structure.
 Direct port of CreateBin from _bundle.cjs lines 13381-13725.
 """
 
-import copy
+from ..clone import clone
 
 
 def _bg(prop):
@@ -127,7 +127,7 @@ def create_bin(troybin, default_file_path, *, modern=False):
                                 for member in parent_members:
                                     if _get_parent_attr(member, "definitionName") == def_group:
                                         already_added.append(_bg_name(member))
-                                        member = copy.deepcopy(member)
+                                        member = clone(member)
                                         # Rename frequency to period for noise
                                         if parent_member == "fieldNoiseDefinitions" and _bg_name(member) == "frequency":
                                             member["binGroup"]["name"] = "period"

@@ -3,8 +3,9 @@ Stage 4: UpdateEmitters — transforms emitter properties.
 Direct port of UpdateEmitters from _bundle.cjs lines 12676-13377.
 """
 
-import copy
 import re
+
+from ..clone import clone
 
 
 def _check_value_type(value):
@@ -23,7 +24,7 @@ def _get_multi_name(name_prop):
 
 
 def _get_new_properties(properties, emitter_name):
-    new_props = copy.deepcopy(properties)
+    new_props = clone(properties)
     for p in new_props:
         bg = p.get("binGroup")
         if isinstance(bg, dict) and bg.get("name") == "emitterName":
@@ -162,7 +163,7 @@ def update_emitters(data):
     if not data:
         return []
 
-    troybin_data = copy.deepcopy(data)
+    troybin_data = clone(data)
     emitters = []
     emitters_to_remove = []
 
@@ -181,7 +182,7 @@ def update_emitters(data):
         ):
             continue
 
-        emitter = copy.deepcopy(emit)
+        emitter = clone(emit)
         properties_to_add = []
         properties_to_remove = []
         updated_emitter = {
@@ -201,7 +202,7 @@ def update_emitters(data):
         )
 
         for prop in emitter.get("properties", []):
-            p = copy.deepcopy(prop)
+            p = clone(prop)
             bg_name = _bg_name(p)
 
             # e-life = -1: remove e-life and optionally p-life
@@ -219,7 +220,7 @@ def update_emitters(data):
                     tt_idx = _find_prop_index(emitter["properties"], tt_name)
                     if tt_idx != -1:
                         properties_to_remove.append(tt_name)
-                        tt_entry = copy.deepcopy(emitter["properties"][tt_idx])
+                        tt_entry = clone(emitter["properties"][tt_idx])
                         tt_entry["value"] = [
                             tt_entry["value"][0],
                             tt_entry["value"][1] * p["value"]
@@ -233,7 +234,7 @@ def update_emitters(data):
 
                 if axis_idx != -1:
                     properties_to_remove.append(axis_name)
-                    axis_entry = copy.deepcopy(emitter["properties"][axis_idx])
+                    axis_entry = clone(emitter["properties"][axis_idx])
                     # Replace 1 with 1.00000012
                     new_val = [1.00000012 if v == 1 else v for v in axis_entry["value"]]
                     axis_entry["value"] = new_val
@@ -280,7 +281,7 @@ def update_emitters(data):
                         tt_idx = _find_prop_index(emitter["properties"], pname)
                         if tt_idx != -1:
                             properties_to_remove.append(pname)
-                            tt_entry = copy.deepcopy(emitter["properties"][tt_idx])
+                            tt_entry = clone(emitter["properties"][tt_idx])
                             new_val = [tt_entry["value"][0]]
                             for k in range(1, 5):
                                 if k < len(tt_entry["value"]):
@@ -291,13 +292,13 @@ def update_emitters(data):
             # Read empty primitive correctly
             if bg_name == "primitive":
                 if p.get("value") in ("primitiveArbitraryQuad", "primitiveRay"):
-                    prim_entry = copy.deepcopy(p)
+                    prim_entry = clone(p)
                     prim_entry["binGroup"]["name"] = p["value"]
                     properties_to_add.append(prim_entry)
 
             # Material overrides
             if bg_name == "baseTexture":
-                original_emitter = copy.deepcopy(emit)
+                original_emitter = clone(emit)
                 parent = p.get("binGroup", {}).get("parent")
                 if isinstance(parent, list) and parent:
                     parent_name = parent[0].get("name", "")
@@ -334,7 +335,7 @@ def update_emitters(data):
 
                     if not p.get("definitionId"):
                         for fp in field_emitter.get("properties", []):
-                            field_prop = copy.deepcopy(fp)
+                            field_prop = clone(fp)
 
                             if (field_prop.get("troybinName") == "f-accel" and
                                 isinstance(field_prop.get("value"), (int, float))):
@@ -365,7 +366,7 @@ def update_emitters(data):
                     property_to_add_index = _find_prop_index(
                         properties_to_add, p.get("troybinName", "")
                     )
-                    new_property = copy.deepcopy(
+                    new_property = clone(
                         properties_to_add[property_to_add_index]
                         if property_to_add_index != -1 else p
                     )
@@ -439,14 +440,14 @@ def update_emitters(data):
                                     s_value = val
                                 n_bin_type = "vec3"
 
-                            normal_property = copy.deepcopy(p)
+                            normal_property = clone(p)
                             normal_property["value"] = n_value
                             normal_property["binPropertyType"] = n_bin_type
 
                             simple_property = {
                                 "troybinName": p["troybinName"],
                                 "troybinType": _sv_name(p, 0) or "",
-                                "binGroup": copy.deepcopy(_sv_name(p, 3) or {}),
+                                "binGroup": clone(_sv_name(p, 3) or {}),
                                 "binGroupType": _sv_name(p, 1) or "",
                                 "binPropertyName": "" if bg_name == "bindWeight" else p.get("binPropertyName", ""),
                                 "binPropertyType": s_bin_type,
@@ -470,7 +471,7 @@ def update_emitters(data):
                             normal_property = {
                                 "troybinName": p["troybinName"],
                                 "troybinType": _sv_name(p, 0) or "",
-                                "binGroup": copy.deepcopy(p.get("binGroup")),
+                                "binGroup": clone(p.get("binGroup")),
                                 "binGroupType": p.get("binGroupType", ""),
                                 "binPropertyName": sv4,
                                 "binPropertyType": p.get("binPropertyType", "") if (isinstance(sv4, str) and "timesTable" in sv4) else (_sv_name(p, 2) or ""),
@@ -493,7 +494,7 @@ def update_emitters(data):
                                 simple_property = {
                                     "troybinName": p["troybinName"],
                                     "troybinType": _sv_name(p, 0) or "",
-                                    "binGroup": copy.deepcopy(_sv_name(p, 3) or {}),
+                                    "binGroup": clone(_sv_name(p, 3) or {}),
                                     "binGroupType": _sv_name(p, 1) or "",
                                     "binPropertyName": sv4,
                                     "binPropertyType": _sv_name(p, 2) or "",
@@ -532,7 +533,7 @@ def update_emitters(data):
                             tt_idx = _find_prop_index(emitter["properties"], pname)
                             if tt_idx != -1:
                                 properties_to_remove.append(pname)
-                                tt_entry = copy.deepcopy(emitter["properties"][tt_idx])
+                                tt_entry = clone(emitter["properties"][tt_idx])
                                 if p.get("upgradeType") == "MULTIPLY":
                                     tt_entry["value"] = _multiply_animation_times_value(
                                         tt_entry.get("value"),
@@ -585,7 +586,7 @@ def update_emitters(data):
         for p in properties_to_add:
             updated_emitter["properties"].append(p)
 
-        emitters.append(copy.deepcopy(updated_emitter))
+        emitters.append(clone(updated_emitter))
 
         # Multi-use emitters
         if emitter.get("isMultiUseEntry"):

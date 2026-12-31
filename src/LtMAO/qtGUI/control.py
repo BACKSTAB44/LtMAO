@@ -31,9 +31,10 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QMessageBox,
     QSizePolicy,
+    QToolTip,
 )
-from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence, QBrush, QColor, QPainter, QCursor
-from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QPersistentModelIndex, QEvent, QPoint
+from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence, QBrush, QColor, QPainter, QCursor, QPen, QPalette
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QPersistentModelIndex, QEvent, QPoint, QRect, QRectF, QSize
 
 
 import os, os.path
@@ -812,6 +813,112 @@ class _ExpandableGroupHoverTreeView(_ExpandableGroupHoverMixin, QTreeView):
 
 class _ExpandableGroupHoverTreeWidget(_ExpandableGroupHoverMixin, QTreeWidget):
     pass
+
+
+class _TroybinListDelegate(QStyledItemDelegate):
+    """Troybin rows with a remove button pinned to the visible right edge.
+
+    The button is painted, not a child widget, so long file names can never
+    push it out of view and every row stays a plain, cheap list item.
+    """
+
+    _SIDE = 20
+    _MARGIN = 4
+
+    def __init__(self, view, on_remove):
+        super().__init__(view)
+        self._view = view
+        self._on_remove = on_remove
+        view.setMouseTracking(True)
+        view.viewport().installEventFilter(self)
+
+    def _button_rect(self, row_rect):
+        right = min(row_rect.right(), self._view.viewport().width() - 1)
+        return QRect(
+            right - self._SIDE - self._MARGIN + 1,
+            row_rect.top() + (row_rect.height() - self._SIDE) // 2,
+            self._SIDE, self._SIDE,
+        )
+
+    def sizeHint(self, option, index):
+        # Width stays minimal: names are elided to whatever the list offers.
+        height = super().sizeHint(option, index).height()
+        return QSize(0, max(height, self._SIDE + 2 * self._MARGIN))
+
+    def paint(self, painter, option, index):
+        item_option = QStyleOptionViewItem(option)
+        self.initStyleOption(item_option, index)
+        text, item_option.text = item_option.text, ''
+        widget = option.widget
+        widget.style().drawControl(
+            QStyle.ControlElement.CE_ItemViewItem, item_option, painter, widget
+        )
+
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        button = self._button_rect(option.rect)
+        text_rect = option.rect.adjusted(8, 0, -6, 0)
+        if hovered:
+            text_rect.setRight(button.left() - 6)
+
+        painter.save()
+        painter.setFont(item_option.font)
+        painter.setPen(item_option.palette.color(
+            QPalette.ColorRole.HighlightedText if selected or hovered
+            else QPalette.ColorRole.Text
+        ))
+        painter.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            item_option.fontMetrics.elidedText(
+                text, Qt.TextElideMode.ElideMiddle, text_rect.width()
+            ),
+        )
+        if hovered:
+            pointed = button.contains(
+                self._view.viewport().mapFromGlobal(QCursor.pos())
+            )
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 230 if pointed else 130))
+            painter.drawRoundedRect(QRectF(button), 3, 3)
+            # Drawn as two strokes: a font's "x" glyph is not centred in its
+            # line box, which made the old button look shifted downwards.
+            painter.setPen(QPen(QColor(255, 255, 255), 1.6))
+            cross = QRectF(button).adjusted(6, 6, -6, -6)
+            painter.drawLine(cross.topLeft(), cross.bottomRight())
+            painter.drawLine(cross.topRight(), cross.bottomLeft())
+        painter.restore()
+
+    def eventFilter(self, watched, event):
+        viewport = self._view.viewport()
+        if watched is not viewport:
+            return super().eventFilter(watched, event)
+        kind = event.type()
+        if kind == QEvent.Type.MouseMove:
+            viewport.update()
+            return False
+        if kind not in (
+            QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+            QEvent.Type.ToolTip,
+        ):
+            return False
+        position = (
+            event.pos() if kind == QEvent.Type.ToolTip
+            else event.position().toPoint()
+        )
+        index = self._view.indexAt(position)
+        if not index.isValid() or not self._button_rect(
+            self._view.visualRect(index)
+        ).contains(position):
+            return False
+        if kind == QEvent.Type.ToolTip:
+            QToolTip.showText(event.globalPos(), 'Remove this Troybin', viewport)
+            return True
+        # Consumed here so removing a row never also changes the selection.
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._on_remove(index.data(Qt.ItemDataRole.UserRole))
+        return True
 
 
 class _TroygradeBridge(QObject):
@@ -3176,19 +3283,6 @@ def build_troygrade(widget: QWidget):
     top.addStretch()
     layout.addLayout(top)
 
-    # Extraction destination.
-    dest_row = QHBoxLayout()
-    dest_row.addWidget(QLabel("Output folder:"))
-    dest_edit = QLineEdit()
-    dest_edit.setReadOnly(True)
-    dest_edit.setPlaceholderText("Used by Extract / Extract All")
-    dest_edit.setText("")
-    dest_row.addWidget(dest_edit, 1)
-    dest_button = QToolButton()
-    dest_button.setText("Browse…")
-    dest_row.addWidget(dest_button)
-    layout.addLayout(dest_row)
-
     # Troybin list on the left, automatically generated previews on the right.
     splitter = QSplitter(Qt.Orientation.Horizontal)
     splitter.setChildrenCollapsible(False)
@@ -3196,6 +3290,7 @@ def build_troygrade(widget: QWidget):
     file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
     file_list.setAlternatingRowColors(True)
     file_list.setMinimumWidth(220)
+    file_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     splitter.addWidget(file_list)
 
     preview_tabs = QTabWidget()
@@ -3211,6 +3306,16 @@ def build_troygrade(widget: QWidget):
     )
     preview_tabs.addTab(troy_edit, ".TROY Preview")
     preview_tabs.addTab(bin_edit, ".BIN Preview")
+    # With only part of the tab box styled, Qt fills in the rest from Fusion,
+    # which draws the unselected tab offset from the selected one, so the
+    # buttons seemed to jump on every click. Define the whole box instead.
+    preview_tabs.tabBar().setStyleSheet(
+        "QTabBar::tab { border: none; margin: 0; padding: 0 14px;"
+        " min-width: 120px; min-height: 30px;"
+        " background-color: rgba(0, 0, 0, 127); }"
+        "QTabBar::tab:selected { color: #ffffff;"
+        f" background-color: {qtwidgets.accent_color}; }}"
+    )
     splitter.addWidget(preview_tabs)
     splitter.setStretchFactor(0, 1)
     splitter.setStretchFactor(1, 3)
@@ -3262,21 +3367,13 @@ def build_troygrade(widget: QWidget):
 
     def set_item_label(path, suffix=""):
         item = file_items.get(path)
-        if item is None:
-            return
-        row = file_list.itemWidget(item)
-        label = row.findChild(QLabel, "troygrade_filename") if row else None
-        if label:
-            label.setText(os.path.basename(path) + suffix)
+        if item is not None:
+            item.setText(os.path.basename(path) + suffix)
 
     def remove_item(path):
         item = file_items.pop(path, None)
         removed_row = file_list.row(item) if item is not None else None
         if item is not None:
-            row = file_list.itemWidget(item)
-            if row is not None:
-                file_list.removeItemWidget(item)
-                row.deleteLater()
             removed_item = file_list.takeItem(removed_row)
             del removed_item
         records.pop(path, None)
@@ -3295,27 +3392,13 @@ def build_troygrade(widget: QWidget):
             status.setText(f"{len(records)} Troybin(s) in the list.")
 
     def add_item(path):
-        item = QListWidgetItem()
+        item = QListWidgetItem(os.path.basename(path))
         item.setData(Qt.ItemDataRole.UserRole, path)
-        row = QWidget()
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(5, 2, 3, 2)
-        row_layout.setSpacing(4)
-        label = QLabel(os.path.basename(path))
-        label.setObjectName("troygrade_filename")
-        label.setToolTip(path)
-        row_layout.addWidget(label, 1)
-        remove = QToolButton()
-        remove.setText("×")
-        remove.setAutoRaise(True)
-        remove.setFixedSize(23, 23)
-        remove.setToolTip("Remove this Troybin")
-        remove.clicked.connect(lambda checked=False, p=path: remove_item(p))
-        row_layout.addWidget(remove)
-        item.setSizeHint(row.sizeHint())
+        item.setToolTip(path)
         file_list.addItem(item)
-        file_list.setItemWidget(item, row)
         file_items[path] = item
+
+    file_list.setItemDelegate(_TroybinListDelegate(file_list, remove_item))
 
     def start_preview_batch():
         if preview_state["running"] or not pending:
@@ -3416,16 +3499,6 @@ def build_troygrade(widget: QWidget):
             dialog_folders["input"] = path
             add_paths([path])
 
-    def choose_destination():
-        path = QFileDialog.getExistingDirectory(
-            widget, "Select BIN output folder",
-            dest_edit.text().strip() or dialog_folders["output"]
-            or dialog_folders["input"] or default_folder
-        )
-        if path:
-            dest_edit.setText(path)
-            dialog_folders["output"] = path
-
     def clear_list():
         records.clear()
         file_items.clear()
@@ -3444,7 +3517,6 @@ def build_troygrade(widget: QWidget):
         record["bin"] = bin_preview
         record["error"] = None
         record["bin_error"] = None
-        set_item_label(path, "  [BIN ready]")
         if current_path() == path:
             refresh_preview()
 
@@ -3512,17 +3584,17 @@ def build_troygrade(widget: QWidget):
             status.setText("None of the selected Troybins has a BIN preview ready.")
             return
 
-        output_dir = dest_edit.text().strip()
+        # Asked on every extraction. Like the other pages, the Default folder
+        # setting wins; otherwise the dialog reopens where the last one ended.
+        # Nothing is written to settings.json.
+        output_dir = QFileDialog.getExistingDirectory(
+            widget, "Select BIN output folder",
+            setting.get("qtGUI.default_folder", "")
+            or dialog_folders["output"] or dialog_folders["input"]
+        )
         if not output_dir:
-            output_dir = QFileDialog.getExistingDirectory(
-                widget, "Select BIN output folder",
-                dialog_folders["output"] or dialog_folders["input"]
-                or default_folder
-            )
-            if not output_dir:
-                return
-            dest_edit.setText(output_dir)
-            dialog_folders["output"] = output_dir
+            return
+        dialog_folders["output"] = output_dir
 
         source_dirs = [os.path.dirname(path) for path in paths]
         try:
@@ -3604,7 +3676,6 @@ def build_troygrade(widget: QWidget):
     file_button.clicked.connect(choose_files)
     folder_button.clicked.connect(choose_folder)
     clear_button.clicked.connect(clear_list)
-    dest_button.clicked.connect(choose_destination)
     extract_button.clicked.connect(lambda: start_extract(False))
     extract_all_button.clicked.connect(lambda: start_extract(True))
     file_list.currentItemChanged.connect(lambda current, previous: refresh_preview())

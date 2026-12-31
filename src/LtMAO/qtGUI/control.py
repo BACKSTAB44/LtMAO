@@ -3269,17 +3269,30 @@ def build_troygrade(widget: QWidget):
     preview_state = {"running": False}
     extract_state = {"running": False}
 
-    # Source selection.
+    # Source selection. Keep the list filter directly under Select .TROYBIN.
     top = QHBoxLayout()
+    file_controls = QVBoxLayout()
+    file_controls.setContentsMargins(0, 0, 0, 0)
+    file_controls.setSpacing(4)
     file_button = QToolButton()
     file_button.setText("📄 Select .TROYBIN")
-    top.addWidget(file_button)
+    file_controls.addWidget(file_button)
+    file_search = QLineEdit()
+    file_search.setPlaceholderText("🔎 Filter Troybins (name, like rengar)")
+    file_search.setClearButtonEnabled(True)
+    file_search.setMinimumWidth(220)
+    # Match Mandown's search field, including its frameless clear button.
+    file_search.setStyleSheet(
+        'QToolButton { background: transparent; border: none; padding: 0; margin: 0;'
+        ' min-height: 0; max-height: 18px; }')
+    file_controls.addWidget(file_search)
+    top.addLayout(file_controls)
     folder_button = QToolButton()
     folder_button.setText("📁 Select Folder")
-    top.addWidget(folder_button)
+    top.addWidget(folder_button, alignment=Qt.AlignmentFlag.AlignVCenter)
     clear_button = QToolButton()
     clear_button.setText("❌ Clear")
-    top.addWidget(clear_button)
+    top.addWidget(clear_button, alignment=Qt.AlignmentFlag.AlignVCenter)
     top.addStretch()
     layout.addLayout(top)
 
@@ -3400,6 +3413,24 @@ def build_troygrade(widget: QWidget):
 
     file_list.setItemDelegate(_TroybinListDelegate(file_list, remove_item))
 
+    # Debounce typing like Mandown; match the displayed filename case-insensitively.
+    file_filter_timer = QTimer(widget)
+    file_filter_timer.setSingleShot(True)
+    file_filter_timer.setInterval(200)
+
+    def apply_file_filter():
+        file_filter_timer.stop()
+        words = file_search.text().lower().split()
+        for row in range(file_list.count()):
+            item = file_list.item(row)
+            path = item.data(Qt.ItemDataRole.UserRole) or ""
+            name = os.path.basename(path).lower()
+            item.setHidden(bool(words) and not any(word in name for word in words))
+
+    file_filter_timer.timeout.connect(apply_file_filter)
+    file_search.textChanged.connect(lambda _text: file_filter_timer.start())
+    file_search.returnPressed.connect(apply_file_filter)
+
     def start_preview_batch():
         if preview_state["running"] or not pending:
             return
@@ -3464,6 +3495,7 @@ def build_troygrade(widget: QWidget):
             added.append(path)
 
         if added:
+            apply_file_filter()
             # Every newly added batch opens on the decoded source preview,
             # even when the user had previously switched to the BIN tab.
             preview_tabs.setCurrentIndex(0)

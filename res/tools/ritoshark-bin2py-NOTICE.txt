@@ -1,0 +1,16 @@
+RitoShark-Crates — BIN-to-PY converter
+======================================
+
+The Rust BIN-to-PY converter source in:
+res/tools/ritoshark-bin2py/
+
+uses the "ritoshark" crate from:
+https://github.com/RitoShark/RitoShark-Crates
+
+Pinned dependency revision:
+6b43a0d1bd45f64826212bf90a7ef17c1961536e
+
+That crate is dual-licensed under MIT OR Apache-2.0. LtMAO uses the
+MIT license option for this distribution. The complete MIT license
+and required copyright/permission notice are in the adjacent file:
+ritoshark-bin2py-LICENSE-MIT.txt

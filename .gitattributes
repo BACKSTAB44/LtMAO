@@ -3,5 +3,8 @@
 /.gitattributes export-ignore
 /README.md export-ignore
 /src/launcher/ export-ignore
+# Exclude only the BIN-to-PY Rust source; keep the adjacent runtime notices and license in this folder.
 /res/tools/ritoshark-bin2py/ export-ignore
+/res/tools/ritoshark-bin2py-LICENSE-MIT.txt !export-ignore
+/res/tools/ritoshark-bin2py-NOTICE.txt !export-ignore
 /src/LtMAO/lemon3d/README.md export-ignore

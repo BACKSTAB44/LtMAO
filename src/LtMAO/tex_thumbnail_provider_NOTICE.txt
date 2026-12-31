@@ -1,0 +1,16 @@
+RitoShark TEX Thumbnail Provider — on-demand download
+=====================================================
+
+src/LtMAO/tex_thumbnail_provider.py downloads the provider DLL directly
+from the upstream RitoShark release when the user chooses to install it.
+The DLL is not bundled in the LtMAO distribution.
+
+Upstream project:
+https://github.com/RitoShark/TexThumbnailProvider
+
+Upstream license:
+https://github.com/RitoShark/TexThumbnailProvider/blob/master/LICENSE.txt
+
+The upstream repository identifies the provider as MIT-licensed. This
+file records the external dependency; it is not a license grant to
+redistribute the downloaded DLL.

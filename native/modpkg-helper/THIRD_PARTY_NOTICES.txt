@@ -1,11 +1,20 @@
-This helper uses the following LeagueToolkit crates:
+LeagueToolkit — modpkg pack/unpack helper
+===========================================
+
+The LtMAO modpkg helper uses these LeagueToolkit crates:
 - ltk_modpkg
 - ltk_mod_project
 - ltk_game_data
 - ltk_file
 
-These crates are published under the Apache License, Version 2.0.
-A full copy of that license is included at:
-LICENSES/LeagueToolkit-Apache-2.0.txt
+Copyright 2024 LeagueToolkit. These crates are published under the
+Apache License, Version 2.0. The complete license text is included
+beside this notice as LICENSE-APACHE-2.0.txt.
 
-Source: https://github.com/LeagueToolkit/league-mod
+The compiled helper is distributed at:
+src/LtMAO/native/modpkg_helper.exe
+
+The corresponding helper source is provided in this directory:
+src/main.rs and Cargo.toml.
+
+Upstream source: https://github.com/LeagueToolkit/league-mod

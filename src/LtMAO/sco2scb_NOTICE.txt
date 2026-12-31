@@ -1,0 +1,13 @@
+RitoShark SCO-to-SCB converter — on-demand download
+================================================
+
+src/LtMAO/sco2scb.py downloads the converter executable directly from
+the upstream release when needed. The executable is not bundled in
+the LtMAO distribution.
+
+Upstream project:
+https://github.com/RitoShark/Sco-to-Scb-converter
+
+The upstream repository does not currently provide a license file.
+LtMAO does not treat public availability as permission to redistribute
+the executable and does not bundle or mirror the upstream binary.

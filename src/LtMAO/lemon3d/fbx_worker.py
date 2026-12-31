@@ -16,7 +16,7 @@ import traceback
 from pathlib import Path
 
 
-_ALLOWED_OPERATIONS = {"skin-to-fbx", "fbx-to-skin", "ci-probe"}
+_ALLOWED_OPERATIONS = {"skin-to-fbx", "fbx-to-skin"}
 
 
 def _worker_python() -> str:
@@ -110,51 +110,6 @@ def _exit_worker(exit_code: int) -> None:
     os._exit(exit_code)
 
 
-def _run_ci_probe(output_path: str) -> None:
-    """Exercise the same FBX manager/import/export APIs used by Lemon3D."""
-    from fbx import (
-        FbxExporter,
-        FbxImporter,
-        FbxIOSettings,
-        FbxManager,
-        FbxNode,
-        FbxScene,
-    )
-
-    manager = FbxManager()
-    io_settings = FbxIOSettings.Create(manager, "LtMAO_CI_IO")
-    manager.SetIOSettings(io_settings)
-
-    scene = FbxScene.Create(manager, "LtMAO_CI_Scene")
-    node = FbxNode.Create(scene, "LtMAO_CI_Node")
-    scene.GetRootNode().AddChild(node)
-
-    exporter = FbxExporter.Create(manager, "LtMAO_CI_Exporter")
-    if not exporter.Initialize(output_path):
-        raise RuntimeError("FBX exporter initialization failed")
-    if not exporter.Export(scene):
-        raise RuntimeError("FBX scene export failed")
-    exporter.Destroy()
-
-    importer = FbxImporter.Create(manager, "LtMAO_CI_Importer")
-    if not importer.Initialize(output_path):
-        raise RuntimeError("FBX importer initialization failed")
-    imported_scene = FbxScene.Create(manager, "LtMAO_CI_Imported")
-    if not importer.Import(imported_scene):
-        raise RuntimeError("FBX scene import failed")
-    importer.Destroy()
-
-    child_names = [
-        imported_scene.GetRootNode().GetChild(index).GetName()
-        for index in range(imported_scene.GetRootNode().GetChildCount())
-    ]
-    if "LtMAO_CI_Node" not in child_names:
-        raise RuntimeError(f"FBX round-trip lost the test node: {child_names}")
-
-    manager.Destroy()
-    print("FBX worker: export/import round-trip completed.", flush=True)
-
-
 def _worker_main() -> None:
     try:
         if len(sys.argv) < 2:
@@ -173,10 +128,6 @@ def _worker_main() -> None:
             from . import lemon_fbx
 
             lemon_fbx.fbx_to_skin(*arguments)
-        elif operation == "ci-probe":
-            if len(arguments) != 1:
-                raise ValueError("ci-probe requires one temporary FBX output path")
-            _run_ci_probe(arguments[0])
         else:
             raise ValueError(f"Unsupported FBX worker operation: {operation}")
 

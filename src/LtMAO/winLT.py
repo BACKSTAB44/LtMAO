@@ -503,31 +503,73 @@ class Context:
 
 
 class Shortcut:
+    CLSID_SHELL_LINK = '{00021401-0000-0000-C000-000000000046}'
+    IID_SHELL_LINK = '{000214F9-0000-0000-C000-000000000046}'
+    IID_PERSIST_FILE = '{0000010B-0000-0000-C000-000000000046}'
+
     @staticmethod
     def create_desktop(icon_file):
         if not os.path.isfile(launcher_file):
             raise FileNotFoundError(f'LtMAO.exe was not found: {launcher_file}')
 
+        desktop = ctypes.create_unicode_buffer(260)
+        ctypes.oledll.shell32.SHGetFolderPathW(None, 0x10, None, 0, desktop)
+        desktop_file = os.path.join(desktop.value, 'LtMAO.lnk')
+
         # COM must be initialized separately on every thread that creates a shortcut.
-        import pywin32_bootstrap
-        import pythoncom
-        import userpaths
-
-        pythoncom.CoInitialize()
+        initialized = ctypes.windll.ole32.CoInitialize(None) >= 0
         try:
-            from win32com.client import Dispatch
-
-            desktop_dir = userpaths.get_desktop()
-            desktop_file = os.path.join(desktop_dir, 'LtMAO.lnk')
-            shell = Dispatch('WScript.Shell')
-            shortcut = shell.CreateShortCut(desktop_file)
-            shortcut.Targetpath = os.path.abspath(launcher_file)
-            shortcut.WorkingDirectory = ROOT_DIR
-            shortcut.Arguments = ''
-            shortcut.IconLocation = os.path.abspath(icon_file)
-            shortcut.Description = 'Run LtMAO-nxt'
-            shortcut.save()
+            Shortcut._save(desktop_file, os.path.abspath(icon_file))
         finally:
-            pythoncom.CoUninitialize()
+            if initialized:
+                ctypes.windll.ole32.CoUninitialize()
 
         print(f'winLT: Finish: Create Desktop Shortcut: {desktop_file}')
+
+    @staticmethod
+    def _save(desktop_file, icon_file):
+        ole32 = ctypes.oledll.ole32
+
+        def guid(text):
+            value = (ctypes.c_byte * 16)()
+            ole32.CLSIDFromString(text, value)
+            return value
+
+        def call(interface, index, *arguments):
+            # Method number `index` of a COM interface; a failed HRESULT raises.
+            vtable = ctypes.cast(
+                interface, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))
+            )[0]
+            types = [ctype for ctype, _ in arguments]
+            method = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *types)
+            method(vtable[index])(interface, *[value for _, value in arguments])
+
+        def release(interface):
+            vtable = ctypes.cast(
+                interface, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))
+            )[0]
+            ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtable[2])(interface)
+
+        link = ctypes.c_void_p()
+        persist = ctypes.c_void_p()
+        ole32.CoCreateInstance(
+            guid(Shortcut.CLSID_SHELL_LINK), None, 1,  # CLSCTX_INPROC_SERVER
+            guid(Shortcut.IID_SHELL_LINK), ctypes.byref(link),
+        )
+        try:
+            call(link, 0, (ctypes.c_void_p, guid(Shortcut.IID_PERSIST_FILE)),
+                 (ctypes.c_void_p, ctypes.byref(persist)))
+            text = ctypes.c_wchar_p
+            # Keep whatever else the user set on an existing shortcut.
+            if os.path.isfile(desktop_file):
+                call(persist, 5, (text, desktop_file), (ctypes.c_ulong, 0))
+            call(link, 20, (text, os.path.abspath(launcher_file)))  # SetPath
+            call(link, 9, (text, ROOT_DIR))  # SetWorkingDirectory
+            call(link, 11, (text, ''))  # SetArguments
+            call(link, 17, (text, icon_file), (ctypes.c_int, 0))  # SetIconLocation
+            call(link, 7, (text, 'Run LtMAO-nxt'))  # SetDescription
+            call(persist, 6, (text, desktop_file), (ctypes.c_int, 1))  # Save
+        finally:
+            if persist:
+                release(persist)
+            release(link)

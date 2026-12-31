@@ -355,10 +355,6 @@ def remote_branch_state(session=None, root=None):
     return head, version
 
 
-def remote_branch_version(session=None, root=None):
-    """Return only the current branch version (compatibility helper)."""
-    return remote_branch_state(session, root)[1]
-
 def _tree_lookup(objects, tree_sha, name):
     entry = objects.get(tree_sha)
     if entry is None or entry[0] != b'tree':

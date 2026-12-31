@@ -37,16 +37,6 @@ def _a_ihash_pairs(sections, names):
     return tuple(result)
 
 
-def a_ihash(sections, names):
-    # Preserve the original public result shape for callers outside this module.
-    return [
-        {"section": section, "nameEntry": name_entry, "ret": hash_value}
-        for section, name_entry, hash_value in _a_ihash_pairs(
-            tuple(sections), tuple(names)
-        )
-    ]
-
-
 # ── Resolve hashes ───────────────────────────────────────────────────────────
 
 def get_values(entries, sections, names):
@@ -64,31 +54,6 @@ def get_values(entries, sections, names):
                 result.append(" ".join(str(x) for x in val))
             else:
                 result.append(str(val))
-    return result
-
-
-def get_fixdict(entries):
-    """Build the full resolution dictionary from entries."""
-    groups = get_values(entries, ["System"], get_part_group_names())
-    fields = get_values(entries, groups, get_part_field_names())
-    fluids = get_values(entries, groups, get_part_fluid_names())
-
-    dictionary = [
-        {"sections": groups, "names": get_group_names()},
-        {"sections": fields, "names": get_field_names()},
-        {"sections": fluids, "names": get_fluid_names()},
-        {"sections": ["System"], "names": get_system_names()},
-    ]
-
-    result = []
-    for dic in dictionary:
-        result.extend(
-            {"section": section, "nameEntry": name_entry, "ret": hash_value}
-            for section, name_entry, hash_value in _a_ihash_pairs(
-                tuple(dic["sections"]), tuple(dic["names"])
-            )
-        )
-
     return result
 
 

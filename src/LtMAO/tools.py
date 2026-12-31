@@ -8,10 +8,6 @@ def block_and_stream_process_output(process, log_message_header=''):
             print(log_message_header + msg)
     process.wait()
 
-def block_and_stream_nothing(process):
-    process.wait()
-
-
 class Texconv:
     local_file = './res/tools/texconv.exe'
 

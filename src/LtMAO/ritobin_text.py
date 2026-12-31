@@ -163,13 +163,6 @@ def _atomic_write_json(path: str, data: dict[str, Any]) -> None:
         raise
 
 
-def reset_metadata_cache_for_tests() -> None:
-    global _METADATA_DB, _METADATA_SOURCE, _METADATA_LOADED
-    _METADATA_DB = None
-    _METADATA_SOURCE = None
-    _METADATA_LOADED = False
-
-
 def _compact_metadata_database(database: dict[str, Any]) -> dict[str, Any]:
     """Keep only scalar-Hash property revisions and class inheritance data.
 

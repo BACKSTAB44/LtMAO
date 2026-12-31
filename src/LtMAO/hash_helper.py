@@ -4,7 +4,7 @@ import os, os.path, json, hashlib, threading, sys
 from time import time
 from itertools import compress
 from operator import itemgetter
-from concurrent.futures import Future, ThreadPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from . import hash_github, lepath, pyRitoFile, setting
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -136,15 +136,6 @@ def _files_equal(first_path, second_path, chunk_size=1024**2):
         return False
 
 
-def _extract_worker_count(batch_count):
-    """Use a small worker budget and leave CPU capacity for the GUI."""
-    if batch_count <= 0:
-        return 0
-    logical_cpus = os.cpu_count() or 2
-    reserved_budget = max(1, logical_cpus // 2)
-    return max(1, min(3, reserved_budget, batch_count))
-
-
 PROCESS_MIN_BYTES = 12 * 1024 * 1024  # below this, spawning workers costs more than it saves
 
 
@@ -204,14 +195,6 @@ def _run_ordered_in_processes(workers, batch_count, submit, merge, inline):
         _startup_log('hash_helper: Parallel extraction unavailable, continuing in this process.')
     for index in range(next_merge, batch_count):
         merge(index, inline(index))
-
-
-def _merge_ordered_batch_results(completed_batches, next_batch_index, merge):
-    """Merge only contiguous completed batches, preserving input order."""
-    while next_batch_index in completed_batches:
-        merge(completed_batches.pop(next_batch_index))
-        next_batch_index += 1
-    return next_batch_index
 
 
 def to_human(size): return str(size >> ((max(size.bit_length()-1, 0)//10)*10)) + \
@@ -1329,26 +1312,6 @@ class CustomHashes:
             Storage._loaded_signatures[filename] = CustomHashes._file_signature(paths)
 
     @staticmethod
-    def read_custom_hashes(*filenames):
-        # Load only the clean custom layer before adding/editing user mappings.
-        for filename in filenames:
-            cdtb_table = CustomHashes._read_table(
-                CDTBHashes.local_file(filename), filename
-            )
-            extracted_table = CustomHashes._read_table(
-                ExtractedHashes.local_file(filename), filename
-            )
-            custom_table, _ = CustomHashes._migrate_custom_table(
-                filename, cdtb_table, extracted_table
-            )
-            # Keep the legacy editing view aliased to the custom cache so
-            # callers that mutate Storage.hashtables after this read are saved
-            # only into the custom store by write_hashes().
-            Storage.custom_hashtables[filename] = custom_table
-            Storage.hashtables[filename] = custom_table
-            Storage._loaded_signatures.pop(filename, None)
-
-    @staticmethod
     def add_hashes(filename, entries):
         """Add only unique user-owned hashes to the custom store."""
         os.makedirs(CustomHashes.local_dir, exist_ok=True)
@@ -1398,36 +1361,6 @@ class CustomHashes:
         }
 
     @staticmethod
-    def write_hashes(*filenames):
-        # Persist the explicitly cached custom layer, never the merged lookup.
-        os.makedirs(CustomHashes.local_dir, exist_ok=True)
-        for filename in filenames:
-            local_file = CustomHashes.local_file(filename)
-            cdtb_table = CustomHashes._read_table(
-                CDTBHashes.local_file(filename), filename
-            )
-            extracted_table = CustomHashes._read_table(
-                ExtractedHashes.local_file(filename), filename
-            )
-            custom_table = Storage.custom_hashtables.get(filename)
-            if custom_table is None:
-                # Preserve the legacy file before removing rows copied from
-                # CDTB/extracted stores, even when this is the first API used.
-                custom_table, _ = CustomHashes._migrate_custom_table(
-                    filename, cdtb_table, extracted_table
-                )
-            else:
-                custom_table = custom_table.copy()
-            blocked_hashes = set(cdtb_table) | set(extracted_table)
-            custom_table = {
-                key: value for key, value in custom_table.items()
-                if key not in blocked_hashes
-            }
-            CustomHashes._write_table(local_file, custom_table)
-            Storage.custom_hashtables[filename] = custom_table.copy()
-            Storage._loaded_signatures.pop(filename, None)
-
-    @staticmethod
     def read_bin_hashes():
         CustomHashes.read_hashes(*BIN_HASHES)
 
@@ -1457,11 +1390,6 @@ class CustomHashes:
     @staticmethod
     def free_all_hashes():
         CustomHashes.free_hashes(*ALL_HASHES)
-
-    @staticmethod
-    def combine_custom_hashes(*filenames):
-        # Compatibility shim: stores stay separate; lookups are layered in memory.
-        print('hash_helper: Combine skipped: hash stores remain separate.')
 
     @staticmethod
     def reset_custom_hashes(*filenames):

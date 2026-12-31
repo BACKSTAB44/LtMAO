@@ -167,34 +167,6 @@ def _is_root_cleanup_candidate(value):
     return _is_hashed_non_bin_path(normalized)
 
 
-def _asset_skin_identity(value):
-    """Return (champion, skin index) for source or Bumpath-prefixed ASSETS paths."""
-    parts = _relative_path(value).split("/")
-    if not parts or parts[0] != "assets":
-        return None
-
-    # Source WAD paths use ASSETS/Characters/...; repathed exports insert
-    # their prefix after ASSETS, e.g. ASSETS/bum/Characters/....
-    if len(parts) > 1 and parts[1] == "characters":
-        characters_index = 1
-    elif len(parts) > 2 and parts[2] == "characters":
-        characters_index = 2
-    else:
-        return None
-
-    champion_index = characters_index + 1
-    skins_index = characters_index + 2
-    skin_index = characters_index + 3
-    if len(parts) <= skin_index + 1 or parts[skins_index] != "skins":
-        return None
-
-    skin_stem = os.path.splitext(parts[skin_index])[0]
-    match = re.fullmatch(r"skin(\d+)", skin_stem)
-    if not match:
-        return None
-    return parts[champion_index], int(match.group(1))
-
-
 def _is_hashed_non_bin_path(value):
     """Recognize root-level WAD-hash filenames such as 0x<hash>.anm."""
     normalized = _relative_path(value)
@@ -555,18 +527,6 @@ def _relative_to(root, base, filename):
     """os.path.relpath for a file that os.walk(base) found, without the cost."""
     folder = root[len(base):].lstrip("\\/")
     return os.path.join(folder, filename)
-
-
-def _move_file(source, destination):
-    os.makedirs(_long_path(os.path.dirname(destination)), exist_ok=True)
-    try:
-        os.replace(_long_path(source), _long_path(destination))
-    except OSError:
-        shutil.copy2(_long_path(source), _long_path(destination))
-        try:
-            os.remove(_long_path(source))
-        except OSError:
-            pass
 
 
 class Bum:

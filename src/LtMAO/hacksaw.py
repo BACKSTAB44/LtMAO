@@ -51,7 +51,6 @@ ANIMATED_COLOR = _name('VfxAnimatedColorVariableData')
 REFLECTION = _name('reflectionDefinition')
 LINGER = _name('linger')
 PARAM_VALUES = _name('paramValues')
-SAMPLER_VALUES = _name('samplerValues')
 NAME = _name('name')
 VALUE = _name('value')
 

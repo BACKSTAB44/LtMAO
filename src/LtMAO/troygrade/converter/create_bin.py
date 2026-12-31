@@ -30,16 +30,6 @@ def _bg_parent(prop):
     return _bg(prop).get("parent")
 
 
-def _bg_parent_dict(prop):
-    """Get parent as a dict (resolves list to first element)."""
-    p = _bg_parent(prop)
-    if isinstance(p, dict):
-        return p
-    if isinstance(p, list) and p:
-        return p[0]
-    return {}
-
-
 def _get_parent_attr(prop, attr, default=""):
     """Safely get an attribute from the parent, handling list parents."""
     p = _bg(prop).get("parent")

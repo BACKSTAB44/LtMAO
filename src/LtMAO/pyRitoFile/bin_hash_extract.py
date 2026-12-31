@@ -58,15 +58,6 @@ _MAP = 134
 # Kinds that a name/path field can have when it holds a hash instead of text.
 _HASH_KINDS = frozenset((_HASH, _FILE, _LINK))
 
-_PATH_PREFIXES = (
-    b'assets/',
-    b'clientstates/',
-    b'data/',
-    b'levels/',
-    b'maps/',
-    b'uiautoatlas/',
-    b'ux/',
-)
 _PATH_FIRST_BYTES = frozenset(b'acdlmu')
 _EMPTY_HASH_OFFSETS = frozenset()
 

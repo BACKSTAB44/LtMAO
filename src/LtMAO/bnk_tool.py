@@ -1,6 +1,8 @@
 from . import lepath, tools, pyRitoFile, hash_helper
 
-import os, os.path, time, io, json, gzip
+import os, os.path, time, io, json, lzma
+from array import array
+from itertools import accumulate
 from shutil import rmtree
 import pyaudio, wave, audioop
 
@@ -869,7 +871,7 @@ def list_wem_inside_bank(bank_file, is_bnk):
         bank = pyRitoFile.wpk.WPK().read(bank_file)
         return sorted(wem.id for wem in bank.wems)
 
-def generate_events_bnk_json(events_bnks_dir, events_bnks_file):
+def generate_events_bnk_index(events_bnks_dir, events_bnks_file):
     events_bnks = {}
     for lang in os.listdir(events_bnks_dir):
         events_bnks[lang] = {}
@@ -880,37 +882,55 @@ def generate_events_bnk_json(events_bnks_dir, events_bnks_file):
                     bnk_path = lepath.join(root, file)
                     events_bnks[lang][file] = list_wem_inside_bank(pyRitoFile.bnk.BNK().read(bnk_path))
         print(f'Finish: {lang_path}')
-    # Save as gzip when the selected output path ends in .gz.
-    with _open_event_bnk_index(events_bnks_file, 'wt') as f:
-        json.dump(events_bnks, f)
+    write_events_bnk_index(events_bnks, events_bnks_file)
 
-def _open_event_bnk_index(path, mode):
-    if os.fspath(path).lower().endswith('.gz'):
-        return gzip.open(path, mode, encoding='utf-8')
-    return open(path, mode, encoding='utf-8')
+def write_events_bnk_index(events_bnks, path):
+    """Save {lang: {bnk: wem ids}} as an xz stream: u32 header size, JSON header
+    [[lang, [[bnk, count], ...]], ...], then each bank's sorted wem ids as u32
+    deltas, stored as four byte planes because that compresses far better."""
+    header = []
+    deltas = array('I')
+    for lang, files in events_bnks.items():
+        entries = []
+        for file, wems in files.items():
+            ids = sorted(set(wems))
+            deltas.extend(b - a for a, b in zip([0] + ids, ids))
+            entries.append([file, len(ids)])
+        header.append([lang, entries])
+    head = json.dumps(header, separators=(',', ':')).encode('utf-8')
+    raw = deltas.tobytes()
+    with lzma.open(path, 'wb', preset=9) as f:
+        f.write(len(head).to_bytes(4, 'little') + head)
+        for plane in range(4):
+            f.write(raw[plane::4])
 
-events_bnk_file = './res/bnk_tool/events_bnks.json.gz'
+def read_events_bnk_index(path):
+    """Yield (lang, bnk, set of wem ids) from a write_events_bnk_index file."""
+    with lzma.open(path, 'rb') as f:
+        data = f.read()
+    body_start = 4 + int.from_bytes(data[:4], 'little')
+    body = data[body_start:]
+    plane_size = len(body) // 4
+    raw = bytearray(len(body))
+    for plane in range(4):
+        raw[plane::4] = body[plane * plane_size:(plane + 1) * plane_size]
+    deltas = array('I', raw)
+    start = 0
+    for lang, entries in json.loads(data[4:body_start]):
+        for file, count in entries:
+            yield lang, file, set(accumulate(deltas[start:start + count]))
+            start += count
+
+events_bnk_file = './res/bnk_tool/events_bnks.dat'
 def guess_events_bnk(bank_file):
     # list bnk wems
     wems = list_wem_inside_bank(bank_file, is_bnk=bank_file.endswith('.bnk'))
-    # Prefer the compact bundled index; support a plain JSON developer copy.
-    database_file = events_bnk_file
-    if not os.path.isfile(database_file):
-        legacy_file = database_file[:-3] if database_file.lower().endswith('.gz') else ''
-        if legacy_file and os.path.isfile(legacy_file):
-            database_file = legacy_file
-    with _open_event_bnk_index(database_file, 'rt') as f:
-        events_bnks = json.load(f)
     # find all result 
     res = {}
-    for lang in events_bnks:
-        for file in events_bnks[lang]:
-            for wem in wems:
-                if wem in events_bnks[lang][file]:
-                    r = f'{lang}/{file}'
-                    if r not in res:
-                        res[r] = 0
-                    res[r] += 1
+    for lang, file, ids in read_events_bnk_index(events_bnk_file):
+        count = sum(wem in ids for wem in wems)
+        if count:
+            res[f'{lang}/{file}'] = count
     # output
     res = dict(sorted(res.items(), key=lambda item: item[1], reverse=True))
     wem_count = len(wems)

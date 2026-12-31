@@ -12,9 +12,6 @@ def try_cmd(cmd):
         print(traceback.format_exc())
         raise e
 
-def get_option_key_name(key):
-    return 'lemon3d_'+key
-
 def get_name_from_path(path):
     name = os.path.basename(path).split('.')[0]
     if name[0] in '0123456789': # does not allow name start with number

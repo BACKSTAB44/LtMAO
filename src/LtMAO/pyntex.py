@@ -42,18 +42,6 @@ def build_local_path_indexes(existing_files):
     return local_wad_hashes, path_index
 
 
-def build_local_wad_hashes(existing_files):
-    """Build temporary WAD hash -> raw path mappings for every local file."""
-    local_hashes = {}
-    wad_hasher = pyRitoFile.wad.WADHasher
-    for file_path in existing_files:
-        normalized = _normalized_path(file_path)
-        local_hashes.setdefault(
-            wad_hasher.normalized_path_to_hex(normalized), normalized
-        )
-    return local_hashes
-
-
 def build_path_index(existing_files):
     """Build a hash/path lookup without changing the existing file-state map."""
     path_index = {}
@@ -72,14 +60,6 @@ def find_path_in_there(path, there, path_index=None):
         if path_key == unify_path(file_path):
             return file_path
     return None
-
-
-def check_if_path_in_there(path, there):
-    return find_path_in_there(path, there) is not None
-
-
-def checK_if_path_is_same(path1, path2):
-    return unify_path(path1) == unify_path(path2)
 
 
 def _resolve_file_hashes(bin_file, hashtables):

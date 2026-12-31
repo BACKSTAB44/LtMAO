@@ -82,22 +82,6 @@ def fnv1_lower(s: str) -> int:
     return h
 
 
-def elf32_lower(s: str) -> int:
-    """
-    Lowercase ELF hash used by SubmeshVisibilityEventData show/hide material names.
-
-    Confirmed against 58 directly matched old<->modern events.
-    """
-    h = 0
-    for c in s.lower().encode('utf-8'):
-        h = ((h << 4) + c) & 0xffffffff
-        x = h & 0xF0000000
-        if x:
-            h ^= (x >> 24)
-            h &= ~x
-    return h & 0xffffffff
-
-
 # ---------------------------------------------------------------------------
 # Events
 # ---------------------------------------------------------------------------

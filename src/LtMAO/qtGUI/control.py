@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 from PySide6.QtGui import QStandardItem, QStandardItemModel, QShortcut, QKeySequence, QBrush, QColor, QPainter, QCursor
-from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QPersistentModelIndex, QSortFilterProxyModel, QEvent, QPoint
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer, QItemSelectionModel, QAbstractItemModel, QAbstractListModel, QModelIndex, QPersistentModelIndex, QEvent, QPoint
 
 
 import os, os.path
@@ -49,24 +49,6 @@ from .. import (
 )
 
 qtwidgets = None
-
-
-class _BumpathScanBridge(QObject):
-    """Deliver background Bumpath scan results back to the GUI thread."""
-    completed = Signal(int, object, object)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.callback = None
-        self.completed.connect(
-            self._dispatch, Qt.ConnectionType.QueuedConnection
-        )
-
-    @Slot(int, object, object)
-    def _dispatch(self, generation, tree, error):
-        if self.callback is not None:
-            self.callback(generation, tree, error)
-
 
 
 class _MaskViewerPreloadBridge(QObject):
@@ -3629,87 +3611,6 @@ def build_troygrade(widget: QWidget):
         ])
     )
     widget.setLayout(layout)
-
-def build_sco2scb(widget: QWidget):
-    from .. import sco2scb
-
-    layout = QVBoxLayout()
-    label = QLabel('SCO to SCB')
-    layout.addWidget(label)
-
-    def convert(isfile):
-        dialog = QFileDialog()
-        final_paths = []
-
-        if isfile:
-            filepaths = dialog.getOpenFileNames(
-                widget,
-                'Select SCO',
-                setting.get('qtGUI.default_folder', ''),
-                'SCO Files (*.sco)'
-            )
-            if filepaths[0]:
-                final_paths.extend(filepaths[0])
-        else:
-            dirpath = dialog.getExistingDirectory(
-                widget,
-                'Select Folder',
-                setting.get('qtGUI.default_folder', '')
-            )
-            if dirpath:
-                final_paths.append(dirpath)
-
-        if not final_paths:
-            return
-
-        def convert_thread():
-            print(f'sco2scb: Start: Convert: {len(final_paths)} item(s).')
-            for path in final_paths:
-                try:
-                    print(f'sco2scb: {sco2scb.convert_path(path)}')
-                except Exception as error:
-                    print(f'sco2scb: Error: {path}: {error}')
-            print(f'sco2scb: Finish: Convert: {len(final_paths)} item(s).')
-
-        helper.SafeThread.start('sco2scb', convert_thread)
-
-    layout2 = QHBoxLayout()
-    file_button = QToolButton()
-    file_button.setText('📦 Select SCO')
-    file_button.clicked.connect(lambda event: convert(True))
-    layout2.addWidget(file_button)
-
-    dir_button = QToolButton()
-    dir_button.setText('📁 Select Folder')
-    dir_button.clicked.connect(lambda event: convert(False))
-    layout2.addWidget(dir_button)
-    layout2.addStretch()
-    layout.addLayout(layout2)
-
-    layout.addStretch()
-    widget.setLayout(layout)
-
-    # Drag and drop.
-    def dnd_cmd(paths):
-        final_paths = [
-            path for path in paths
-            if os.path.isdir(path) or path.lower().endswith(('.sco', '.scb'))
-        ]
-        if not final_paths:
-            return
-
-        def convert_thread():
-            for path in final_paths:
-                try:
-                    print(f'sco2scb: {sco2scb.convert_path(path)}')
-                except Exception as error:
-                    print(f'sco2scb: Error: {path}: {error}')
-
-        helper.SafeThread.start('sco2scb', convert_thread)
-
-    helper.link_dnd_cmd(widget, dnd_cmd)
-
-
 
 def build_texsmart(widget: QWidget):
     from .. import texsmart

@@ -89,16 +89,6 @@ def auto_enabled():
     return bool(setting.get(KEY_AUTO, False))
 
 
-def set_check_enabled(enabled):
-    setting.set(KEY_CHECK, bool(enabled))
-    setting.save()
-
-
-def set_auto_enabled(enabled):
-    setting.set(KEY_AUTO, bool(enabled))
-    setting.save()
-
-
 def update_pending():
     """True when a verified update is staged and ready to install."""
     return _state['pending'] is not None

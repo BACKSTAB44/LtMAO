@@ -1,8 +1,8 @@
 """Resolve 4-byte vs 8-byte BIN Hash payloads from declared region sizes.
 
 Port of LeagueToolkit's ltk_meta stream/layout/resolve.rs algorithm.
-Offsets returned by resolve_object_hash_widths are relative to the supplied
-object record (including its leading u32 size field).
+Returned offsets are relative to the object record (including its leading u32
+size field).
 """
 from __future__ import annotations
 
@@ -112,16 +112,6 @@ class _Search:
         body = pos + 4
         stop = self._bounded(body + size, end)
         return None if stop is None else (body, stop)
-
-    def object(self) -> bool:
-        size = self._u32(0, len(self.data))
-        if size is None:
-            return False
-        end = self._bounded(size + 4, len(self.data))
-        if end is None or end != len(self.data):
-            return False
-        # Object body starts after its size; it begins with path hash + property count.
-        return self._object_body(4, end)
 
     def object_body(self) -> bool:
         # The caller already validated the sized record and passes only its
@@ -336,21 +326,6 @@ class _Search:
         if nxt is not None and side.width == 8:
             self.wide.append(pos)
         return nxt
-
-
-def resolve_object_hash_widths(record: bytes | bytearray | memoryview) -> set[int]:
-    """Return offsets of 8-byte Hash payloads in one sized object record.
-
-    `record` starts at the object's u32 size field and must contain exactly
-    `4 + declared_size` bytes. The returned offsets are relative to `record`.
-    The search deliberately prefers 4-byte hashes whenever that layout fits.
-    """
-    search = _Search(record)
-    if search.object():
-        return set(search.wide)
-    if search.ambiguous:
-        raise AmbiguousHashWidthError("BIN object contains an ambiguous map hash width")
-    raise HashWidthResolutionError("BIN object size does not match any valid 4/8-byte hash layout")
 
 
 def resolve_object_body_hash_widths(body: bytes | bytearray | memoryview) -> set[int]:

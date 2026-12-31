@@ -1,0 +1,69 @@
+THIRD-PARTY NOTICES
+===================
+
+This file identifies third-party software used by LtMAO or downloaded by
+LtMAO at the user's request. The full license texts included with this
+repository are stored under LICENSES/. Components described as downloaded
+directly are not bundled in the LtMAO distribution.
+
+1. LeagueToolkit — modpkg pack/unpack helper
+------------------------------------------------
+The native modpkg helper uses these LeagueToolkit crates:
+- ltk_modpkg
+- ltk_mod_project
+- ltk_game_data
+- ltk_file
+
+Copyright 2024 LeagueToolkit. These crates are made available under the
+Apache License, Version 2.0. The full license text is included in
+LICENSES/LeagueToolkit-Apache-2.0.txt.
+
+Upstream source: https://github.com/LeagueToolkit/league-mod
+
+The helper's source code is provided in native/modpkg-helper/.
+
+2. RitoShark-Crates — BIN-to-PY converter
+----------------------------------------
+The Rust BIN-to-PY converter in res/tools/ritoshark-bin2py/ uses the
+"ritoshark" crate from:
+https://github.com/RitoShark/RitoShark-Crates
+
+The dependency is pinned to revision:
+6b43a0d1bd45f64826212bf90a7ef17c1961536e
+
+That crate is dual-licensed under MIT OR Apache-2.0. LtMAO includes the
+MIT license text at LICENSES/RitoShark-Crates-MIT.txt. The copyright and
+permission notice in that file apply to copies or substantial portions
+of the MIT-licensed software.
+
+3. Quartz — VFX recolouring logic
+---------------------------------
+The VFX recolouring logic in src/LtMAO/hacksaw.py and
+src/LtMAO/qtGUI/hacksaw_page.py is ported from Quartz by QUARTZ:
+https://github.com/RitoShark/Quartz
+
+The complete upstream custom license is reproduced in:
+src/LtMAO/hacksaw_quartz_license.txt
+
+4. RitoShark TEX Thumbnail Provider — downloaded component
+----------------------------------------------------------
+src/LtMAO/tex_thumbnail_provider.py downloads the provider DLL directly
+from the upstream RitoShark release when the user chooses to install it.
+The DLL is not bundled in the LtMAO distribution.
+
+Upstream project: https://github.com/RitoShark/TexThumbnailProvider
+Upstream license: https://github.com/RitoShark/TexThumbnailProvider/blob/master/LICENSE.txt
+The upstream repository identifies the provider as MIT-licensed.
+
+5. RitoShark SCO-to-SCB converter — downloaded component
+---------------------------------------------------------
+src/LtMAO/sco2scb.py downloads the converter executable directly from the
+upstream release when needed. The executable is not bundled in the LtMAO
+distribution.
+
+Upstream project: https://github.com/RitoShark/Sco-to-Scb-converter
+
+The upstream repository does not currently provide a license file. LtMAO
+does not treat the public availability of that repository or executable
+as permission to redistribute it, and does not bundle or mirror the
+upstream executable.

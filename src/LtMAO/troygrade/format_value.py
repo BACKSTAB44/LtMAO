@@ -38,9 +38,14 @@ def format_number(values_str):
 
 def format_value(
     values_str, typ, default_assets_path="", update_file_types=False,
-    *, texture_extension=".dds", modern=False
+    *, texture_extension=".dds", modern=False, value_map=None
 ):
-    """Convert a string value to its typed representation based on troybinType."""
+    """Convert a string value using its schema type and optional enum mapping."""
+    if isinstance(value_map, dict):
+        clean_value = values_str.strip().strip('"').casefold()
+        for source_value, mapped_value in value_map.items():
+            if clean_value == str(source_value).casefold():
+                return mapped_value
 
     if typ == "ONE_DOUBLE":
         try:

@@ -401,7 +401,8 @@ def read_troybin(
                         property_value_part, assigned_property.get("troybinType", ""),
                         default_assets_path, update_file_types,
                         texture_extension=texture_extension,
-                        modern=values_override is not None
+                        modern=values_override is not None,
+                        value_map=assigned_property.get("valueMap"),
                     )
 
                     if formatted_value == INVALID and assigned_property.get("simpleValue"):
@@ -412,7 +413,8 @@ def read_troybin(
                                 property_value_part, sv_type,
                                 default_assets_path, update_file_types,
                                 texture_extension=texture_extension,
-                                modern=values_override is not None
+                                modern=values_override is not None,
+                                value_map=assigned_property.get("valueMap"),
                             )
 
                     # Additional fallback: try common format types if still invalid
@@ -424,21 +426,11 @@ def read_troybin(
                                 property_value_part, fallback_type,
                                 default_assets_path, update_file_types,
                                 texture_extension=texture_extension,
-                                modern=values_override is not None
+                                modern=values_override is not None,
+                                value_map=assigned_property.get("valueMap"),
                             )
                             if formatted_value != INVALID:
                                 break
-
-                # In Vfx emitter groups, the Low importance enum is encoded as 1.
-                # Keep this override local to GroupPartImportance so other BOOLEAN/INT
-                # properties retain their existing Low -> 0 mapping.
-                if (
-                    is_system
-                    and assigned_property.get("troybinName") == "GroupPartImportance"
-                    and re.fullmatch(r"GroupPart\d+Importance", property_name)
-                    and property_value_part.strip().strip('"').casefold() == "low"
-                ):
-                    formatted_value = 1
 
                 prop_obj = {
                     "troybinName": assigned_property.get("troybinName", ""),

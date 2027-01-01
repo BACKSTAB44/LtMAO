@@ -378,7 +378,7 @@ def _write_spawn_shape(prop, spacing):
     ):
         value = _get_value(members[0]["members"][0])
         return [
-            f"{_sp(spacing)}SpawnShape: pointer = 0xee39916f {{\r\n",
+            f"{_sp(spacing)}SpawnShape: pointer = VfxShapePointDoNotUse {{\r\n",
             f"{_sp(spacing + 1)}emitOffset: vec3 = {value}\r\n",
             f"{_sp(spacing)}}}\r\n",
         ]

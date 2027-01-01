@@ -429,6 +429,17 @@ def read_troybin(
                             if formatted_value != INVALID:
                                 break
 
+                # In Vfx emitter groups, the Low importance enum is encoded as 1.
+                # Keep this override local to GroupPartImportance so other BOOLEAN/INT
+                # properties retain their existing Low -> 0 mapping.
+                if (
+                    is_system
+                    and assigned_property.get("troybinName") == "GroupPartImportance"
+                    and re.fullmatch(r"GroupPart\d+Importance", property_name)
+                    and property_value_part.strip().strip('"').casefold() == "low"
+                ):
+                    formatted_value = 1
+
                 prop_obj = {
                     "troybinName": assigned_property.get("troybinName", ""),
                     "troybinType": assigned_property.get("troybinType", ""),

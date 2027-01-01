@@ -23,10 +23,16 @@ BytesLike = Union[bytes, bytearray, memoryview]
 
 
 def compact_integral_floats(text: str) -> str:
-    """Remove only a terminal .0 from standalone numeric tokens for .TROY display/output."""
+    """Strip insignificant trailing decimal zeroes from standalone numbers."""
     if not isinstance(text, str):
         raise TypeError("TROY text must be a string.")
-    return re.sub(r"(?<![\w.])([+-]?\d+)\.0(?![\w.])", r"\1", text)
+
+    def trim_fraction(match):
+        integer, fraction = match.groups()
+        fraction = fraction.rstrip("0")
+        return f"{integer}.{fraction}" if fraction else integer
+
+    return re.sub(r"(?<![\w.+-])([+-]?\d+)\.(\d+)(?![\w.])", trim_fraction, text)
 
 def decode_troybin(data: BytesLike) -> str:
     """Decode .troybin bytes into the readable Troygrade .TROY representation."""

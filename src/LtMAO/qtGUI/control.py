@@ -3269,31 +3269,32 @@ def build_troygrade(widget: QWidget):
     preview_state = {"running": False}
     extract_state = {"running": False}
 
-    # Source selection. Keep the list filter directly under Select .TROYBIN.
-    top = QHBoxLayout()
-    file_controls = QVBoxLayout()
-    file_controls.setContentsMargins(0, 0, 0, 0)
-    file_controls.setSpacing(4)
+    # Keep the source buttons together; the filter stays directly underneath.
+    top = QVBoxLayout()
+    top.setContentsMargins(0, 0, 0, 0)
+    top.setSpacing(4)
+    source_buttons = QHBoxLayout()
     file_button = QToolButton()
     file_button.setText("📄 Select .TROYBIN")
-    file_controls.addWidget(file_button)
+    source_buttons.addWidget(file_button)
+    folder_button = QToolButton()
+    folder_button.setText("📁 Select Folder")
+    source_buttons.addWidget(folder_button)
+    clear_button = QToolButton()
+    clear_button.setText("❌ Clear")
+    source_buttons.addWidget(clear_button)
+    source_buttons.addStretch()
+    top.addLayout(source_buttons)
     file_search = QLineEdit()
-    file_search.setPlaceholderText("🔎 Filter Troybins (name, like rengar)")
+    file_search.setPlaceholderText("🔎 Filter Troybins")
     file_search.setClearButtonEnabled(True)
     file_search.setMinimumWidth(220)
+    file_search.setMaximumWidth(330)
     # Match Mandown's search field, including its frameless clear button.
     file_search.setStyleSheet(
         'QToolButton { background: transparent; border: none; padding: 0; margin: 0;'
         ' min-height: 0; max-height: 18px; }')
-    file_controls.addWidget(file_search)
-    top.addLayout(file_controls)
-    folder_button = QToolButton()
-    folder_button.setText("📁 Select Folder")
-    top.addWidget(folder_button, alignment=Qt.AlignmentFlag.AlignVCenter)
-    clear_button = QToolButton()
-    clear_button.setText("❌ Clear")
-    top.addWidget(clear_button, alignment=Qt.AlignmentFlag.AlignVCenter)
-    top.addStretch()
+    top.addWidget(file_search, alignment=Qt.AlignmentFlag.AlignLeft)
     layout.addLayout(top)
 
     # Troybin list on the left, automatically generated previews on the right.

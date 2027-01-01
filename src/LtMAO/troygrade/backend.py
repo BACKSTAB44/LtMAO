@@ -8,6 +8,7 @@ See NOTICE.txt for the upstream notice.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Union
 
@@ -20,6 +21,12 @@ from .converter.write_bin import write_bin
 
 BytesLike = Union[bytes, bytearray, memoryview]
 
+
+def compact_integral_floats(text: str) -> str:
+    """Remove only a terminal .0 from standalone numeric tokens for .TROY display/output."""
+    if not isinstance(text, str):
+        raise TypeError("TROY text must be a string.")
+    return re.sub(r"(?<![\w.])([+-]?\d+)\.0(?![\w.])", r"\1", text)
 
 def decode_troybin(data: BytesLike) -> str:
     """Decode .troybin bytes into the readable Troygrade .TROY representation."""
@@ -88,7 +95,7 @@ def convert_file(
     raw = source.read_bytes()
 
     if output_kind == "troy":
-        output = decode_troybin(raw)
+        output = compact_integral_floats(decode_troybin(raw))
     elif output_kind == "bin":
         preview = decode_troybin(raw)
         output = convert_troy_text(

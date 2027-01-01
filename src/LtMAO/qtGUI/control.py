@@ -3254,7 +3254,6 @@ def build_troygrade(widget: QWidget):
     """Native Troygrade preview, BIN generation, and extraction page."""
     from pathlib import Path
     import os
-    import re
     from .. import troygrade
 
     default_folder = setting.get("qtGUI.default_folder", "")
@@ -3364,11 +3363,7 @@ def build_troygrade(widget: QWidget):
         data = records.get(path) if path else None
         troy_text = (data or {}).get("troy")
         if troy_text:
-            # Compact integral floats for display only; keep the original text
-            # for conversion so preview formatting never changes generated BINs.
-            troy_text = re.sub(
-                r"(?<![\w.])([+-]?\d+)\.0(?![\w.])", r"\1", troy_text
-            )
+            troy_text = troygrade.compact_integral_floats(troy_text)
         else:
             troy_text = (data or {}).get("error") or ""
         troy_edit.setPlainText(troy_text)

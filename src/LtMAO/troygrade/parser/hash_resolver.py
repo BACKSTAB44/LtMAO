@@ -8,9 +8,15 @@ from _bundle.cjs lines 572-1099.
 from functools import lru_cache
 
 from .dictionary import (
+    KNOWN_SECTION_NAMES,
     get_part_group_names, get_part_field_names, get_part_fluid_names,
     get_system_names, get_group_names, get_field_names, get_fluid_names,
 )
+
+# Comment marker written only for sections recovered outside the System GroupPart
+# list. The converter uses it to display decoded properties without activating
+# an emitter that the source binary does not register.
+ORPHAN_SECTION_MARKER = ";TROYGRADE_ORPHAN_SECTION=1"
 
 
 # ── ihash ────────────────────────────────────────────────────────────────────
@@ -117,7 +123,79 @@ def fix(entries):
     unknown_hashes = [
         entry for entry in entries if entry["hash"] not in values_found
     ]
+
+    # Second pass: recover dictionary-known properties whose emitter section
+    # is absent from [System]. These are displayed in a marked orphan section,
+    # not treated as registered emitters by the BIN converter.
+    orphan_matches = _resolve_orphan_hashes(unknown_hashes)
+    active_sections = {}
+    for section in groups + fields + fluids:
+        active_sections.setdefault(section.casefold(), section)
+
+    for hash_value, (candidate_section, property_name) in orphan_matches.items():
+        section = active_sections.get(candidate_section.casefold(), candidate_section)
+        group = values_by_group.get(section)
+        is_orphan = section.casefold() not in active_sections
+        if group is None:
+            group = {
+                "groupName": section,
+                "properties": [],
+                "isOrphan": is_orphan,
+            }
+            values_by_group[section] = group
+            values.append(group)
+        elif is_orphan:
+            group["isOrphan"] = True
+
+        group["properties"].append({
+            "propertyName": property_name,
+            "value": entries_by_hash[hash_value]["value"],
+        })
+        values_found.add(hash_value)
+
+    unknown_hashes = [
+        entry for entry in entries if entry["hash"] not in values_found
+    ]
     return {"values": values, "unknownHashes": unknown_hashes}
+
+
+def _resolve_orphan_hashes(unknown_hashes):
+    """Resolve leftover hashes against known, but unregistered, emitter sections.
+
+    Only exact dictionary candidates are considered. If a hash maps to more than
+    one distinct section/property pair, it is deliberately left unresolved.
+    Section hashing is case-insensitive, so case-only section variants are
+    treated as the same candidate and use the first catalogue spelling.
+    """
+    unknown_keys = {entry["hash"] for entry in unknown_hashes}
+    if not unknown_keys:
+        return {}
+
+    terms = _name_terms(get_group_names)
+    candidates = {}
+
+    for section in KNOWN_SECTION_NAMES:
+        seed = ihash("*", ihash(section))
+        section_key = section.casefold()
+        for name_entry, multiplier, name_hash in terms:
+            hash_value = (seed * multiplier + name_hash) & 0xFFFFFFFF
+            if hash_value in unknown_keys:
+                candidates.setdefault(hash_value, set()).add(
+                    (section_key, name_entry)
+                )
+
+    resolved = {}
+    for hash_value, matches in candidates.items():
+        if len(matches) != 1:
+            continue
+        section_key, name_entry = next(iter(matches))
+        section_name = next(
+            section for section in KNOWN_SECTION_NAMES
+            if section.casefold() == section_key
+        )
+        resolved[hash_value] = (section_name, name_entry)
+
+    return resolved
 
 
 # ── INI writer ───────────────────────────────────────────────────────────────
@@ -159,6 +237,8 @@ def write_ini(troybin_data):
 
     for group in sorted_values:
         output.append(f'[{group["groupName"]}]\r\n')
+        if group.get("isOrphan"):
+            output.append(f"{ORPHAN_SECTION_MARKER}\r\n")
         sorted_props = sorted(
             group["properties"],
             key=lambda prop: _natsort_key(prop["propertyName"]),

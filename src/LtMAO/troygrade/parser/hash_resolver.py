@@ -8,7 +8,7 @@ from _bundle.cjs lines 572-1099.
 from functools import lru_cache
 
 from .dictionary import (
-    KNOWN_SECTION_NAMES,
+    KNOWN_SECTION_NAMES, KNOWN_SECTION_PROPERTIES,
     get_part_group_names, get_part_field_names, get_part_fluid_names,
     get_system_names, get_group_names, get_field_names, get_fluid_names,
 )
@@ -160,29 +160,50 @@ def fix(entries):
 
 
 def _resolve_orphan_hashes(unknown_hashes):
-    """Resolve leftover hashes against known, but unregistered, emitter sections.
+    """Resolve leftover hashes against known Troy emitter/field properties.
 
-    Only exact dictionary candidates are considered. If a hash maps to more than
-    one distinct section/property pair, it is deliberately left unresolved.
-    Section hashing is case-insensitive, so case-only section variants are
-    treated as the same candidate and use the first catalogue spelling.
+    Candidates come from the normal generated dictionaries plus exact
+    section/property pairs independently recovered from the S6-Troybins
+    reference corpus. Only one distinct case-insensitive section/property
+    pair is accepted; ambiguous hashes remain unknown.
     """
     unknown_keys = {entry["hash"] for entry in unknown_hashes}
     if not unknown_keys:
         return {}
 
-    terms = _name_terms(get_group_names)
     candidates = {}
 
-    for section in KNOWN_SECTION_NAMES:
+    # Field and fluid sections can be orphaned too; the previous fallback
+    # considered emitter/group names only.
+    candidate_sources = (
+        (KNOWN_SECTION_NAMES, get_group_names),
+        (KNOWN_SECTION_NAMES, get_field_names),
+        (KNOWN_SECTION_NAMES, get_fluid_names),
+    )
+    for sections, names_getter in candidate_sources:
+        terms = _name_terms(names_getter)
+        for section in sections:
+            seed = ihash("*", ihash(section))
+            section_key = section.casefold()
+            for name_entry, multiplier, name_hash in terms:
+                hash_value = (seed * multiplier + name_hash) & 0xFFFFFFFF
+                if hash_value in unknown_keys:
+                    candidates.setdefault(hash_value, set()).add(
+                        (section_key, name_entry)
+                    )
+
+    # These names have exact support in the named .TROY corpus even when the
+    # property is not represented in one of Troygrade's generated dictionaries.
+    for section, property_names in KNOWN_SECTION_PROPERTIES.items():
         seed = ihash("*", ihash(section))
         section_key = section.casefold()
-        for name_entry, multiplier, name_hash in terms:
-            hash_value = (seed * multiplier + name_hash) & 0xFFFFFFFF
-            if hash_value in unknown_keys:
-                candidates.setdefault(hash_value, set()).add(
-                    (section_key, name_entry)
-                )
+        for property_name in property_names:
+            for name_entry in (property_name, f"'{property_name}"):
+                hash_value = ihash(name_entry, seed)
+                if hash_value in unknown_keys:
+                    candidates.setdefault(hash_value, set()).add(
+                        (section_key, name_entry)
+                    )
 
     resolved = {}
     for hash_value, matches in candidates.items():
@@ -190,8 +211,11 @@ def _resolve_orphan_hashes(unknown_hashes):
             continue
         section_key, name_entry = next(iter(matches))
         section_name = next(
-            section for section in KNOWN_SECTION_NAMES
-            if section.casefold() == section_key
+            (
+                section for section in KNOWN_SECTION_NAMES
+                if section.casefold() == section_key
+            ),
+            section_key,
         )
         resolved[hash_value] = (section_name, name_entry)
 

@@ -267,3 +267,32 @@ def get_field_names():
 
 def get_fluid_names():
     return generate_list(FLUID_NAMES, 0, 4)
+
+
+# ── Known emitter section names for orphaned-hash recovery ────────────────
+# Derived from section headers in the S6-Troybins .TROY reference corpus.
+# These names are used only as a fallback when the System GroupPart list does
+# not include a section. The property names themselves still come exclusively
+# from the normal Troygrade dictionary above.
+KNOWN_SECTION_NAMES = (
+    "AS_Mesh_ADD", "AS_Mesh_ADD_Hunter", "AS_Mesh_Sub", "AS_Mesh_Sub_Hunter",
+    "Avatar", "Base", "Base_Hunter", "Blade_Mesh_Flame",
+    "Blade_Mesh_Flame_Dark", "Blue_Flames_Parent", "Blue_Glow", "Blue_Glow_Sub",
+    "BlueSpikes_Add", "Bola", "Bola_Hunter", "Claw_Glow_Hunter", "Claw_Sub",
+    "Color_Hunter", "Drag", "Dust_Trail", "Eye", "Eye_Glow", "Glows",
+    "Grass_01", "Gravity", "GroundRing", "Heart", "HeartAdd", "HitFlash",
+    "HitFlashFast", "HitFlashFast_Hunter", "HitFlash_Hunter", "HitSlash",
+    "HitSlash_Hunter", "Model_Flash", "Net", "Net_Hunter", "Ring", "Ring_FX",
+    "ShellDistort", "ShellRing", "ShellRing_Add_Hunter", "ShellRing_Hunter",
+    "ShellRing_Hunter_Sub", "ShellRing_Sub", "ShellRing_Sub_Hunter",
+    "ShellRing_ULT", "ShellRing_ULT_Add", "ShellRing_ULT_Add_Hunter",
+    "ShadowWispsAdd", "ShadowWispsVert", "Skin01", "Skin02", "Skin02_Ult",
+    "Slash", "SlashAdd", "SlashAdd_Hunter", "SlashBase", "SlashBase_Hunter",
+    "Slash_Dark", "Slash_Hunter", "SlashSkin02", "SlashSkin02_Hunter",
+    "Stealth_Swirls", "Stealth_Swirls_Add", "Sword_Hunter", "Sword_Sub",
+    "Veins_Add", "Zap", "Zap_Add", "base", "base_Hunter", "blood_01",
+    "blood_02", "blood_drops", "cursebandages", "cursebandages_Hunter",
+    "dustdrag", "empty", "flash", "fluid", "healspark", "ring", "soft",
+    "speedlines", "trail_add", "trail_add_Hunter", "trail_dark",
+    "trail_dark_Hunter", "yikes", "yikes2",
+)

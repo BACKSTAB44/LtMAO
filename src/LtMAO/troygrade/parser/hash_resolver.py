@@ -159,65 +159,99 @@ def fix(entries):
     return {"values": values, "unknownHashes": unknown_hashes}
 
 
-def _resolve_orphan_hashes(unknown_hashes):
-    """Resolve leftover hashes against known Troy emitter/field properties.
-
-    Candidates come from the normal generated dictionaries plus exact
-    section/property pairs independently recovered from the S6-Troybins
-    reference corpus. Only one distinct case-insensitive section/property
-    pair is accepted; ambiguous hashes remain unknown.
-    """
-    unknown_keys = {entry["hash"] for entry in unknown_hashes}
-    if not unknown_keys:
-        return {}
-
-    candidates = {}
-
-    # Field and fluid sections can be orphaned too; the previous fallback
-    # considered emitter/group names only.
-    candidate_sources = (
-        (KNOWN_SECTION_NAMES, get_group_names),
-        (KNOWN_SECTION_NAMES, get_field_names),
-        (KNOWN_SECTION_NAMES, get_fluid_names),
-    )
-    for sections, names_getter in candidate_sources:
-        terms = _name_terms(names_getter)
-        for section in sections:
-            seed = ihash("*", ihash(section))
-            section_key = section.casefold()
-            for name_entry, multiplier, name_hash in terms:
-                hash_value = (seed * multiplier + name_hash) & 0xFFFFFFFF
-                if hash_value in unknown_keys:
-                    candidates.setdefault(hash_value, set()).add(
-                        (section_key, name_entry)
-                    )
-
-    # These names have exact support in the named .TROY corpus even when the
-    # property is not represented in one of Troygrade's generated dictionaries.
-    for section, property_names in KNOWN_SECTION_PROPERTIES.items():
-        seed = ihash("*", ihash(section))
+@lru_cache(maxsize=1)
+def _orphan_section_seeds():
+    """Index the known section names by their Troybin hash seed."""
+    seeds = {}
+    for section in KNOWN_SECTION_NAMES:
         section_key = section.casefold()
+        seed = ihash("*", ihash(section))
+        seeds.setdefault(seed, {}).setdefault(section_key, section)
+    for section in KNOWN_SECTION_PROPERTIES:
+        section_key = section.casefold()
+        seed = ihash("*", ihash(section))
+        seeds.setdefault(seed, {}).setdefault(section_key, section)
+    return {
+        seed: tuple(section_names.items())
+        for seed, section_names in seeds.items()
+    }
+
+
+@lru_cache(maxsize=1)
+def _orphan_inverse_terms():
+    """Precompute inverse property-hash terms for fast orphan lookups.
+
+    Troybin hashing is linear in the section seed:
+        hash = seed * 65599**len(name) + ihash(name)  (mod 2**32)
+
+    Because 65599 is odd, each multiplier has a modular inverse. An unknown
+    hash can therefore be tested against the small section-seed index without
+    scanning every property name for every possible section.
+    """
+    modulus = 1 << 32
+    terms = {}
+    for names_getter in (get_group_names, get_field_names, get_fluid_names):
+        for name_entry, multiplier, name_hash in _name_terms(names_getter):
+            terms.setdefault(
+                name_entry,
+                (pow(multiplier, -1, modulus), name_hash),
+            )
+
+    # Include corpus-confirmed names even if a future dictionary edit removes
+    # one of them from its generated property family.
+    for property_names in KNOWN_SECTION_PROPERTIES.values():
         for property_name in property_names:
             for name_entry in (property_name, f"'{property_name}"):
-                hash_value = ihash(name_entry, seed)
-                if hash_value in unknown_keys:
-                    candidates.setdefault(hash_value, set()).add(
-                        (section_key, name_entry)
-                    )
+                multiplier = pow(65599, len(name_entry), modulus)
+                terms.setdefault(
+                    name_entry,
+                    (pow(multiplier, -1, modulus), ihash(name_entry)),
+                )
 
+    return tuple(
+        (name_entry, inverse_multiplier, name_hash)
+        for name_entry, (inverse_multiplier, name_hash) in terms.items()
+    )
+
+
+def _resolve_orphan_hashes(unknown_hashes):
+    """Resolve hashes against known, but unregistered, Troy sections.
+
+    Only exact dictionary or corpus-confirmed candidates are considered. A
+    hash is accepted only when it identifies one distinct section/property
+    pair; ambiguous and genuinely unknown hashes remain untouched.
+    """
+    if not unknown_hashes:
+        return {}
+
+    section_seeds = _orphan_section_seeds()
+    terms = _orphan_inverse_terms()
     resolved = {}
-    for hash_value, matches in candidates.items():
-        if len(matches) != 1:
-            continue
-        section_key, name_entry = next(iter(matches))
-        section_name = next(
-            (
-                section for section in KNOWN_SECTION_NAMES
-                if section.casefold() == section_key
-            ),
-            section_key,
-        )
-        resolved[hash_value] = (section_name, name_entry)
+    modulus_mask = 0xFFFFFFFF
+
+    for entry in unknown_hashes:
+        hash_value = entry["hash"] & modulus_mask
+        matches = {}
+
+        for name_entry, inverse_multiplier, name_hash in terms:
+            seed = ((hash_value - name_hash) * inverse_multiplier) & modulus_mask
+            for section_key, section_name in section_seeds.get(seed, ()):
+                matches.setdefault((section_key, name_entry), section_name)
+
+        # Exact corpus-confirmed pairs are also checked directly. This guards
+        # against future dictionary generator changes without adding overrides
+        # for individual hash values.
+        for section, property_names in KNOWN_SECTION_PROPERTIES.items():
+            seed = ihash("*", ihash(section))
+            section_key = section.casefold()
+            for property_name in property_names:
+                for name_entry in (property_name, f"'{property_name}"):
+                    if ihash(name_entry, seed) == hash_value:
+                        matches.setdefault((section_key, name_entry), section)
+
+        if len(matches) == 1:
+            (section_key, name_entry), section_name = next(iter(matches.items()))
+            resolved[hash_value] = (section_name, name_entry)
 
     return resolved
 

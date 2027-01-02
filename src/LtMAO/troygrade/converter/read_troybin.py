@@ -11,6 +11,7 @@ from functools import lru_cache
 from ..format_value import format_input, format_value, get_structure_data, INVALID
 
 from ..clone import clone
+from ..parser.hash_resolver import ORPHAN_SECTION_MARKER
 
 
 # ── Load values.json ─────────────────────────────────────────────────────────
@@ -206,10 +207,14 @@ def read_troybin(
         # Skip section header for non-unknown entries
         props_start = start if is_unknown else start + 1
         props = troybin_array[props_start:end]
+        is_orphan = any(prop.strip() == ORPHAN_SECTION_MARKER for prop in props)
+        if is_orphan:
+            props = [prop for prop in props if prop.strip() != ORPHAN_SECTION_MARKER]
 
         entry = {
             "name": entry_name,
-            "properties": sorted(props, key=lambda a: _natsort_key(a.split("=")[0].replace("'", "")))
+            "properties": sorted(props, key=lambda a: _natsort_key(a.split("=")[0].replace("'", ""))),
+            "isOrphan": is_orphan,
         }
 
         if entry_name == "System":
@@ -253,6 +258,7 @@ def read_troybin(
             "order": 0,
             "isSimple": False,
             "needsChanges": False,
+            "isOrphan": entry.get("isOrphan", False),
         }
 
         needs_changes = False
@@ -470,10 +476,16 @@ def read_troybin(
                     add_unknown(text)
 
         if not is_system:
-            emitter_index = len(troybin_data["emitters"])
-            troybin_data["emitters"].append(emitter)
-            emitter_index_by_name.setdefault(emitter["name"], emitter_index)
-            if emitter.get("order"):
-                emitter_index_by_order.setdefault(emitter["order"], emitter_index)
+            if emitter.get("isOrphan"):
+                add_unknown(
+                    f"Recovered orphan section [{emitter['name']}] was decoded for inspection "
+                    "but not emitted to BIN because it is not registered in [System]."
+                )
+            else:
+                emitter_index = len(troybin_data["emitters"])
+                troybin_data["emitters"].append(emitter)
+                emitter_index_by_name.setdefault(emitter["name"], emitter_index)
+                if emitter.get("order"):
+                    emitter_index_by_order.setdefault(emitter["order"], emitter_index)
 
     return troybin_data

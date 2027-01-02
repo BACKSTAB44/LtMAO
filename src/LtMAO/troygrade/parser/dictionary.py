@@ -276,7 +276,7 @@ def get_fluid_names():
 # from the normal Troygrade dictionary above.
 KNOWN_SECTION_NAMES = (
     "AS_Mesh_ADD", "AS_Mesh_ADD_Hunter", "AS_Mesh_Sub", "AS_Mesh_Sub_Hunter",
-    "Avatar", "Base", "Base_Hunter", "Blade_Mesh_Flame",
+    "Avatar", "Base", "Base_Hunter", "Base_Ult", "Blade_Mesh_Flame",
     "Blade_Mesh_Flame_Dark", "Blue_Flames_Parent", "Blue_Glow", "Blue_Glow_Sub",
     "BlueSpikes_Add", "Bola", "Bola_Hunter", "Claw_Glow_Hunter", "Claw_Sub",
     "Color_Hunter", "Drag", "Dust_Trail", "Eye", "Eye_Glow", "Glows",
@@ -288,7 +288,7 @@ KNOWN_SECTION_NAMES = (
     "ShellRing_ULT", "ShellRing_ULT_Add", "ShellRing_ULT_Add_Hunter",
     "ShadowWispsAdd", "ShadowWispsVert", "Skin01", "Skin02", "Skin02_Ult",
     "Slash", "SlashAdd", "SlashAdd_Hunter", "SlashBase", "SlashBase_Hunter",
-    "Slash_Dark", "Slash_Hunter", "SlashSkin02", "SlashSkin02_Hunter",
+    "Slash_Dark", "Slash_Hunter", "SlashSkin02", "SlashSkin02_Hunter", "Type11_Hunter",
     "Stealth_Swirls", "Stealth_Swirls_Add", "Sword_Hunter", "Sword_Sub",
     "Veins_Add", "Zap", "Zap_Add", "base", "base_Hunter", "blood_01",
     "blood_02", "blood_drops", "cursebandages", "cursebandages_Hunter",
@@ -296,3 +296,36 @@ KNOWN_SECTION_NAMES = (
     "speedlines", "trail_add", "trail_add_Hunter", "trail_dark",
     "trail_dark_Hunter", "yikes", "yikes2",
 )
+
+
+# Exact section/property pairs recovered by recomputing hashes from the named
+# properties in the S6-Troybins reference corpus (112 .TROY files). This is a
+# fallback catalogue, not a replacement for the general property dictionaries.
+KNOWN_SECTION_PROPERTIES = {
+    "Drag": (
+        "f-radius", "f-drag",
+    ),
+    "Base_Hunter": (
+        "e-life", "e-rate", "p-life", "p-rgba", "p-scale", "p-texture",
+        "p-type", "single-particle", "e-local-orient", "p-bindtoemitter",
+        "p-simpleorient", "rendermode", "p-quadrot", "p-quadrotZP1",
+        "p-quadrotZP2", "p-xscale1", "p-xscale2", "p-xscale3", "p-xscale4",
+    ),
+    "ShadowWispsVert": (
+        "e-rate", "e-rotation1", "e-rotation1-axis", "e-rotation1P1",
+        "e-rotation1P2", "p-bindtoemitter", "p-bindtoemitter1",
+        "p-bindtoemitter2", "p-drag", "p-life", "p-lifeP1", "p-lifeP2",
+        "p-linger", "p-numframes", "p-offset", "p-orbitvel",
+        "p-orbitvelYP1", "p-orbitvelYP2", "p-randomstartframe",
+        "p-rotvel", "p-rotvelXP1", "p-rotvelXP2", "p-scale",
+        "p-scaleXP1", "p-scaleXP2", "p-texdiv", "p-texture",
+        "p-xrgba", "p-xscale1", "p-xscale2", "pass", "rendermode",
+        "uniformscale",
+    ),
+    "Glows": (
+        "MaterialOverride1Priority", "MaterialOverride1Texture",
+        "MaterialOverrideTransMap", "e-life", "p-colorscale",
+        "p-colortype", "p-life", "p-linger", "p-rgba",
+        "p-trans-sample", "rendermode",
+    ),
+}
